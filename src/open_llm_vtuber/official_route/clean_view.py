@@ -1,6 +1,7 @@
 """Build a disposable checked view without editing source memories or history."""
 
 from dataclasses import dataclass
+from copy import deepcopy
 from datetime import date
 import json
 import re
@@ -10,6 +11,7 @@ from ..rinne_renderer_profile import _MP_GUIDANCE_START, _MP_LATER_RULE
 from .content_check import ContentChecker
 from .checks_deadline import is_pending
 
+OFFICIAL_ASSISTANT_FIRST_PLACEHOLDER = "（这一段是凛祢先开口的）"
 BACKGROUND_PLACEHOLDER = "（这里是一段两人亲密时光的记录，细节略。）"
 HISTORY_NOTICE = "[系统提示：这之前有一段两人亲密相处的时光，细节略。]"
 BACKGROUND_PENDING = "（这里有一段内容暂时没法显示。）"
@@ -172,6 +174,8 @@ def background_parts(text: str, anchors=(), *, layer2=False, recent=False):
 async def clean_background(
     text: str, checker: ContentChecker, *, anchors=(), layer2=False, recent=False
 ) -> CleanBackground:
+    if getattr(checker, "preserve_full_context", False):
+        return CleanBackground(text, [])
     parts = background_parts(text, anchors, layer2=layer2, recent=recent)
     protected = [x for x in parts if x["protected"]]
     protected_records = [_check_protected(part, checker) for part in protected]
@@ -246,6 +250,8 @@ async def clean_history(
 ) -> CleanHistory:
     if type(neighbor_radius) is not int or neighbor_radius < 0:
         raise ValueError("invalid_neighbor_radius")
+    if getattr(checker, "preserve_full_context", False):
+        return CleanHistory(deepcopy(turns), [])
     texts = [
         json.dumps(
             {"user": turn["user"], "assistant": turn.get("assistant", "")},

@@ -1,3 +1,4 @@
+from ..data_paths import cache_root
 # src/open_llm_vtuber/tts/openai_tts.py
 import os
 import sys
@@ -46,7 +47,7 @@ class TTSEngine(TTSInterface):
                 f"Unsupported file extension '{self.file_extension}' configured for OpenAI TTS. Defaulting to 'mp3'."
             )
             self.file_extension = "mp3"
-        self.new_audio_dir = "cache"
+        self.new_audio_dir = str(cache_root())
         self.temp_audio_file = "temp_openai"  # Use a different temp name
 
         if not os.path.exists(self.new_audio_dir):

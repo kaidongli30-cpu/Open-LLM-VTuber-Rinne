@@ -98,6 +98,12 @@ PYTHON_CONNECTION_VARIABLES = {
 }
 # YAML fields that decide where a filled-in key is sent.
 CONFIG_CONNECTION_FIELDS = ("llm_provider", "base_url", "api_url", "model")
+_TRANSLATE_PROVIDER_PATH = (
+    "character_config",
+    "tts_preprocessor_config",
+    "translator_config",
+    "translate_provider",
+)
 CONFIG_CONNECTION_KEYS = frozenset({"api_key", "llm_api_key"})
 ASSET_REFERENCE_FIELDS = frozenset({"ref_audio_path", "aux_ref_audio_paths"})
 GIT_NETWORK_HINTS = (
@@ -210,9 +216,35 @@ def merge_config(
             return user_node
         if path and _personal_field(path[-1]) and user_node is not MISSING:
             return user_node
-        if user_node == old_node:
+        # 2.2.0 users keep their installed local translator; new installs use
+        # DeepSeek. Traverse unchanged parent mappings to reach this rule.
+        if (
+            path == _TRANSLATE_PROVIDER_PATH
+            and old_node == user_node == "ollama_local"
+            and new_node != "ollama_local"
+        ):
+            return user_node
+        if user_node == old_node and not (
+            len(path) < len(_TRANSLATE_PROVIDER_PATH)
+            and path == _TRANSLATE_PROVIDER_PATH[: len(path)]
+            and isinstance(old_node, Mapping)
+            and isinstance(user_node, Mapping)
+            and isinstance(new_node, Mapping)
+        ):
             return MISSING if new_node is MISSING else copy.deepcopy(new_node)
         if new_node == old_node:
+            return user_node
+        if (
+            len(path) == 5
+            and path[:3] == ("character_config", "agent_config", "agent_settings")
+            and path[-1] == "llm_provider"
+            and all(
+                isinstance(value, str) and value.strip()
+                for value in (old_node, user_node, new_node)
+            )
+        ):
+            # A user-selected provider outranks a changed release default.
+            # The equality cases above already handled an unchanged choice.
             return user_node
         if (
             path
@@ -304,8 +336,8 @@ def _keep_keyed_connections(old: Any, user: Any, merged: Any) -> None:
 def _keep_keyed_providers(old: Any, user: Any, merged: Any) -> None:
     """Keep an agent on the provider whose key the user filled in.
 
-    Switching to a new default provider is only safe when that provider
-    already has a key; otherwise the companion would stop replying.
+    A user's keyed provider takes precedence over a new default, even when
+    the new default provider also has a key.
     """
     settings = ("character_config", "agent_config", "agent_settings")
     configs = ("character_config", "agent_config", "llm_configs")
@@ -325,10 +357,7 @@ def _keep_keyed_providers(old: Any, user: Any, merged: Any) -> None:
             continue  # the user picked this provider themselves in a conflict
         mine_key = _node(user, (*configs, mine, "llm_api_key"))
         released_key = _node(old, (*configs, mine, "llm_api_key"))
-        chosen_key = _node(merged, (*configs, chosen, "llm_api_key"))
-        if _filled_by_user(mine_key, released_key) and not (
-            isinstance(chosen_key, str) and chosen_key.strip()
-        ):
+        if _filled_by_user(mine_key, released_key):
             merged_agent["llm_provider"] = mine
 
 

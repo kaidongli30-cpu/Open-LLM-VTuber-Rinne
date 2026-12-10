@@ -2,7 +2,7 @@ import json
 import re
 import time
 from datetime import datetime
-from pathlib import Path
+from .data_paths import temp_root
 
 
 class ProactiveObserver:
@@ -42,7 +42,7 @@ class ProactiveObserver:
     @staticmethod
     def wait_for_ocr_result(timeout=5):
         """等待并读取最新的OCR结果"""
-        screen_text_file = Path("temp/current_screen_text.txt")
+        screen_text_file = temp_root() / "current_screen_text.txt"
         start_time = time.time()
         while time.time() - start_time < timeout:
             if screen_text_file.exists():

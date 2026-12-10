@@ -3,6 +3,7 @@ import os
 import asyncio
 
 from loguru import logger
+from ..data_paths import cache_root
 
 
 class TTSInterface(metaclass=abc.ABCMeta):
@@ -70,7 +71,7 @@ class TTSInterface(metaclass=abc.ABCMeta):
         Returns:
         str: the path to the generated cache file
         """
-        cache_dir = "cache"
+        cache_dir = str(cache_root())
         if not os.path.exists(cache_dir):
             os.makedirs(cache_dir)
 

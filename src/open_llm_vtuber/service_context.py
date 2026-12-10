@@ -16,13 +16,16 @@ from .mcpp.server_registry import ServerRegistry
 from .mcpp.tool_manager import ToolManager
 from .mcpp.mcp_client import MCPClient
 from .mcpp.tool_executor import ToolExecutor
+from .mcpp.web_search import DeepSeekSearchSettings, deepseek_search_settings
 from .video_analysis import settings_from_character_config
 from .mcpp.tool_adapter import ToolAdapter
 from .agent_runtime.read_only_config import (
     ReadOnlyComputerConfigurationError,
     effective_read_only_mcp_settings,
 )
-from .data_paths import character_history_root
+from .data_paths import character_history_root, config_path
+from .memory.flash_recall import warm_up as warm_up_flash_recall
+from .memory.memory_llm_fallback import is_usable_api_key
 
 from .asr.asr_factory import ASRFactory
 from .tts.tts_factory import TTSFactory
@@ -58,6 +61,37 @@ def _safe_character_config_log_fields(character_config) -> dict[str, str]:
             getattr(agent_config, "conversation_agent_choice", "")
         ),
     }
+
+
+def _effective_deepseek_translation_config(
+    provider_config: dict, character_config
+) -> dict:
+    """Fill only missing translation settings without changing saved config."""
+
+    effective = dict(provider_config)
+    agent_config = getattr(character_config, "agent_config", None)
+    llm_configs = getattr(agent_config, "llm_configs", None)
+    deepseek = getattr(llm_configs, "deepseek_llm", None)
+    if deepseek is None:
+        return effective
+
+    def setting(name):
+        return deepseek.get(name) if isinstance(deepseek, dict) else getattr(
+            deepseek, name, None
+        )
+
+    settings_key = setting("llm_api_key")
+    if not is_usable_api_key(effective.get("api_key")) and is_usable_api_key(
+        settings_key
+    ):
+        effective["api_key"] = settings_key
+    for name in ("proxy_url", "model"):
+        if not str(effective.get(name) or "").strip() and setting(name):
+            effective[name] = setting(name)
+    if not str(effective.get("api_url") or "").strip():
+        base_url = str(setting("base_url") or "").strip() or "https://api.deepseek.com/v1"
+        effective["api_url"] = base_url.rstrip("/") + "/chat/completions"
+    return effective
 
 
 def _headless_private_bridge_enabled() -> bool:
@@ -98,6 +132,8 @@ class ServiceContext:
         self.tool_executor: ToolExecutor | None = None
         self._effective_use_mcpp: bool = False
         self._bocha_api_key: str = ""
+        self._web_search_provider: str = "deepseek"
+        self._deepseek_search: DeepSeekSearchSettings | None = None
 
         # the system prompt is a combination of the persona prompt and live2d expression prompt
         self.system_prompt: str = None
@@ -164,7 +200,10 @@ class ServiceContext:
 
         if use_mcpp and enabled_servers:
             # 1. Initialize ServerRegistry
-            self.mcp_server_registery = ServerRegistry()
+            self.mcp_server_registery = (
+                self.tool_adapter.server_registery
+                if self.tool_adapter is not None else ServerRegistry()
+            )
             logger.info("ServerRegistry initialized or referenced.")
 
             # 2. Use ToolAdapter to get the MCP prompt and tools
@@ -176,11 +215,15 @@ class ServiceContext:
                 return  # Exit if ToolAdapter is mandatory and not initialized
 
             try:
-                (
-                    mcp_prompt_string,
-                    openai_tools,
-                    claude_tools,
-                ) = await self.tool_adapter.get_tools(enabled_servers)
+                servers_info, raw_tools_dict = (
+                    await self.tool_adapter.get_server_and_tool_info(enabled_servers)
+                )
+                mcp_prompt_string = self.tool_adapter.construct_mcp_prompt_string(
+                    servers_info
+                )
+                openai_tools, claude_tools = self.tool_adapter.format_tools_for_api(
+                    raw_tools_dict
+                )
                 # Store the generated prompt string
                 self.mcp_prompt = mcp_prompt_string
                 logger.info(
@@ -192,9 +235,6 @@ class ServiceContext:
 
                 # 3. Initialize ToolManager with the fetched formatted tools
 
-                _, raw_tools_dict = await self.tool_adapter.get_server_and_tool_info(
-                    enabled_servers
-                )
                 self.tool_manager = ToolManager(
                     formatted_tools_openai=openai_tools,
                     formatted_tools_claude=claude_tools,
@@ -203,8 +243,8 @@ class ServiceContext:
                 logger.info("ToolManager initialized with dynamically fetched tools.")
 
             except Exception as e:
-                logger.error(
-                    f"Failed during dynamic MCP tool construction: {e}", exc_info=True
+                logger.warning(
+                    "[工具初始化] 工具说明构建失败（{}）。", type(e).__name__
                 )
                 # Ensure dependent components are not created if construction fails
                 self.tool_manager = None
@@ -228,6 +268,8 @@ class ServiceContext:
                     self.mcp_client,
                     self.tool_manager,
                     bocha_api_key=self._bocha_api_key,
+                    web_search_provider=self._web_search_provider,
+                    deepseek_search=self._deepseek_search,
                     media_settings=settings_from_character_config(
                         self.character_config
                     ),
@@ -312,6 +354,8 @@ class ServiceContext:
         self._bocha_api_key = str(
             getattr(basic_memory_config, "bocha_api_key", "") or ""
         ).strip()
+        self._web_search_provider = getattr(basic_memory_config, "web_search_provider", "deepseek")
+        self._deepseek_search = deepseek_search_settings(self.character_config)
 
         effective_use_mcpp, effective_enabled_servers = self._resolve_mcp_settings(
             basic_memory_config.use_mcpp,
@@ -378,6 +422,8 @@ class ServiceContext:
         self._bocha_api_key = str(
             getattr(basic_memory_config, "bocha_api_key", "") or ""
         ).strip()
+        self._web_search_provider = getattr(basic_memory_config, "web_search_provider", "deepseek")
+        self._deepseek_search = deepseek_search_settings(config.character_config)
         effective_use_mcpp, effective_enabled_servers = self._resolve_mcp_settings(
             basic_memory_config.use_mcpp,
             basic_memory_config.mcp_enabled_servers,
@@ -408,6 +454,7 @@ class ServiceContext:
             config.character_config.agent_config,
             config.character_config.persona_prompt,
         )
+        warm_up_flash_recall(config.character_config)
 
         if not headless_private_bridge:
             self.init_translate(
@@ -563,6 +610,11 @@ class ServiceContext:
             if hasattr(provider_config, "model_dump"):
                 provider_config = provider_config.model_dump()
 
+            if translator_config.translate_provider == "deepseek":
+                provider_config = _effective_deepseek_translation_config(
+                    provider_config, self.character_config
+                )
+
             self.translate_engine = TranslateFactory.get_translator(
                 translator_config.translate_provider,
                 provider_config
@@ -629,7 +681,7 @@ class ServiceContext:
 
             if config_file_name == "conf.yaml":
                 # Load base config
-                new_character_config_data = read_yaml("conf.yaml").get(
+                new_character_config_data = read_yaml(str(config_path())).get(
                     "character_config"
                 )
             else:

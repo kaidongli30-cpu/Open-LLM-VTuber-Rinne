@@ -4,7 +4,6 @@ from typing import AsyncIterator, Optional
 import json
 import websockets
 from loguru import logger
-from pathlib import Path
 
 from .agent_interface import AgentInterface
 from ..output_types import AudioOutput, Actions, DisplayText
@@ -51,7 +50,8 @@ class HumeAIAgent(AgentInterface):
         self._current_history_uid = None
 
         # Create cache directory if it doesn't exist
-        self.cache_dir = Path("./cache")
+        from ...data_paths import cache_root
+        self.cache_dir = cache_root()
         self.cache_dir.mkdir(exist_ok=True)
 
     async def connect(self, resume_chat_group_id: Optional[str] = None):

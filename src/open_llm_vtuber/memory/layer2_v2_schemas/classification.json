@@ -1,0 +1,32 @@
+{
+  "type": "object",
+  "properties": {
+    "facts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "fact_id": {"type": "string"},
+          "pieces": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 4,
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {"type": "string", "enum": ["底线", "约定", "长久", "现状", "一次"]},
+                "statement": {"type": "string"}
+              },
+              "required": ["kind", "statement"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["fact_id", "pieces"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["facts"],
+  "additionalProperties": false
+}

@@ -7,8 +7,9 @@ from .asr_interface import ASRInterface
 import soundfile as sf
 import uuid
 import asyncio
+from ..data_paths import cache_root
 
-CACHE_DIR = "cache"
+CACHE_DIR = str(cache_root())
 
 
 class VoiceRecognition(ASRInterface):

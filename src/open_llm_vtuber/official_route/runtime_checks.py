@@ -306,6 +306,9 @@ class _SinglePass(ContentChecker):
                     pass
 
 
+SONNET_BATCH_ITEMS = 32
+
+
 class RuntimeContentChecker:
     runtime_two_pass = True
     schema_texts = staticmethod(schema_texts)
@@ -369,7 +372,7 @@ class RuntimeContentChecker:
             else record_path,
             first_model,
             timeout_seconds=timeout_seconds,
-            batch_size=128 if self.single_safety_pass else batch_size,
+            batch_size=SONNET_BATCH_ITEMS if self.single_safety_pass else batch_size,
         )
         # A policy switch must not make the completed stricter two-pass cache
         # disappear. This reader has no model and can never start a request.
@@ -899,16 +902,41 @@ class RuntimeContentChecker:
         return self._expose_safe_lines(text, result)
 
     async def check_segments(self, entries):
-        """Check up to 16 non-turn items together without changing the prompts."""
+        """Keep item identities/order while bounding each uncached Sonnet call."""
         entries = [(text, kind, tuple(context)[-3:]) for text, kind, context in entries]
         allowed_kinds = (
             {"input", "segment", "turn", "line"}
             if self.single_safety_pass
             else {"input", "segment"}
         )
-        if len(entries) > (128 if self.single_safety_pass else 16) or any(
-            kind not in allowed_kinds for _, kind, _ in entries
-        ):
+        if any(kind not in allowed_kinds for _, kind, _ in entries):
+            raise ValueError("invalid_segment_batch")
+        if self.single_safety_pass and len(entries) > SONNET_BATCH_ITEMS:
+            # Stable schemas can exceed one request even before chat/history
+            # is appended. Look up every identity before batching: cached rows
+            # never consume a model slot and duplicate callers keep their order.
+            resolved = {}
+            pending = []
+            for entry in dict.fromkeys(entries):
+                text, kind, context = entry
+                record = self.cached(text, kind, context=context)
+                if record is None:
+                    pending.append(entry)
+                else:
+                    resolved[entry] = record
+            self._stats["cache_hits"] += sum(entry in resolved for entry in entries)
+            # Keep responses small enough to complete and parse reliably on
+            # the real Sonnet endpoint; every call also remains below its
+            # existing 128-item hard limit.
+            for start in range(0, len(pending), SONNET_BATCH_ITEMS):
+                batch = pending[start : start + SONNET_BATCH_ITEMS]
+                # Recursion retains the caller's shared check_deadline. The
+                # explicit checker still makes one attempt per legal batch;
+                # there is no truncation repair or retry added here.
+                records = await self.check_segments(batch)
+                resolved.update(zip(batch, records))
+            return [resolved[entry] for entry in entries]
+        if not self.single_safety_pass and len(entries) > 16:
             raise ValueError("invalid_segment_batch")
         results = [
             self.cached(text, kind, context=context) for text, kind, context in entries

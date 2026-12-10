@@ -464,7 +464,7 @@ class SentenceDivider:
                     self.segment_method == "lines" and "\n" in text_before_tag
                 ):
                     sentences, remaining_before = self._segment_text(text_before_tag)
-                    if self.segment_method == "lines" and remaining_before.strip():
+                    if remaining_before.strip():
                         sentences.append(remaining_before)
                     for sentence in sentences:
                         if sentence.strip():
@@ -619,9 +619,24 @@ class SentenceDivider:
         if self.segment_method == "lines":
             parts = text.split("\n")
             return parts[:-1], parts[-1]
+
+        # Protect digit-internal periods from both segmentation backends. A
+        # trailing digit + period is ambiguous until the next stream chunk;
+        # keep it buffered so "3." + "3" cannot become two speech requests.
+        marker = "\ue000"
+        while marker in text:
+            marker += "\ue000"
+        protected = re.sub(r"(?<=\d)\.(?=\d|$)", marker, text)
+        if protected != text and "\n" not in text and not contains_end_punctuation(protected):
+            return [], text
         if self.segment_method == "regex":
-            return segment_text_by_regex(text)
-        return segment_text_by_pysbd(text)
+            sentences, remaining = segment_text_by_regex(protected)
+        else:
+            sentences, remaining = segment_text_by_pysbd(protected)
+        return (
+            [sentence.replace(marker, ".") for sentence in sentences],
+            remaining.replace(marker, "."),
+        )
 
     def reset(self):
         """Reset the divider state for a new conversation"""

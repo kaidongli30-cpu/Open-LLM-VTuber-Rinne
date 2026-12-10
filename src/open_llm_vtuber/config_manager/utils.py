@@ -11,6 +11,7 @@ from loguru import logger
 
 from .main import Config
 from ..background_catalog import load_background_catalog
+from ..data_paths import config_path
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -167,7 +168,7 @@ def scan_config_alts_directory(config_alts_dir: str) -> list[dict]:
     config_files = []
 
     # Add default config first
-    default_config = read_yaml("conf.yaml")
+    default_config = read_yaml(str(config_path()))
     config_files.append(
         {
             "filename": "conf.yaml",

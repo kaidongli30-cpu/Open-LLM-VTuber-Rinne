@@ -1,3 +1,4 @@
+from ..data_paths import cache_root
 import requests
 from loguru import logger
 from .tts_interface import TTSInterface
@@ -13,7 +14,7 @@ class TTSEngine(TTSInterface):
         self.api_url = api_url
         self.speaker_wav = speaker_wav
         self.language = language
-        self.new_audio_dir = "cache"
+        self.new_audio_dir = str(cache_root())
         self.file_extension = "wav"
 
     def generate_audio(self, text, file_name_no_ext=None):

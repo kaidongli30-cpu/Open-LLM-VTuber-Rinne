@@ -1,0 +1,146 @@
+"""Official DeepSeek search, without conversation or credential logging."""
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from time import perf_counter
+from urllib.parse import urlsplit
+
+from loguru import logger
+import requests
+
+
+@dataclass(frozen=True)
+class DeepSeekSearchSettings:
+    api_key: str = field(repr=False)
+    base_url: str = "https://api.deepseek.com/v1"
+    proxy_url: str | None = None
+
+
+class DeepSeekSearchError(RuntimeError):
+    def __init__(self, reason: str, status_code: int | None = None):
+        super().__init__(reason)
+        self.reason = reason
+        self.status_code = status_code
+
+
+def deepseek_search_endpoint(base_url: str) -> str | None:
+    try:
+        if urlsplit(base_url).hostname == "api.deepseek.com":
+            return "https://api.deepseek.com/v1/tools/search"
+    except ValueError:
+        pass
+    return None
+
+
+def deepseek_search_settings(character_config) -> DeepSeekSearchSettings | None:
+    agent = getattr(character_config, "agent_config", None)
+    configs = getattr(agent, "llm_configs", None)
+    config = getattr(configs, "deepseek_llm", None)
+    key = str(getattr(config, "llm_api_key", "") or "").strip()
+    if not key:
+        return None
+    return DeepSeekSearchSettings(
+        key,
+        str(getattr(config, "base_url", "") or ""),
+        getattr(config, "proxy_url", None),
+    )
+
+
+def search_result_count(value) -> int:
+    try:
+        count = int(value)
+    except (ValueError, TypeError, OverflowError):
+        return 5
+    return min(count, 10) if count > 0 else 5
+
+
+def _status_reason(status: int) -> str:
+    return {401: "密钥无效", 402: "余额不足", 429: "请求太频繁"}.get(
+        status, "服务暂时出错" if status >= 500 else "请求被拒绝"
+    )
+
+
+def run_deepseek_search(settings: DeepSeekSearchSettings, query: str, count: int):
+    """Return result records; failures contain only a fixed, safe reason."""
+    started = perf_counter()
+    status, items = "服务暂时出错", []
+    try:
+        endpoint = deepseek_search_endpoint(settings.base_url)
+        if endpoint is None:
+            raise DeepSeekSearchError("请求被拒绝")
+        count = search_result_count(count)
+        kwargs = {}
+        if settings.proxy_url:
+            kwargs["proxies"] = {
+                "http": settings.proxy_url,
+                "https": settings.proxy_url,
+            }
+        response = requests.post(
+            endpoint,
+            headers={
+                "Authorization": f"Bearer {settings.api_key}",
+                "Content-Type": "application/json",
+            },
+            json={"query": query[:128], "count": count, "need_content": False},
+            timeout=(5, 15),
+            **kwargs,
+        )
+        if response.status_code >= 400:
+            raise DeepSeekSearchError(
+                _status_reason(response.status_code), response.status_code
+            )
+        data = response.json()
+        if not isinstance(data, dict) or "error" in data:
+            raise DeepSeekSearchError("服务暂时出错")
+        results = data.get("results")
+        if not isinstance(results, list) or any(
+            not isinstance(item, dict) for item in results
+        ):
+            raise DeepSeekSearchError("服务暂时出错")
+        items = results[:count]
+        status = "ok" if items else "empty"
+        return items
+    except DeepSeekSearchError as exc:
+        status = exc.reason
+        raise
+    except requests.Timeout:
+        status = "超时"
+        raise DeepSeekSearchError(status) from None
+    except requests.ConnectionError:
+        status = "连不上"
+        raise DeepSeekSearchError(status) from None
+    except Exception:
+        raise DeepSeekSearchError(status) from None
+    finally:
+        logger.info(
+            "[联网搜索] provider=deepseek status={} result_count={} elapsed_ms={}",
+            status,
+            len(items),
+            round((perf_counter() - started) * 1000),
+        )
+
+
+def format_deepseek_results(items: list[dict]) -> str:
+    blocks = []
+    for index, item in enumerate(items, 1):
+        details = []
+        if item.get("site_name"):
+            details.append(str(item["site_name"]))
+        if item.get("date"):
+            try:
+                details.append(
+                    datetime.fromisoformat(item["date"].replace("Z", "+00:00"))
+                    .date()
+                    .isoformat()
+                )
+            except (ValueError, TypeError, AttributeError):
+                pass
+        suffix = f"（{'，'.join(details)}）" if details else ""
+        summary = str(item.get("summary") or item.get("snippet") or "")
+        if len(summary) > 400:
+            summary = summary[:400] + "……"
+        blocks.append(
+            f"{index}. {item.get('title') or '无标题'}{suffix}\n"
+            f"   {summary}\n   链接: {item.get('url') or ''}\n\n"
+        )
+    return "".join(blocks) or "没有找到相关结果。"

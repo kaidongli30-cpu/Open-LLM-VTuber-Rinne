@@ -29,10 +29,20 @@ from typing import Any, Iterator
 from jsonschema import Draft202012Validator
 
 from ..config_manager import read_yaml, validate_config
+from ..config_manager.daily_child_event import DailyChildEventGenerationConfig
 from ..config_manager.layer2_memory import Layer2MemoryGenerationConfig
-from ..data_paths import resolve_character_history_root
+from ..data_paths import (
+    config_path as default_config_path,
+    resolve_character_history_root,
+)
 from . import daily_child_event_providers as provider_adapter
+from .memory_status_report import add_failure_details
 from .daily_child_event_providers import DailyChildEventProviderError
+from .memory_llm_fallback import (
+    DEEPSEEK_HOST,
+    MemoryModelOverride,
+    load_memory_model_override,
+)
 from .layer2_context import (
     CURRENT_CONTEXT_NAME,
     CURRENT_POINTER_NAME,
@@ -710,9 +720,10 @@ def _daily_lock(layer2_root: Path, memory_day: str) -> Iterator[None]:
 
 
 def load_layer2_settings(
-    config_path: str | Path = "conf.yaml",
+    config_path: str | Path | None = None,
 ) -> Layer2MemoryGenerationConfig:
-    config = validate_config(read_yaml(str(config_path)))
+    path = default_config_path() if config_path is None else Path(config_path)
+    config = validate_config(read_yaml(str(path)))
     return config.character_config.layer2_memory_generation
 
 
@@ -728,10 +739,10 @@ def layer2_publication_status(
         return "missing"
     if status != "loaded":
         return "invalid"
-    published_day = date.fromisoformat(str(loaded.diagnostics["as_of_date"]))
-    if published_day > target_day:
+    diary_through = date.fromisoformat(loaded.diagnostics["diary_through"])
+    if diary_through > target_day:
         return "current"
-    if published_day < target_day:
+    if diary_through < target_day:
         return "missing"
     diary = history / "diaries" / f"diary_{memory_day}.txt"
     if not diary.is_file() or diary.stat().st_size == 0:
@@ -741,15 +752,68 @@ def layer2_publication_status(
     return "current"
 
 
+def _settings_for_memory_model(
+    override: MemoryModelOverride, settings: Layer2MemoryGenerationConfig
+) -> tuple[Any, dict[str, Any]]:
+    """Layer 2's own model; temperature, cap and timeout stay Layer 2's."""
+
+    provider = (
+        "deepseek_llm" if override.host == DEEPSEEK_HOST else "openai_compatible_llm"
+    )
+    cloud_settings = DailyChildEventGenerationConfig.model_validate(
+        {
+            "enabled": True,
+            "llm_provider": provider,
+            "base_url": provider_adapter.memory_model_endpoint_base(override),
+            "proxy_url": None,
+            "llm_api_key": override.api_key,
+            "model": override.model,
+            "organization_id": None,
+            "project_id": None,
+            "temperature": settings.temperature,
+            "max_output_tokens": settings.max_output_tokens,
+            "timeout_seconds": settings.timeout_seconds,
+            "max_concurrent_requests": 1,
+            "min_request_interval_seconds": 0.0,
+            "num_ctx": 32768,
+            "top_p": 1.0,
+            "top_k": 0,
+            "presence_penalty": 0.0,
+            "keep_alive": 0.0,
+            "unload_at_exit": False,
+        }
+    )
+    safe = {
+        "llm_provider": provider,
+        "model": override.model,
+        "base_url": cloud_runner._safe_base_url(override.base_url),
+        "temperature": settings.temperature,
+        "max_output_tokens": settings.max_output_tokens,
+        "timeout_seconds": settings.timeout_seconds,
+        "reasoning_effort": settings.reasoning_effort,
+        "api_key_present": bool(override.api_key),
+        "proxy_enabled": False,
+        "memory_model": "custom",
+    }
+    return cloud_settings, safe
+
+
 def _settings_for_cloud(
     config_path: Path, settings: Layer2MemoryGenerationConfig
 ) -> tuple[Any, dict[str, Any]]:
-    cloud_settings, safe = cloud_runner._load_cloud_settings(
-        config_path,
-        settings.provider_config_name,
-        settings.model,
-        settings.max_output_tokens,
-    )
+    override = load_memory_model_override("layer2", config_path)
+    if override is not None:
+        return _settings_for_memory_model(override, settings)
+    try:
+        cloud_settings, safe = cloud_runner._load_cloud_settings(
+            config_path,
+            settings.provider_config_name,
+            settings.model,
+            settings.max_output_tokens,
+        )
+    except cloud_runner.ExperimentError as exc:
+        exc.memory_provider = settings.provider_config_name
+        raise
     cloud_settings = cloud_settings.model_copy(
         update={
             "temperature": settings.temperature,
@@ -1631,13 +1695,15 @@ def _prune_retained_runtime(
 def run_daily_layer2_update(
     memory_day: str,
     history_root: str | Path | None = None,
-    config_path: str | Path = "conf.yaml",
+    config_path: str | Path | None = None,
     generation_settings: Layer2MemoryGenerationConfig | None = None,
 ) -> dict[str, Any]:
     current_day = date.fromisoformat(memory_day)
     history = resolve_character_history_root(history_root).resolve()
     layer2_root = history / LAYER2_DIRECTORY_NAME
-    config_path = Path(config_path).resolve()
+    config_path = (
+        default_config_path() if config_path is None else Path(config_path)
+    ).resolve()
     settings = generation_settings or load_layer2_settings(config_path)
     if not settings.enabled:
         return {"status": "disabled", "memory_day": memory_day}
@@ -1989,17 +2055,28 @@ def run_daily_layer2_update(
 def launch_layer2_worker(
     memory_day: date,
     history_root: str | Path | None = None,
-    config_path: str | Path = "conf.yaml",
+    config_path: str | Path | None = None,
 ) -> Layer2WorkerLaunch:
+    config = default_config_path() if config_path is None else Path(config_path)
     history = resolve_character_history_root(history_root).resolve()
     layer2_root = history / LAYER2_DIRECTORY_NAME
+    worker_root = layer2_root
+    if layer2_root.is_dir() and config.is_file():
+        publication = load_layer2_publication(history)
+        if publication.diagnostics["status"] == "loaded":
+            manifest = _read_json(publication.background_path.parent / "manifest.json")
+            if manifest.get("pipeline", "v1") == "v1":
+                generation = load_layer2_settings(config)
+                if generation.enabled and generation.pipeline == "v2":
+                    # Keep the launch record outside the old publication tree.
+                    worker_root = history / "layer2_v1_transition"
     result_path = (
-        layer2_root
+        worker_root
         / "worker_results"
         / memory_day.isoformat()
         / (datetime.now().strftime("%Y%m%d_%H%M%S") + f"_{uuid.uuid4().hex[:10]}.json")
     )
-    launcher_log = layer2_root / "launcher.log"
+    launcher_log = worker_root / "launcher.log"
     launcher_log.parent.mkdir(parents=True, exist_ok=True)
     command = [
         sys.executable,
@@ -2011,7 +2088,7 @@ def launch_layer2_worker(
         "--history-root",
         str(history),
         "--config-path",
-        str(Path(config_path).resolve()),
+        str(config.resolve()),
         "--result-path",
         str(result_path),
     ]
@@ -2036,7 +2113,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Daily Layer-2 memory worker")
     parser.add_argument("--date", required=True)
     parser.add_argument("--history-root")
-    parser.add_argument("--config-path", default="conf.yaml")
+    parser.add_argument("--config-path")
     parser.add_argument("--result-path")
     arguments = parser.parse_args(argv)
     result_path = Path(arguments.result_path) if arguments.result_path else None
@@ -2061,6 +2138,20 @@ def main(argv: list[str] | None = None) -> int:
             "error_type": type(exc).__name__,
             "error": str(exc),
         }
+        try:
+            history = resolve_character_history_root(arguments.history_root).resolve()
+            if getattr(exc, "v1_transition", None) == "stopped":
+                result["v1_transition_attempts_path"] = str(
+                    history / "layer2_v1_transition" / "attempts.json"
+                )
+            pointer = history / LAYER2_DIRECTORY_NAME / CURRENT_POINTER_NAME
+            previous_date = _read_json(pointer).get("as_of_date")
+            if isinstance(previous_date, str):
+                result["previous_date"] = date.fromisoformat(previous_date).isoformat()
+        except Exception:
+            # The current date is optional context for the original failure.
+            pass
+        add_failure_details("layer2", result, exc)
         exit_code = 1
     if result_path is not None:
         _write_json(result_path, result)
@@ -2069,7 +2160,11 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # V2 imports this module by package name. Use the same exception classes
+    # in the -m worker so an active lock gets the already_running exit status.
+    from .layer2_runtime import main as worker_main
+
+    raise SystemExit(worker_main())
 
 
 __all__ = [

@@ -24,7 +24,13 @@ _DIARY_TITLE = re.compile(
 _ABSOLUTE_DATE = re.compile(r"(?<!\d)(\d{4})[年./-](\d{1,2})[月./-](\d{1,2})日?")
 _RELATIVE_LABELS = {1: "昨天", 2: "前天", 3: "大前天"}
 
-_TOOL_DESCRIPTION = '静默核对昨天、前天或大前天的日记原文。常驻的压缩版显示事情属于这三天、但没有用户问的具体细节时调用；压缩版已经够用就直接回答。今天的事看当前对话；四天前及更早用search_long_term_memory。'
+_TOOL_DESCRIPTION = (
+    "静默核对昨天、前天或大前天的日记原文。用户问这三天旧事的具体细节，"
+    "当前对话、近三日日记和刚闪过的旧事都没有答案时，可以使用。"
+    "用户明确请你查找或仔细回想这三天的旧事时，也可以使用。"
+    "眼前已有答案就直接回答；他在说新事、给你看东西或随口聊天时，不用查。"
+    "今天的事看当前对话；需要查四天前及更早的旧事时，用search_long_term_memory。"
+)
 _PARAMETERS = {
     "type": "object",
     "properties": {
@@ -267,9 +273,8 @@ class RecentDiaryRecallTool:
     def prompt_instructions(self) -> str:
         return (
             f"Internal recent diary tool: {self.name}. Input: query (string). "
-            "It silently reads only yesterday, the day before yesterday, and three "
-            "days ago when their compressed summaries lack an exact answer. "
-            "In prompt-tool mode output only: "
+            f"{_TOOL_DESCRIPTION} "
+            "When calling it in prompt-tool mode, output only: "
             '[{"mcp_server":"internal_memory","tool":'
             '"search_recent_diary_detail","arguments":'
             '"{\\"query\\":\\"...\\"}"}]'

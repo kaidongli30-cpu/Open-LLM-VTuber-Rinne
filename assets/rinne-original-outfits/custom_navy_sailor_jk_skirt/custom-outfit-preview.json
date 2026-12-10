@@ -1,5 +1,5 @@
 {
-  "asset_count": 1,
+  "asset_count": 3,
   "assets": [
     {
       "byte_length": 1392038,
@@ -11,6 +11,28 @@
       "mode": "RGBA",
       "role": "body",
       "sha256": "dcc40443d3ab40cedf9f4f90cd4a43be9a6a53d618035154f7d724375fe603e4"
+    },
+    {
+      "byte_length": 65358,
+      "canvas": [
+        2048,
+        2048
+      ],
+      "file": "layers/native-head-mask.png",
+      "mode": "RGBA",
+      "role": "native_head_mask",
+      "sha256": "38119bf7198b1ff0377a7af5ed05cd5d497f32bb67a443b20565beef213dad79"
+    },
+    {
+      "byte_length": 1201423,
+      "canvas": [
+        2048,
+        2048
+      ],
+      "file": "evidence/neutral-composite-proof.png",
+      "mode": "RGBA",
+      "role": "neutral_proof",
+      "sha256": "7cbaa72994090cb528ca42ee5eb6042ac702854060801c022d0132adbb184f84"
     }
   ],
   "canvas": [
@@ -55,7 +77,7 @@
       25
     ]
   },
-  "display_name": "作者自制：藏青水手服JK短裙装",
+  "display_name": "\u4f5c\u8005\u81ea\u5236\uff1a\u85cf\u9752\u6c34\u624b\u670dJK\u77ed\u88d9\u88c5",
   "donor_runtime": {
     "default_portrait_id": 60102,
     "expression_labels": [

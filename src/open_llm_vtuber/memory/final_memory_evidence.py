@@ -403,6 +403,7 @@ def build_cloud_memory_payload(
     summary_candidates: Sequence[MemoryCandidate] = (),
     diary_candidates: Sequence[MemoryCandidate] = (),
     raw_chat_candidates: Sequence[MemoryCandidate] = (),
+    neighboring_events: Sequence[MemoryCandidate] = (),
     limits: CloudEvidenceLimits = CloudEvidenceLimits(),
     relevance_gate: EvidenceRelevanceGateConfig = EvidenceRelevanceGateConfig(),
 ) -> dict[str, Any]:
@@ -480,7 +481,13 @@ def build_cloud_memory_payload(
         seen_candidates: set[str] = set()
         seen_sources: set[tuple[str, str]] = set()
         condensed_diaries = _condense_candidates_by_source(diary_candidates)
+        # Keep the strongest direct match first. Context from a different day
+        # has its own slots and does not need to repeat the anchor's words.
+        anchor = event_candidates[:1] if neighboring_events else ()
+        nearby = neighboring_events[:max(0, limits.specific_event_limit - 1)] if anchor else ()
         for line, items in (
+            ("child_events", anchor),
+            ("neighboring_child_events", nearby),
             ("child_events", event_candidates),
             ("raw_chat", raw_chat_candidates),
             ("bounded_diaries", condensed_diaries),
@@ -555,6 +562,11 @@ def build_cloud_memory_payload(
     }
     if overview_selection is not None:
         payload["overview_selection"] = overview_selection
+    if any(item["retrieval_line"] == "neighboring_child_events" for item in entries):
+        payload["neighboring_events_notice"] = (
+            "标为neighboring_child_events的是首条事件前后几天各自的记录。"
+            "仅在其中的内容确实能回答这几天的情况时使用；不要当成首条事件当日发生的事。"
+        )
     return payload
 
 

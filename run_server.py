@@ -1,12 +1,23 @@
 import os
+from pathlib import Path
+from src.open_llm_vtuber.runtime_paths import (
+    configure_model_environment,
+    configured_runtime_root,
+    missing_runtime_asr_files,
+)
+
+# Hugging Face reads environment variables during import, including indirect
+# imports through WebSocketServer. Configure it before any third-party import.
+if configured_runtime_root() is not None:
+    configure_model_environment(Path(__file__).parent)
+
 import sys
 import atexit
 import asyncio
 import argparse
 import subprocess
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
-from pathlib import Path
+from datetime import date, datetime, timedelta
 import tomli
 import uvicorn
 from loguru import logger
@@ -15,20 +26,37 @@ from upgrade_codes.upgrade_manager import UpgradeManager
 from src.open_llm_vtuber.server import WebSocketServer
 from src.open_llm_vtuber.config_manager import Config, read_yaml, validate_config
 from src.open_llm_vtuber.rinne_renderer_profile import (
+    MissingDefaultOutfit,
     RinneRuntimeOutfitController,
     apply_rinne_renderer_profile_to_config,
     prepare_rinne_renderer_startup,
 )
 from src.open_llm_vtuber.data_paths import (
     character_history_root,
+    config_path as default_config_path,
+    logs_root,
     resolve_character_history_root,
+)
+from src.open_llm_vtuber.memory import memory_status_report as memory_report
+from src.open_llm_vtuber.memory.periodic_memory_worker import (
+    launch_periodic_memory_worker,
 )
 from src.open_llm_vtuber.memory.startup_chat_history_archive import (
     archive_old_chat_history_on_startup,
 )
+from src.open_llm_vtuber.client_launch import (
+    CLIENT_PROTOCOL_VERSION,
+    client_stage,
+    diary_review_options,
+    emit_client_event,
+    is_client_launch,
+    notify_diary_approved,
+    resolve_memory_start_day,
+    server_port_override,
+)
 
-os.environ["HF_HOME"] = str(Path(__file__).parent / "models")
-os.environ["MODELSCOPE_CACHE"] = str(Path(__file__).parent / "models")
+if configured_runtime_root() is None:
+    configure_model_environment(Path(__file__).parent)
 
 upgrade_manager = UpgradeManager()
 
@@ -36,9 +64,13 @@ upgrade_manager = UpgradeManager()
 @dataclass
 class RinneMemoryStartupOutcome:
     child_event_worker: object | None = None
+    pending_child_event_days: tuple[date, ...] = ()
     layer2_worker: object | None = None
-    notifications: list[dict[str, str]] = field(default_factory=list)
+    recent_diary_worker: object | None = None
+    periodic_memory_worker: object | None = None
+    notifications: list[dict[str, object]] = field(default_factory=list)
     diary_ready_for_archive: bool = False
+    status_report: memory_report.MemoryStatusReport | None = None
 
 
 def _last_complete_memory_day(reference_time: datetime) -> datetime:
@@ -48,18 +80,45 @@ def _last_complete_memory_day(reference_time: datetime) -> datetime:
     return reference_time - timedelta(days=days_back)
 
 
+class _SkipDayBeforeFirstStart(Exception):
+    """The latest complete day predates a new user's first client start."""
+
+
+def _diary_missing_notification(
+    memory_day, report=None, exception=None
+) -> dict[str, object]:
+    """A sticky home-page notice: the last complete day ended without a diary."""
+
+    return {
+        "type": "memory-notification",
+        "level": "error",
+        "code": "diary_missing",
+        "memory_day": memory_day.isoformat(),
+        "sticky": True,
+        "message": (
+            f"昨日日记尚未产生，凛祢此时无{memory_day.month}月{memory_day.day}日的记忆"
+        ),
+        "description": memory_report.report_failure(
+            report, "write_diary", {"error": "diary_missing"}, exception=exception
+        ),
+    }
+
+
 def prepare_rinne_memories_on_startup(
     reference_time: datetime | None = None,
     history_root: str | Path | None = None,
     generation_settings=None,
     layer2_generation_settings=None,
-    config_path: str | Path = "conf.yaml",
+    config_path: str | Path | None = None,
+    idle_event_minutes: int = 0,
+    record_memory_status: bool = False,
+    recent_diary_compaction_enabled: bool = True,
 ) -> RinneMemoryStartupOutcome:
-    """Generate periodic memories and launch child-event work in background."""
+    """Approve the startup diary and launch its background memory jobs."""
+
+    config_path = default_config_path() if config_path is None else config_path
 
     import diary_generator
-    import monthly_generator
-    import weekly_generator
     from src.open_llm_vtuber.memory.long_term_archive import (
         load_today_messages,
         select_long_term_memories,
@@ -69,7 +128,14 @@ def prepare_rinne_memories_on_startup(
         daily_child_event_publication_status,
         launch_daily_child_event_worker,
     )
+    from src.open_llm_vtuber.memory.child_event_v24 import writer_settings
+    from src.open_llm_vtuber.memory.memory_llm_fallback import (
+        load_memory_model_override,
+    )
     from src.open_llm_vtuber.memory.diary_review import wait_for_diary_approval
+    from src.open_llm_vtuber.memory.recent_diary_worker import (
+        launch_recent_diary_worker,
+    )
     from src.open_llm_vtuber.memory.scene_state import SceneStateStore
     from src.open_llm_vtuber.memory.layer2_runtime import (
         layer2_publication_status,
@@ -77,27 +143,69 @@ def prepare_rinne_memories_on_startup(
     )
 
     now = reference_time or datetime.now()
+    event_writer = None
+    if generation_settings is not None and generation_settings.enabled:
+        event_writer = writer_settings(generation_settings, config_path)
+    online_events = event_writer is not None and event_writer.llm_provider != "ollama_llm"
+    queue_events = online_events or bool(idle_event_minutes)
     outcome = RinneMemoryStartupOutcome()
     history_root = resolve_character_history_root(history_root)
     last_complete_day = _last_complete_memory_day(now)
+    report = outcome.status_report = (
+        memory_report.start_report(now, last_complete_day.date())
+        if record_memory_status
+        else None
+    )
+    record = memory_report.record_step
+    failed = memory_report.report_failure
+    record(report, "write_diary", "pending", "在检查日记")
+    # A brand-new user's first client start records its memory day; days
+    # before it get no diary (no "you did not come yesterday" on day one).
+    first_memory_day = resolve_memory_start_day(history_root, now)
     from src.open_llm_vtuber.memory.diary_sources import pending_chat_diary_days
 
     # Recover genuine older conversations before processing the latest day.
     # Empty intervening days are intentionally absent from this list.
     for pending_day in pending_chat_diary_days(history_root, last_complete_day.date()):
+        if first_memory_day is not None and pending_day < first_memory_day:
+            logger.info(f"[记忆生成] {pending_day} 在第一次启动之前，不补写日记。")
+            continue
         pending_path = history_root / "diaries" / f"diary_{pending_day}.txt"
         logger.info(f"[记忆生成] 补查旧聊天日记：{pending_day}")
+        client_stage("diary", memory_day=pending_day.isoformat())
         try:
             diary_generator.generate_for_date(
                 datetime.combine(pending_day, datetime.min.time())
             )
         except Exception as exc:
             logger.error(f"[记忆生成] {pending_day} 补写失败，保留原始聊天：{exc}")
+            failed(
+                report,
+                "write_diary",
+                {"error": "diary_missing"},
+                exception=exc,
+                memory_day=pending_day,
+            )
             continue
         if pending_path.is_file() and pending_path.stat().st_size:
-            wait_for_diary_approval(history_root, pending_day.isoformat(), pending_path)
+            pending_approval = wait_for_diary_approval(
+                history_root,
+                pending_day.isoformat(),
+                pending_path,
+                **diary_review_options(
+                    pending_day.isoformat(), pending_path, kind="backfill"
+                ),
+            )
+            notify_diary_approved(pending_day.isoformat(), pending_approval or {})
+            record(report, "write_diary", "done", "日记已写好", memory_day=pending_day)
         else:
             logger.warning(f"[记忆生成] {pending_day} 日记未生成，保留原始聊天")
+            failed(
+                report,
+                "write_diary",
+                {"error": "diary_missing"},
+                memory_day=pending_day,
+            )
     diary_path = (
         history_root
         / "diaries"
@@ -105,27 +213,77 @@ def prepare_rinne_memories_on_startup(
     )
 
     logger.info(f"[记忆生成] 检查上一完整记忆日：{last_complete_day:%Y-%m-%d}")
+    skip_before_first_start = (
+        first_memory_day is not None and last_complete_day.date() < first_memory_day
+    )
+    if not skip_before_first_start:
+        client_stage("diary", memory_day=last_complete_day.date().isoformat())
     try:
+        if skip_before_first_start:
+            raise _SkipDayBeforeFirstStart
         diary_generator.generate_for_date(last_complete_day)
+    except _SkipDayBeforeFirstStart:
+        logger.info(
+            f"[记忆生成] {last_complete_day:%Y-%m-%d} 在第一次启动之前，不写日记；"
+            f"从 {first_memory_day} 开始记。"
+        )
+        record(report, "write_diary", "skipped", "首次开机前的日子不用写")
     except Exception as exc:
         logger.error(f"[记忆生成] 日记生成出现异常，暂停周记和月记：{exc}")
+        outcome.notifications.append(
+            _diary_missing_notification(last_complete_day.date(), report, exc)
+        )
     else:
         if not diary_path.exists() or diary_path.stat().st_size == 0:
             logger.error(
                 "[记忆生成] 上一完整记忆日的日记未成功生成，"
                 "本次暂停周记和月记；后端仍会继续启动。"
             )
+            outcome.notifications.append(
+                _diary_missing_notification(last_complete_day.date(), report)
+            )
         else:
+            record(report, "write_diary", "pending", "日记已写好，等你批准")
             approval = wait_for_diary_approval(
                 history_root,
                 last_complete_day.date().isoformat(),
                 diary_path,
+                **diary_review_options(
+                    last_complete_day.date().isoformat(), diary_path
+                ),
             )
+            notify_diary_approved(last_complete_day.date().isoformat(), approval)
             logger.info(
                 "[日记验收] 已确认可供后续记忆流程使用："
                 f"{last_complete_day:%Y-%m-%d}，状态={approval['status']}"
             )
             outcome.diary_ready_for_archive = True
+            memory_report.record_diary_approval(report, approval)
+            if recent_diary_compaction_enabled and approval.get("status") in {
+                "approved",
+                "already_approved",
+            }:
+                try:
+                    outcome.recent_diary_worker = launch_recent_diary_worker(
+                        history_root, reference_time=now
+                    )
+                    if outcome.recent_diary_worker is not None:
+                        record(report, "diary", "pending")
+                except Exception as exc:
+                    logger.warning(
+                        "[近期日记压缩] 后台任务启动失败，继续使用完整日记：{}",
+                        type(exc).__name__,
+                    )
+                    outcome.notifications.append(
+                        {
+                            "type": "memory-notification",
+                            "level": "error",
+                            "message": "近期日记整理启动失败",
+                            "description": failed(
+                                report, "diary", {"error": "worker_launch_failed"}
+                            ),
+                        }
+                    )
             if approval.get("status") == "changed_after_approval":
                 logger.warning(
                     "[日记验收] 这份日记在上次 approve 后发生了手动修改；"
@@ -143,15 +301,15 @@ def prepare_rinne_memories_on_startup(
                 memory_day, history_root
             )
             if publication_status == "current":
+                record(report, "events", "done", "已有事件卡")
                 logger.info(
                     f"[每日子事件] {memory_day} 事件已存在，"
                     "跳过整理；未调用事件生成模型。"
                 )
             elif publication_status == "modified":
                 try:
-                    manifest = accept_manual_child_event_edits(
-                        memory_day, history_root
-                    )
+                    manifest = accept_manual_child_event_edits(memory_day, history_root)
+                    record(report, "events", "done", "已接纳手改的事件卡")
                     logger.info(
                         f"[每日子事件] {memory_day} 已接纳人工修改，"
                         f"事件数={manifest['event_count']}；"
@@ -162,21 +320,40 @@ def prepare_rinne_memories_on_startup(
                         f"[每日子事件] {memory_day} 的人工修改无法接纳：{exc}；"
                         "已保留现有文件，未调用事件生成模型。"
                     )
+                    failed(report, "events", {"error_type": "PublicationConflict"})
             elif publication_status == "stale":
                 logger.warning(
                     f"[每日子事件] {memory_day} 事件已存在，但日记已在事件"
                     "生成后修改；为避免自动覆盖，未启动事件生成模型。"
+                )
+                record(
+                    report,
+                    "events",
+                    "done",
+                    "已有事件卡；日记后来改过，事件卡没有跟着重写",
                 )
             elif publication_status == "invalid":
                 logger.error(
                     f"[每日子事件] {memory_day} 事件目录已存在，但发布清单或"
                     "事件文件不完整；为避免自动覆盖，未启动事件生成模型。"
                 )
+                failed(report, "events", {"error_type": "PublicationConflict"})
             elif generation_settings is not None and not generation_settings.enabled:
+                record(report, "events", "skipped", "事件卡整理已关闭")
                 logger.info(
                     f"[每日子事件] {memory_day} 尚未生成，但每日事件模型接口已禁用；"
                     "未启动模型。"
                 )
+            elif queue_events:
+                if not online_events:
+                    logger.info("[每日子事件] {} 等用户空闲时再整理", memory_day)
+                elif load_memory_model_override("events", config_path) is not None:
+                    logger.info(
+                        "[每日子事件] {} 已排入后台整理：接口={}，模型={}",
+                        memory_day,
+                        event_writer.llm_provider,
+                        event_writer.model,
+                    )
             else:
                 try:
                     launch_kwargs = {}
@@ -186,12 +363,13 @@ def prepare_rinne_memories_on_startup(
                         last_complete_day.date(), history_root, **launch_kwargs
                     )
                     outcome.child_event_worker = child_event_worker
-                    if generation_settings is None:
+                    record(report, "events", "pending")
+                    if event_writer is None:
                         provider_label = "ollama_llm"
                         model_label = "mistral-small3.2:24b"
                     else:
-                        provider_label = generation_settings.llm_provider
-                        model_label = generation_settings.model
+                        provider_label = event_writer.llm_provider
+                        model_label = event_writer.model
                     logger.info(
                         f"[每日子事件] {memory_day} 尚未生成，"
                         "已启动后台整理任务："
@@ -200,24 +378,27 @@ def prepare_rinne_memories_on_startup(
                     )
                 except Exception as exc:
                     logger.error(
-                        "[每日子事件] 后台任务启动失败；"
-                        f"不影响后端继续启动：{exc}"
+                        f"[每日子事件] 后台任务启动失败；不影响后端继续启动：{exc}"
                     )
                     outcome.notifications.append(
                         {
                             "type": "memory-notification",
                             "level": "error",
                             "message": "昨日事件整理失败",
-                            "description": "24B后台任务启动失败，请查看后端日志",
+                            "description": failed(
+                                report, "events", {"error": "worker_launch_failed"}
+                            ),
                         }
                     )
             if layer2_generation_settings is None:
                 logger.info("[第二层记忆] 未提供运行配置，本次不启动个人背景更新。")
             elif not layer2_generation_settings.enabled:
+                record(report, "layer2", "skipped", "个人背景更新已关闭")
                 logger.info("[第二层记忆] 接口已禁用，本次不启动个人背景更新。")
             else:
                 layer2_status = layer2_publication_status(memory_day, history_root)
                 if layer2_status == "current":
+                    record(report, "layer2", "done", "已是最新版本")
                     logger.info(
                         f"[第二层记忆] {memory_day} 个人背景已是当前版本，"
                         "跳过更新；未调用云端模型。"
@@ -227,13 +408,11 @@ def prepare_rinne_memories_on_startup(
                         f"[第二层记忆] {memory_day} 的日记在个人背景发布后发生变化；"
                         "为避免覆盖，等待人工复核。"
                     )
-                    outcome.notifications.append(
-                        {
-                            "type": "memory-notification",
-                            "level": "error",
-                            "message": "个人背景等待人工复核",
-                            "description": "当日日记在第二层发布后发生变化",
-                        }
+                    record(
+                        report,
+                        "layer2",
+                        "done",
+                        "已有个人背景；日记后来改过，个人背景没有跟着重写",
                     )
                 elif layer2_status == "invalid":
                     logger.error(
@@ -245,7 +424,11 @@ def prepare_rinne_memories_on_startup(
                             "type": "memory-notification",
                             "level": "error",
                             "message": "个人背景状态异常",
-                            "description": "当前第二层发布未通过完整性校验",
+                            "description": failed(
+                                report,
+                                "layer2",
+                                {"error": "current_layer2_publication_invalid"},
+                            ),
                         }
                     )
                 else:
@@ -256,10 +439,24 @@ def prepare_rinne_memories_on_startup(
                             config_path=config_path,
                         )
                         outcome.layer2_worker = layer2_worker
+                        record(report, "layer2", "pending")
+                        from src.open_llm_vtuber.memory.memory_llm_fallback import (
+                            load_memory_model_override,
+                        )
+
+                        layer2_model = load_memory_model_override("layer2", config_path)
+                        if layer2_model is None:
+                            layer2_provider = (
+                                layer2_generation_settings.provider_config_name
+                            )
+                            layer2_model_name = layer2_generation_settings.model
+                        else:
+                            layer2_provider = f"记忆系统模型（{layer2_model.host}）"
+                            layer2_model_name = layer2_model.model
                         logger.info(
                             f"[第二层记忆] 已启动 {memory_day} 后台更新："
-                            f"接口配置={layer2_generation_settings.provider_config_name}，"
-                            f"模型={layer2_generation_settings.model}，"
+                            f"接口配置={layer2_provider}，"
+                            f"模型={layer2_model_name}，"
                             f"PID={layer2_worker.process.pid}"
                         )
                     except Exception as exc:
@@ -272,25 +469,44 @@ def prepare_rinne_memories_on_startup(
                                 "type": "memory-notification",
                                 "level": "error",
                                 "message": "个人背景更新启动失败",
-                                "description": "继续使用上一份有效个人背景",
+                                "description": failed(
+                                    report, "layer2", {"error": "worker_launch_failed"}
+                                ),
                             }
                         )
             try:
-                weekly_result = weekly_generator.generate_latest_completed_week(now)
+                outcome.periodic_memory_worker = launch_periodic_memory_worker(
+                    now, history_root, report
+                )
             except Exception as exc:
-                logger.error(f"[记忆生成] 周记生成出现异常：{exc}")
-            else:
-                if weekly_result.status == "failed":
-                    logger.error(
-                        f"[记忆生成] 周记生成失败：{weekly_result.error}"
-                    )
-            try:
-                monthly_result = monthly_generator.generate_latest_completed_month(now)
-            except Exception as exc:
-                logger.error(f"[记忆生成] 月记生成出现异常：{exc}")
-            else:
-                if monthly_result.status == "failed":
-                    logger.error(f"[记忆生成] 月记生成失败：{monthly_result.error}")
+                logger.error("[周记、月记] 后台任务启动失败：{}", type(exc).__name__)
+                for kind in ("weekly", "monthly"):
+                    failed(report, kind, {"error": "worker_launch_failed"})
+
+    if queue_events and (generation_settings is None or generation_settings.enabled):
+        from src.open_llm_vtuber.memory.idle_child_events import approved_missing_days
+
+        outcome.pending_child_event_days = approved_missing_days(
+            history_root, last_complete_day.date()
+        )
+        if outcome.pending_child_event_days:
+            if not online_events:
+                logger.info(
+                    "[每日子事件] 等空闲的日期：{}", outcome.pending_child_event_days
+                )
+            pending_text = (
+                "正在整理事件卡"
+                if online_events
+                else f"等你离开电脑 {idle_event_minutes} 分钟后再写"
+            )
+            for pending_day in outcome.pending_child_event_days:
+                record(
+                    report,
+                    "events",
+                    "pending",
+                    pending_text,
+                    memory_day=pending_day,
+                )
 
     selection = select_long_term_memories(history_root)
     today_messages = load_today_messages(history_root, now)
@@ -309,24 +525,48 @@ def prepare_rinne_memories_on_startup(
 def prepare_recent_diary_context_on_startup(
     reference_time: datetime | None = None,
     history_root: str | Path | None = None,
+    *,
+    failure_result: dict | None = None,
+    recent_diary_compaction_enabled: bool = True,
 ) -> object | None:
     """Publish a compact view of the last approved diary, or safely fall back."""
 
-    import diary_generator
-    from src.open_llm_vtuber.memory.diary_review import diary_approval_status
+    if not recent_diary_compaction_enabled:
+        return None
+
+    from src.open_llm_vtuber.memory.diary_review import (
+        diary_approval_status,
+        load_matching_approval,
+        sha256_file,
+    )
+    from src.open_llm_vtuber.memory.memory_llm_fallback import (
+        apply_memory_model_override,
+        is_deepseek_endpoint,
+    )
     from src.open_llm_vtuber.memory.recent_diary_compaction import (
         ManualCompactionEditError,
         RecentDiaryCompactionError,
         load_matching_compaction,
-        publish_compaction,
+        publication_paths,
         request_compaction,
+    )
+    from src.open_llm_vtuber.memory.recent_diary_worker import (
+        publish_recent_diary_compaction,
     )
 
     now = reference_time or datetime.now()
     root = resolve_character_history_root(history_root)
     memory_day = _last_complete_memory_day(now).date().isoformat()
     diary_path = root / "diaries" / f"diary_{memory_day}.txt"
+
+    def capture_failure(code=None, exception=None):
+        if failure_result is not None:
+            if code is not None:
+                failure_result["error"] = code
+            memory_report.add_failure_details("diary", failure_result, exception)
+
     if not diary_path.is_file() or not diary_path.stat().st_size:
+        capture_failure("diary_missing_or_empty")
         return None
     approval_status = diary_approval_status(root, memory_day, diary_path)
     if approval_status != "approved":
@@ -334,14 +574,16 @@ def prepare_recent_diary_context_on_startup(
             f"[近期日记压缩] {memory_day} 状态={approval_status}，"
             "不自动生成；本轮回退读取完整日记。"
         )
+        capture_failure("not_approved")
         return None
     try:
         existing = load_matching_compaction(root, diary_path, memory_day)
     except ManualCompactionEditError as exc:
         logger.warning(
-            f"[近期日记压缩] {memory_day} 的人工修改格式无效：{exc}；"
+            f"[近期日记压缩] {memory_day} 的人工修改格式无效：{type(exc).__name__}；"
             "已保留文件，不调用模型覆盖。"
         )
+        capture_failure(exception=exc)
         return None
     if existing is not None:
         logger.info(
@@ -349,22 +591,52 @@ def prepare_recent_diary_context_on_startup(
             f"{existing.source_character_count}→{existing.summary_character_count} 字符。"
         )
         return existing
+    if any(path.exists() for path in publication_paths(root, memory_day)):
+        logger.warning(
+            f"[近期日记压缩] {memory_day} 已有成果与源不匹配或不完整；"
+            "保留文件，不调用模型覆盖。"
+        )
+        capture_failure("compaction_existing_conflict")
+        return None
     try:
+        import diary_generator
+
+        source_sha256 = sha256_file(diary_path)
         diary_text = diary_path.read_text(encoding="utf-8").strip()
+        if (
+            sha256_file(diary_path) != source_sha256
+            or load_matching_approval(root, memory_day, diary_path) is None
+        ):
+            capture_failure("approved_source_changed")
+            return None
+        # Its own memory model if one is set, otherwise the diary's model.
+        settings = apply_memory_model_override(
+            "compaction", diary_generator.effective_llm_settings()
+        )
+        if failure_result is not None:
+            failure_result["provider"] = (
+                "deepseek_llm"
+                if is_deepseek_endpoint(settings.model, settings.api_url)
+                else "model_service"
+            )
         compaction = request_compaction(
             memory_day=memory_day,
             diary_text=diary_text,
-            api_key=diary_generator.LLM_API_KEY,
-            api_url=diary_generator.LLM_API_URL,
-            model=diary_generator.LLM_MODEL,
+            api_key=settings.api_key,
+            api_url=settings.api_url,
+            model=settings.model,
+            proxy_url=settings.proxy_url,
             max_attempts=3,
         )
-        publish_compaction(root, diary_path, compaction)
+        publish_recent_diary_compaction(
+            root, diary_path, compaction, source_sha256=source_sha256
+        )
     except (OSError, UnicodeError, RecentDiaryCompactionError) as exc:
         logger.warning(
-            f"[近期日记压缩] {memory_day} 生成或校验失败：{exc}；"
+            f"[近期日记压缩] {memory_day} 生成或校验失败：{type(exc).__name__}；"
             "本轮回退读取完整日记。"
         )
+        capture_failure(exception=exc)
         return None
     logger.info(
         f"[近期日记压缩] {memory_day} 已发布："
@@ -393,7 +665,7 @@ def init_logger(console_log_level: str = "INFO") -> None:
 
     # File output
     logger.add(
-        "logs/debug_{time:YYYY-MM-DD}.log",
+        (logs_root() / "debug_{time:YYYY-MM-DD}.log").as_posix(),
         rotation="10 MB",
         retention="30 days",
         level="DEBUG",
@@ -476,12 +748,23 @@ def parse_args():
 def run(console_log_level: str):
     init_logger(console_log_level)
     logger.info(f"Open-LLM-VTuber, version v{get_version()}")
+    client_launch = is_client_launch()
+    emit_client_event(
+        "hello",
+        protocol=CLIENT_PROTOCOL_VERSION,
+        pid=os.getpid(),
+        version=get_version(),
+    )
 
     # Get selected language
     lang = upgrade_manager.lang
 
-    # Check if the frontend submodule is initialized
-    check_frontend_submodule(lang)
+    # Check if the frontend submodule is initialized. The desktop client ships
+    # its own interface and never needs git here.
+    if client_launch:
+        logger.info("[客户端启动] 由桌面客户端启动，跳过前端子模块检查。")
+    else:
+        check_frontend_submodule(lang)
 
     # Sync user config with default config
     try:
@@ -493,22 +776,38 @@ def run(console_log_level: str):
 
     # Load configurations from yaml file. Rinne's renderer selection is applied
     # in memory; the user's conf.yaml remains untouched.
-    config_data = read_yaml("conf.yaml")
+    config_data = read_yaml(str(default_config_path()))
     rinne_outfit_controller = None
     if config_data.get("character_config", {}).get("conf_uid") == "rinne_01":
-        renderer_startup = prepare_rinne_renderer_startup(
-            Path(__file__).parent,
-            interactive=False,
-        )
+        try:
+            renderer_startup = prepare_rinne_renderer_startup(
+                Path(__file__).parent,
+                interactive=False,
+            )
+        except MissingDefaultOutfit as exc:
+            logger.error("[大件检查] {}", exc)
+            emit_client_event(
+                "fatal",
+                reason="runtime_piece_missing",
+                piece="outfit-mp-summer-uniform",
+            )
+            sys.exit(3)
         if renderer_startup.profile.renderer == "rinne":
             rinne_outfit_controller = RinneRuntimeOutfitController(
                 Path(__file__).parent,
                 config_data,
                 renderer_startup,
             )
-        if all(os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
-               for name in ("RINNE_HEADLESS_PRIVATE_BRIDGE", "RINNE_PRIVATE_BRIDGE_ENABLED")):
-            from src.open_llm_vtuber.rinne_renderer_profile import apply_qq_text_persona_to_config
+        if all(
+            os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+            for name in (
+                "RINNE_HEADLESS_PRIVATE_BRIDGE",
+                "RINNE_PRIVATE_BRIDGE_ENABLED",
+            )
+        ):
+            from src.open_llm_vtuber.rinne_renderer_profile import (
+                apply_qq_text_persona_to_config,
+            )
 
             config_data = apply_qq_text_persona_to_config(config_data)
         else:
@@ -517,6 +816,13 @@ def run(console_log_level: str):
             )
         logger.info(f"Rinne renderer selected: {renderer_startup.profile.menu_label}")
     config: Config = validate_config(config_data)
+    missing_asr = missing_runtime_asr_files(config.character_config.asr_config)
+    if missing_asr:
+        for missing_path in missing_asr:
+            logger.error("[大件检查] 缺少语音识别文件：{}", missing_path)
+        emit_client_event("fatal", reason="runtime_piece_missing", piece="asr")
+        sys.exit(3)
+
     server_config = config.system_config
     headless_private_bridge = os.environ.get(
         "RINNE_HEADLESS_PRIVATE_BRIDGE", ""
@@ -536,24 +842,44 @@ def run(console_log_level: str):
         if not 1 <= server_port <= 65535:
             logger.error("RINNE_HEADLESS_PRIVATE_BRIDGE_PORT 超出有效端口范围")
             sys.exit(1)
+    else:
+        try:
+            client_port = server_port_override()
+        except ValueError as exc:
+            logger.error(f"[客户端启动] {exc}")
+            sys.exit(1)
+        if client_port is not None:
+            server_port = client_port
+            logger.info(f"[客户端启动] 使用客户端选定的端口：{server_port}")
 
     memory_startup = RinneMemoryStartupOutcome()
     if config.character_config.conf_uid == "rinne_01":
         history_root = character_history_root(config.character_config.conf_uid)
         logger.info(f"[数据目录] 聊天与记忆目录：{history_root.resolve()}")
         if headless_private_bridge:
-            logger.info(
-                "[QQ桥接] 使用本实例既有记忆，跳过重复的日记与记忆生成任务"
-            )
+            logger.info("[QQ桥接] 使用本实例既有记忆，跳过重复的日记与记忆生成任务")
         else:
+            client_stage("memories")
+            agent = (
+                config.character_config.agent_config.agent_settings.basic_memory_agent
+            )
+            retrieval = agent.long_term_memory_retrieval if agent is not None else None
             memory_startup = prepare_rinne_memories_on_startup(
                 history_root=history_root,
                 generation_settings=config.character_config.daily_child_event_generation,
                 layer2_generation_settings=config.character_config.layer2_memory_generation,
-                config_path="conf.yaml",
+                config_path=default_config_path(),
+                idle_event_minutes=getattr(
+                    config.character_config.daily_child_event_generation,
+                    "wait_for_idle_minutes",
+                    20,
+                ),
+                record_memory_status=True,
+                recent_diary_compaction_enabled=getattr(
+                    retrieval, "recent_diary_compaction_enabled", True
+                ),
             )
             if memory_startup.diary_ready_for_archive:
-                prepare_recent_diary_context_on_startup(history_root=history_root)
                 try:
                     archive_old_chat_history_on_startup(history_root)
                 except Exception as exc:
@@ -571,19 +897,45 @@ def run(console_log_level: str):
         logger.info("Proxy mode enabled - /proxy-ws endpoint will be available")
 
     # Initialize the WebSocket server (synchronous part)
+    client_stage("models")
     server = WebSocketServer(
         config=config,
         rinne_outfit_controller=rinne_outfit_controller,
     )
+    server._memory_status_report = getattr(memory_startup, "status_report", None)
+    if getattr(memory_startup, "periodic_memory_worker", None) is not None:
+        server._periodic_memory_worker = memory_startup.periodic_memory_worker
     if memory_startup.child_event_worker is not None:
         server.watch_child_event_worker(memory_startup.child_event_worker)
+    hint_day = None
+    if config.character_config.conf_uid == "rinne_01" and not headless_private_bridge:
+        character = config.character_config
+        agent = character.agent_config.agent_settings.basic_memory_agent
+        retrieval = agent.long_term_memory_retrieval if agent is not None else None
+        if (
+            character.daily_child_event_generation.enabled
+            and retrieval is not None
+            and retrieval.enabled
+            and retrieval.flash_recall_enabled
+        ):
+            hint_day = _last_complete_memory_day(datetime.now()).date()
+    if memory_startup.pending_child_event_days or hint_day is not None:
+        server.watch_idle_child_events(
+            memory_startup.pending_child_event_days,
+            history_root,
+            default_config_path(),
+            hint_day=hint_day,
+        )
     if memory_startup.layer2_worker is not None:
         server.watch_layer2_worker(memory_startup.layer2_worker)
+    if memory_startup.recent_diary_worker is not None:
+        server.watch_recent_diary_worker(memory_startup.recent_diary_worker)
     for notification in memory_startup.notifications:
         server.queue_system_notification(notification)
 
     # Perform asynchronous initialization (loading context, etc.)
     logger.info("Initializing server context...")
+    client_stage("context")
     try:
         asyncio.run(server.initialize())
         logger.info("Server context initialized successfully.")
@@ -593,6 +945,7 @@ def run(console_log_level: str):
 
     # Run the Uvicorn server
     logger.info(f"Starting server on {server_host}:{server_port}")
+    emit_client_event("listening", host=server_host, port=server_port)
     uvicorn.run(
         app=server.app,
         host=server_host,

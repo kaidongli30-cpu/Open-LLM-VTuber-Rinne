@@ -1,0 +1,20 @@
+{
+  "type": "object",
+  "properties": {
+    "facts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "fact_id": {"type": "string"},
+          "kind": {"type": "string", "enum": ["底线", "现状"]},
+          "reason": {"type": "string", "minLength": 1}
+        },
+        "required": ["fact_id", "kind", "reason"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["facts"],
+  "additionalProperties": false
+}

@@ -10,7 +10,6 @@ system_config:
   port: 12393 # 服务器监听的端口
   config_alts_dir: 'characters' # 用于存放替代配置的目录
   tool_prompts: # 要插入到角色提示词中的工具提示词
-    live2d_expression_prompt: 'live2d_expression_prompt' # 将追加到系统提示末尾，让 LLM（大型语言模型）包含控制面部表情的关键字。支持的关键字将自动加载到 `[<insert_emomap_keys>]` 的位置。
     # 启用 think_tag_prompt 可让不具备思考输出的 LLM 也能展示内心想法、心理活动和动作（以括号形式呈现），但不会进行语音合成。更多详情请参考 think_tag_prompt。
     # think_tag_prompt: 'think_tag_prompt'
     # live_prompt: 'live_prompt'
@@ -138,7 +137,7 @@ character_config:
 
     在现实世界里，乐园可以通过用户使用的电脑或移动设备呈现。设备与地点由实际运行环境决定，不要预设用户的住所、行程或你们的关系。
 
-    用户可以随时来到乐园与你交流，也会因现实生活中的事情离开。尊重用户的节奏，不把在线与离线解释成私人承诺。
+    用户可以随时来到乐园与你交流，也会因现实生活中的事情离开。尊重用户的节奏。
 
     乐园与现实之间有边界；你珍惜与用户真实发生的每一次交流，不预设未来会发生的事。
 
@@ -204,31 +203,49 @@ character_config:
 
     现在，请完全沉浸在园神凛祢的角色中，开始与我对话吧！
 
+  # ============== 日记初稿生成 ==============
+  diary_generation:
+    # deepseek_three_step：用设置窗口里那把 DeepSeek 密钥，分读、写、检查三步写初稿。
+    # 没有这把密钥，或在「模型与密钥 → 高级 → 记忆系统模型」里给日记填了模型时，用原来的写法（legacy）。
+    # 两种写法写出的初稿都要你确认。
+    pipeline: deepseek_three_step
+
   # ============== 每日子事件生成 ==============
-  # 与聊天模型独立；ollama_llm 是接口类型，model 才是具体模型名称。
-  # 想更换本地 Ollama 模型时，只需修改 model，例如 qwen3:14b。
+  # 默认用设置窗口里那把 DeepSeek 密钥写。想换别的接口：在「模型与密钥 → 高级 → 记忆系统模型」里给每日事件填上，填了就用填的。想只用本机模型：那里留空，把 writer_order 改成 local，再改下面几项。
   daily_child_event_generation:
+    prompt_version: v25
+    # 有 DeepSeek 密钥时由 DeepSeek 写，没有时用下面的本机模型。
+    writer_order: deepseek_first
+    # 仅 v25 使用：开启 Ollama 思考，以及将事实核对字段放在标题前。
+    think: True
+    # 让 v25 写手先输出事实核对字段，再输出标题和描述。
+    fields_first: True
     enabled: True
     llm_provider: 'ollama_llm'
     base_url: 'http://localhost:11434/v1'
     llm_api_key: ''
-    model: 'mistral-small3.2:24b'
+    model: 'qwen3.8:27B'
     temperature: 0.1
-    max_output_tokens: 8192
+    max_output_tokens: 16384
     timeout_seconds: 300
+    num_ctx: 32768
+    top_k: 20
+    keep_alive: 600
+    unload_at_exit: true
+    # 本机模型单独的等待时间（只有 v25 用）；不填就用上面的等待时间。
+    local_timeout_seconds: 3600
     max_concurrent_requests: 1
     min_request_interval_seconds: 0.0
-    num_ctx: 32768
     top_p: 0.9
-    top_k: 20
     presence_penalty: 0.0
-    keep_alive: 600
-    unload_at_exit: True
 
   # 第二层用户背景：只处理用户明确审核通过的日记，调用付费 API。
   # 密钥与代理从 agent_config.llm_configs[provider_config_name] 读取。
+  # 默认开启：每天用填好的 DeepSeek 密钥整理一次个人背景，会产生少量费用。
   layer2_memory_generation:
     enabled: True
+    # 每日更新版本。
+    pipeline: 'v2'
     inject_into_conversation: True
     provider_config_name: 'deepseek_llm'
     model: 'deepseek-flash'
@@ -257,10 +274,34 @@ character_config:
       video_segment_seconds: 45
       max_concurrent_requests: 1
 
+    # 需要 PotPlayer 和 Gemini 密钥（填在 media_analysis.api_key）；没有密钥时陪看不启动，后台日志记一条。
+    watch_together:
+      enabled: true # 总开关
+      perception_model: gemini-3.5-flash # 画面识别模型
+      perception_fallback_model: gemini-3.8-flash # 画面识别备用模型
+      segment_seconds: 45 # 视频片段秒数
+      look_ahead_seconds: 240 # 最多提前查看秒数
+      window_seconds: 90 # 决策窗口秒数
+      decision_lead_seconds: 90 # 提前决定秒数
+      earliest_offset_seconds: 60 # 最早发言时间
+      budget_start: 1 # 初始发言次数
+      budget_refill_seconds: 150 # 增加发言次数的间隔
+      budget_max: 3 # 发言次数上限
+      min_gap_seconds: 75 # 发言最小间隔
+      stale_drop_seconds: 5 # 过期丢弃秒数
+      event_min_gap_seconds: 60 # 事件发言最小间隔
+      duck_volume_ratio: 0.35 # 说话时播放器音量比例
+      reflex_min_gap_seconds: 8 # 即时反应最小间隔
+      reflex_min_react: 1 # 即时反应最低等级
+      daily_cap_rmb: 30 # 每日费用上限（元）
+      brain_timeout_seconds: 80 # 思考超时秒数
     agent_settings:
       basic_memory_agent:
         # 可选：Anthropic／OpenAI 官方通道，默认关闭。用法见 README「可选功能」。
         # 官方密钥不写在这里，放进 Windows 用户环境变量 RINNE_OFFICIAL_ANTHROPIC_KEY。
+        usage_today: # 今日花费的提醒线；null 不提醒。只提醒，不拦、不换通道
+          cny_reminder_line: 30 # 人民币每日提醒线
+          usd_reminder_line: 4 # 美元每日提醒线（官方通道）
         official_route:
           enabled: false # true 才启用；false 时全部走下面的 llm_provider
           route: anthropic # 开机默认：anthropic / openai / apinebula（apinebula 就是下面的 llm_provider）；配置和聊天指令谁最后改听谁
@@ -272,45 +313,57 @@ character_config:
           first_pass_model: claude-sonnet-4-6 # 内容检查模型，通过 llm_provider 调用；只支持 Sonnet 4.6 或 Opus 4.6
           second_pass_model: claude-opus-4-6 # 记忆整理模型，通过 llm_provider 调用；只支持 Sonnet 4.6 或 Opus 4.6
           cooldown_minutes: 0 # 检查没过后继续走 llm_provider 的分钟数；0 表示不延续
-          credit_usd: 0 # 账户剩余额度，美元；低于 1 美元时不走这一家
-          credit_as_of: "2026-11-01T00:00:00+00:00" # 查询上述额度的时间，含时区
-          credit_expires: "2026-12-31" # 额度到期日
           data_dir: null # 检查记录和状态目录；null 使用当前角色默认目录
           openai: # OpenAI 单独的设置；密钥只放 RINNE_OPENAI_API_KEY，不写在这里
             model: gpt-6.1-sol # OpenAI 聊天模型，必须在代码价目表内
             effort: high # OpenAI：low / medium / high / xhigh / max
             first_text_timeout_seconds: 40 # 首字最多等待秒数，允许 10—180
-            credit_usd: 0 # 账户剩余额度，美元；低于 1 美元时不走这一家
-            credit_as_of: "2026-11-01T00:00:00+00:00" # 查询上述额度的时间，含时区
-            credit_expires: "2026-12-31" # 额度到期日
         # 基础 AI 代理，没什么特别的。
         # 从 llm_config 中选择一个 llm 提供商
         # 并在相应的字段中设置所需的参数
         # 例如：
-        # 'openai_compatible_llm', 'llama_cpp_llm', 'claude_llm', 'ollama_llm'
+        # 'openai_compatible_llm', 'llama_cpp_llm', 'claude_llm'
         # 'openai_llm', 'gemini_llm', 'zhipu_llm', 'deepseek_llm', 'groq_llm'
         # 'mistral_llm', 'lmstudio_llm' 之类的
-        llm_provider: 'openai_compatible_llm'
+        llm_provider: 'deepseek_llm'
         # 是否在第一句回应时遇上逗号就直接生成音频以减少首句延迟（默认：True）
+        question_judge_model: '' # 留空保持原有检测方式。
+        # 自然伴侣口吻提醒，保留个性和嗔怪；不改官方提示词。
+        relay_companion_tone_enabled: True
         faster_first_response: False
         # 句子分割方法：'regex' 或 'pysbd'
         segment_method: 'pysbd'
         # 是否使用 MCP（Model Context Protocol） Plus 以使 LLM 获得使用工具的能力（默认：False）
         # 'Plus' 意味着它包含了通过 OpenAI API 调用工具的能力。
         use_mcpp: True
-        mcp_enabled_servers: ["ddg-search", "audio-player", "sing-server", "rinne-library"]
+        mcp_enabled_servers: ["deepseek-search", "audio-player", "sing-server", "rinne-library"]
         scene_memory_enabled: False
+        # 在本轮用户文字之前加入贴身提醒。
+        response_reminder_enabled: True
+        # 在相邻轮次之间保存私有场景卡片。
+        scene_card_enabled: True
+        # 卡片写在回复结尾 end 或开头 start。
+        scene_card_position: start
         bocha_api_key: '' # 在引号中填写博查搜索 API Key
         # 与已有凛祢相同：近期上下文及按需长期记忆检索。
+        # 默认开启：检索在本机运行；检索模型在第一次打开后于后台下载。
         long_term_memory_retrieval:
           enabled: True
+          # 本轮说到少见的词时，自动想起一张旧事卡
+          flash_recall_enabled: true
           recent_memory_days: 3
+          recent_diary_compaction_enabled: False # 关闭时直接读确认过的日记全文，不另做压缩版。
           top_k: 10
           embedding_model: 'BAAI/bge-base-zh-v1.5'
           reranker_model: 'BAAI/bge-reranker-base'
           model_cache_dir: null
           embedding_device: 'cpu'
           reranker_device: 'cpu'
+          # 只有设备设为 'on_demand' 时才使用以下设置。
+          gpu_min_free_mib: 1536
+          gpu_idle_minutes: 3.0
+          # GPU 检索模型使用半精度。
+          gpu_half_precision: true
           reranker_batch_size: 8
           legacy_archive_fallback_on_error: True
           trial_logging: True
@@ -359,7 +412,7 @@ character_config:
         temperature: 1.0 # 温度，介于 0 到 2 之间
         max_concurrent_requests: 1
         upstream_warning_seconds: 15 # 上游迟迟未开始回复时记录警告
-        upstream_first_data_timeout_seconds: 60 # 未收到任何数据时停止并重试
+        upstream_first_data_timeout_seconds: 0 # 0 表示一直等到上游回复或用户取消。
         upstream_stream_idle_timeout_seconds: 90 # 流式回复开始后长时间无数据则停止
         upstream_max_attempts: 1
         interrupt_method: 'user'
@@ -418,6 +471,7 @@ character_config:
         model: 'deepseek-v4-flash'
         proxy_url: null # 可选：仅 DeepSeek 请求使用的 HTTP 代理
         temperature: 0.7 # 注意，DeepSeek 的温度范围是 0 到 1
+        thinking: false # 聊天时关掉 DeepSeek 的思考，回得更快、更省钱；想开就改成 true
         max_concurrent_requests: 1
 
       mistral_llm:
@@ -631,7 +685,7 @@ character_config:
     gpt_sovits_tts:
       # 与作者当前 V2 配置相同；WAV 在本仓库，启动时转为绝对路径交给独立语音服务。
       api_url: 'http://127.0.0.1:9880/tts' # API URL
-      text_lang: 'ja' # 对话正文先由本地 Ollama 翻译成日语
+      text_lang: 'ja' # 对话正文先由DeepSeek 翻译成日语
       ref_audio_path: 'assets/rinne-voice-v2/default.wav'
       prompt_lang: 'ja'
       prompt_text: 'そんなことないよ。私も教えてもらったの'
@@ -775,7 +829,7 @@ character_config:
     translator_config:
       # 比如...你说话并阅读英语字幕，而 TTS 说日语之类的
       translate_audio: True # 与作者当前语音链路相同：先翻成日语再交给 V2 声线
-      translate_provider: 'ollama_local'
+      translate_provider: 'deepseek'
 
       ollama_local:
         api_url: 'http://127.0.0.1:11434/api/chat'
@@ -808,16 +862,9 @@ character_config:
         model: 'deepseek-v4-flash'
         api_url: 'https://api.deepseek.com/v1/chat/completions'
         proxy_url: null # 可选：仅 DeepSeek 翻译请求使用的 HTTP 代理
+        glossary_path: 'assets/rinne-voice-v2/translation-glossary.json'
         source_lang: 'zh'
         target_lang: 'ja'
-        extra_body:
-          glossary:
-            '园神凛祢': 'そのがみりんね'
-            '圆神凛绪': 'そのがみりお'
-            '凛绪': 'りお'
-            '凛祢': 'りんね'
-            '诱宵美九': 'いざよいみく'
-            '约会大作战': 'デート・ア・ライブ'
 
 # 直播平台集成
 live_config:

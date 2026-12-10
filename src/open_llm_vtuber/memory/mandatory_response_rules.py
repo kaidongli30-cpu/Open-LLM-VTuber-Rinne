@@ -44,8 +44,6 @@ def load_mandatory_response_rules(
 
     try:
         byte_count = path.stat().st_size
-        if byte_count <= 0:
-            raise ValueError("mandatory_response_rules_empty")
         if byte_count > MAX_MANDATORY_RESPONSE_RULES_BYTES:
             raise ValueError(
                 "mandatory_response_rules_too_large:"
@@ -53,8 +51,6 @@ def load_mandatory_response_rules(
             )
         raw = path.read_bytes()
         context = raw.decode("utf-8").strip()
-        if not context:
-            raise ValueError("mandatory_response_rules_empty")
     except (OSError, UnicodeError, ValueError) as exc:
         return MandatoryResponseRulesResult(
             "",
@@ -63,6 +59,19 @@ def load_mandatory_response_rules(
                 "status": "invalid",
                 "error_type": type(exc).__name__,
                 "error": str(exc),
+            },
+            path,
+        )
+    if not context:
+        # An empty (or all-blank) file simply means "no custom rules yet"; a
+        # new public user starts with one, so this is not an error (MON-134).
+        return MandatoryResponseRulesResult(
+            "",
+            {
+                **diagnostics,
+                "status": "empty",
+                "byte_count": len(raw),
+                "sha256": hashlib.sha256(raw).hexdigest(),
             },
             path,
         )

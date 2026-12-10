@@ -1,3 +1,4 @@
+from ..data_paths import cache_root
 import os
 import requests
 from loguru import logger
@@ -19,7 +20,7 @@ class TTSEngine(TTSInterface):
         self.voice_id = voice_id
         self.pronunciation_dict = pronunciation_dict
         self.file_extension = "mp3"
-        self.cache_dir = "cache"
+        self.cache_dir = str(cache_root())
         if not os.path.exists(self.cache_dir):
             os.makedirs(self.cache_dir)
 

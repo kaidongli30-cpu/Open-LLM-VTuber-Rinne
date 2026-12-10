@@ -1,3 +1,4 @@
 static/libs/* linguist-vendored
 local_game_assets/** -text
 *.bat text eol=crlf
+src/open_llm_vtuber/memory/prompts/layer2_v2_examples_default.md text eol=lf

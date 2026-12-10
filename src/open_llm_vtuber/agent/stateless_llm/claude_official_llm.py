@@ -9,19 +9,49 @@ import os
 from pathlib import Path
 from time import monotonic
 
+import httpx
 from anthropic import AsyncAnthropic
 
 from .claude_llm import AsyncLLM as ClaudeAsyncLLM
 from .request_limiter import build_backend_key, limit_request_concurrency
+from ...official_route.clean_view import BACKGROUND_PENDING, BACKGROUND_PLACEHOLDER
 from ...official_route.gate import OfficialContentBlocked, RequestGate
 from ...official_route.model_profiles import get_profile, request_options
+from ...official_route.reasoning_tag_filter import ReasoningTagFilter
 from ...official_route.record_storage import append_row
 
 OFFICIAL_URL = "https://api.anthropic.com"
+# Events that end or start a content block: text still held by the leaked-marker
+# filter is released here. (The SDK also sends a synthetic "text" event after every
+# text delta, so that event must not release anything.)
+_TEXT_BOUNDARY_EVENTS = frozenset(
+    ("content_block_start", "content_block_stop", "message_delta", "message_stop")
+)
+
+
+def _is_previous_card_reference(blocks, index):
+    block = blocks[index]
+    text = block.get("text")
+    if block.get("type") != "text" or not isinstance(text, str):
+        return False
+    if text.startswith("【你上一轮记下的场景卡片｜可能有错】\n"):
+        return True
+    # A checked card can become a bare placeholder. Only a trailing block
+    # after real text is a temporary reference, not a whole historical reply.
+    return (
+        index == len(blocks) - 1
+        and text in (BACKGROUND_PENDING, BACKGROUND_PLACEHOLDER)
+        and any(
+            body.get("type") == "text"
+            and isinstance(body.get("text"), str)
+            and body["text"].strip()
+            for body in blocks[:index]
+        )
+    )
 
 
 def split_system(
-    text: str, stable_prefix: str | None = None
+    text: str, stable_prefix: str | None = None, *, cache_ttl=None
 ) -> tuple[list[dict], bool]:
     if (
         stable_prefix
@@ -36,9 +66,10 @@ def split_system(
             if text.find(marker) > 0
         ]
         position = min(positions) if positions else len(text)
-    blocks = [
-        dict(type="text", text=text[:position], cache_control={"type": "ephemeral"})
-    ]
+    cache_control = {"type": "ephemeral"}
+    if cache_ttl is not None:
+        cache_control["ttl"] = cache_ttl
+    blocks = [dict(type="text", text=text[:position], cache_control=cache_control)]
     if position < len(text):
         blocks.append(dict(type="text", text=text[position:]))
     return blocks, len(blocks) == 2
@@ -112,6 +143,9 @@ class AsyncLLM(ClaudeAsyncLLM):
             base_url=OFFICIAL_URL,
             auth_token="",
             max_retries=0,
+            # Slow generation stays on this request. Connection failures still
+            # terminate normally, and cancellation remains available to users.
+            timeout=httpx.Timeout(connect=30.0, read=None, write=300.0, pool=300.0),
             http_client=http_client,
         )
         # An empty string suppresses env lookup during construction, but SDK
@@ -121,7 +155,7 @@ class AsyncLLM(ClaudeAsyncLLM):
             provider_name="claude_official_llm", base_url=OFFICIAL_URL, api_key=key
         )
 
-    def _messages(self, messages):
+    def _messages(self, messages, *, cache_ttl=None):
         if any(message.get("role") == "system" for message in messages):
             raise ValueError("mid_conversation_system_unsupported")
         converted = [
@@ -151,9 +185,20 @@ class AsyncLLM(ClaudeAsyncLLM):
             previous = converted[question_index - 1]
             if isinstance(previous.get("content"), str):
                 previous["content"] = [dict(type="text", text=previous["content"])]
-            for block in reversed(previous.get("content", [])):
+            blocks = previous.get("content", [])
+            for index in range(len(blocks) - 1, -1, -1):
+                block = blocks[index]
+                if previous.get("role") == "assistant" and _is_previous_card_reference(
+                    blocks, index
+                ):
+                    # Keep the per-turn reference after the history breakpoint;
+                    # changing it must not invalidate the cached assistant body.
+                    block.pop("cache_control", None)
+                    continue
                 if block.get("type") in ("text", "tool_use"):
                     block["cache_control"] = {"type": "ephemeral"}
+                    if cache_ttl is not None:
+                        block["cache_control"]["ttl"] = cache_ttl
                     break
         return converted
 
@@ -161,7 +206,9 @@ class AsyncLLM(ClaudeAsyncLLM):
         """Small override point for runtime-only, sanitized telemetry."""
         append_row(self.ledger_path, row, lock_name=".state.lock")
 
-    def build_request(self, messages, system=None, tools=None) -> dict:
+    def build_request(
+        self, messages, system=None, tools=None, *, cache_ttl=None
+    ) -> dict:
         """Build exactly the SDK payload used by chat_completion, without I/O.
 
         Does not consume force_tool_once or mutate caller-owned messages/tools;
@@ -176,22 +223,27 @@ class AsyncLLM(ClaudeAsyncLLM):
         )
         if not tools:
             options.pop("tool_choice", None)
+        cache_kwargs = {} if cache_ttl is None else {"cache_ttl": cache_ttl}
         system_blocks, _ = split_system(
             system if system is not None else (self.system or ""),
             self.stable_system_prefix,
+            **cache_kwargs,
         )
         payload = dict(
             system=system_blocks,
-            messages=self._messages(messages),
+            messages=self._messages(messages, **cache_kwargs),
             **options,
         )
         if tools:
             payload["tools"] = deepcopy(tools)
         return payload
 
-    def build_wire_request(self, messages, system=None, tools=None):
+    def build_wire_request(self, messages, system=None, tools=None, *, cache_ttl=None):
         """Exact JSON body after SDK extra_body merge and stream insertion."""
-        return self.wire_payload(self.build_request(messages, system, tools))
+        cache_kwargs = {} if cache_ttl is None else {"cache_ttl": cache_ttl}
+        return self.wire_payload(
+            self.build_request(messages, system, tools, **cache_kwargs)
+        )
 
     @staticmethod
     def wire_payload(payload):
@@ -200,7 +252,9 @@ class AsyncLLM(ClaudeAsyncLLM):
         result["stream"] = True
         return result
 
-    async def chat_completion(self, messages, system=None, tools=None):
+    async def chat_completion(
+        self, messages, system=None, tools=None, *, cache_ttl=None
+    ):
         started = monotonic()
         row = dict(
             time=datetime.now(timezone.utc).isoformat(),
@@ -210,6 +264,7 @@ class AsyncLLM(ClaudeAsyncLLM):
             gate="not_checked",
             input_tokens=0,
             cache_creation_input_tokens=0,
+            cache_creation_1h_input_tokens=0,
             cache_read_input_tokens=0,
             output_tokens=0,
             estimated_usd=0.0,
@@ -222,8 +277,14 @@ class AsyncLLM(ClaudeAsyncLLM):
             gate_lines=0,
             latency_category="not_started",
         )
+        # Opus 5.5 sometimes writes "</reasoning_effort>" at the start of a reply.
+        # Everything downstream (history, display, speech, QQ) reads these events.
+        tag_filter = ReasoningTagFilter()
         try:
-            payload = self.build_request(messages, system=system, tools=tools)
+            cache_kwargs = {} if cache_ttl is None else {"cache_ttl": cache_ttl}
+            payload = self.build_request(
+                messages, system=system, tools=tools, **cache_kwargs
+            )
             profile = get_profile(payload["model"])
             row["model"] = payload["model"]
             row["thinking"] = profile.effective_thinking(self.thinking)
@@ -254,6 +315,10 @@ class AsyncLLM(ClaudeAsyncLLM):
             ):
                 async with self.client.messages.stream(**payload) as stream:
                     async for event in stream:
+                        if event.type in _TEXT_BOUNDARY_EVENTS:
+                            held = tag_filter.flush()
+                            if held:
+                                yield dict(type="text_delta", text=held)
                         if event.type == "message_start":
                             usage = event.message.usage.model_dump(exclude_none=True)
                             for name in (
@@ -263,6 +328,9 @@ class AsyncLLM(ClaudeAsyncLLM):
                                 "output_tokens",
                             ):
                                 row[name] = usage.get(name, 0) or 0
+                            row["cache_creation_1h_input_tokens"] = (
+                                usage.get("cache_creation") or {}
+                            ).get("ephemeral_1h_input_tokens", 0) or 0
                             yield dict(
                                 type="message_start",
                                 data=event.message.model_dump(exclude_none=True),
@@ -288,7 +356,9 @@ class AsyncLLM(ClaudeAsyncLLM):
                             if row["ttft_seconds"] is None:
                                 row["ttft_seconds"] = round(monotonic() - started, 6)
                                 row["latency_category"] = "first_text"
-                            yield dict(type="text_delta", text=event.delta.text)
+                            visible = tag_filter.feed(event.delta.text)
+                            if visible:
+                                yield dict(type="text_delta", text=visible)
                         elif event.type == "content_block_stop":
                             block = stream.current_message_snapshot.content[
                                 event.index
@@ -309,6 +379,14 @@ class AsyncLLM(ClaudeAsyncLLM):
                             ):
                                 if usage.get(name) is not None:
                                     row[name] = usage[name]
+                            cache_creation = usage.get("cache_creation") or {}
+                            if (
+                                cache_creation.get("ephemeral_1h_input_tokens")
+                                is not None
+                            ):
+                                row["cache_creation_1h_input_tokens"] = cache_creation[
+                                    "ephemeral_1h_input_tokens"
+                                ]
                             yield dict(
                                 type="message_delta",
                                 data=dict(

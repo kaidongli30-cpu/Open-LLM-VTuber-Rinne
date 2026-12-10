@@ -13,6 +13,7 @@ from typing import Any, Callable
 import numpy as np
 
 from .file_library import get_library_root, kind_for_filename
+from .runtime_paths import default_model_cache
 
 
 DEFAULT_MODEL_NAME = "BAAI/bge-base-zh-v1.5"
@@ -309,7 +310,9 @@ def default_filename_search(
     device = os.environ.get("RINNE_LIBRARY_EMBEDDING_DEVICE", DEFAULT_DEVICE)
     model_cache = os.environ.get("RINNE_LIBRARY_MODEL_CACHE")
     if not model_cache:
-        model_cache = str(Path(repo_root).resolve() / "models" / "huggingface")
+        model_cache = str(
+            default_model_cache(Path(repo_root).resolve() / "models" / "huggingface")
+        )
     return FilenameSemanticSearch(
         root,
         model_name=model_name,

@@ -80,11 +80,7 @@ class ContentChecker:
     ):
         self.keyword_path = Path(keyword_path)
         self.record_path = Path(record_path)
-        self.keywords = tuple(
-            word.strip().casefold()
-            for word in self.keyword_path.read_text(encoding="utf-8-sig").splitlines()
-            if word.strip() and not word.lstrip().startswith("#")
-        )
+        self.keywords = self._load_keywords()
         self.version = VERSION + ":" + fingerprint("\n".join(self.keywords))[:16]
         self.model = bounded_check_model(model)
         self.retries = max(0, retries)
@@ -103,6 +99,13 @@ class ContentChecker:
         self.latencies: list[float] = []
         self._record_reader = JsonlTail(self.record_path)
         self._refresh_records()
+
+    def _load_keywords(self):
+        return tuple(
+            word.strip().casefold()
+            for word in self.keyword_path.read_text(encoding="utf-8-sig").splitlines()
+            if word.strip() and not word.lstrip().startswith("#")
+        )
 
     def _refresh_records(self):
         rows, reset = self._record_reader.read(lambda row: CheckRecord(**row))

@@ -1,8 +1,8 @@
 {
-  "asset_count": 2,
+  "asset_count": 3,
   "assets": [
     {
-      "byte_length": 1572593,
+      "byte_length": 1370248,
       "canvas": [
         2048,
         2048
@@ -10,7 +10,7 @@
       "file": "layers/body.png",
       "mode": "RGBA",
       "role": "body",
-      "sha256": "ba534e26f703d6f974f8bcb4625b4dc44b0a4590f707f868ff587c86f202c899"
+      "sha256": "4c74424dd1b30763cbb79c1a3bae1405684911f5e99f13dc92ebc5cb96be3080"
     },
     {
       "byte_length": 37768,
@@ -22,6 +22,17 @@
       "mode": "RGBA",
       "role": "native_head_mask",
       "sha256": "ca85c4b18da193fb36bfdf20a3f17262c700170e30422a4087d5f0b4109759af"
+    },
+    {
+      "byte_length": 1261808,
+      "canvas": [
+        2048,
+        2048
+      ],
+      "file": "evidence/neutral-composite-proof.png",
+      "mode": "RGBA",
+      "role": "neutral_proof",
+      "sha256": "d0ee3bec7d4bd22315f38f7419066a10159565bd5fe24059ef1959c1aa074f12"
     }
   ],
   "canvas": [
@@ -49,7 +60,18 @@
       "happy": 68,
       "neutral": 68
     },
-    "native_head_mask_role": "native_head_mask"
+    "native_head_mask_role": "native_head_mask",
+    "native_hidden_draw_types": [
+      3,
+      4,
+      8,
+      11,
+      15,
+      16,
+      22,
+      24,
+      25
+    ]
   },
   "display_name": "粉色蝴蝶结荷叶边裙式泳装",
   "donor_runtime": {
@@ -104,6 +126,6 @@
     "file": "layers/body-extended.png",
     "width": 2048,
     "height": 2190,
-    "sha256": "cde207fa70502126add0f2a114ea91b99cdea124ec308fe5d706a05f73b04d70"
+    "sha256": "61812ad0497267773151c4936a4960c3088e51cd9d08de81c54cd56d341bdaf6"
   }
 }

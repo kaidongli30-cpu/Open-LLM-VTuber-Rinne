@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from difflib import SequenceMatcher
+from typing import Callable
 
 
 _THEME_BLOCK = re.compile(r"<theme>\s*(.*?)\s*</theme>", re.DOTALL | re.I)
+_THEME_TAG = re.compile(r"</?theme\b", re.I)
 _DECISION_BLOCK = re.compile(r"<decision>\s*(.*?)\s*</decision>", re.DOTALL | re.I)
 _DATE = re.compile(r"\d{1,2}月\d{1,2}日")
 _DATE_PART = re.compile(r"(?:(\d{1,2})月)?(\d{1,2})日")
@@ -18,7 +21,9 @@ _PRIVATE_ACTION_REPLAY = re.compile(
     r"身体动作过程|逐(?:次|下|个动作)|动作顺序|姿势变化",
     re.I,
 )
-_CLAUSE = re.compile(r"(?<=[。！？；!?])")
+_SENTENCE = re.compile(r"[^。！？!?]*[。！？!?]+[”’」』）]*")
+_EVIDENCE_SEPARATOR = re.compile(r"([。！？；!?\n]+)")
+MONTHLY_CARD_LIMITS = (320, 160)
 
 
 @dataclass(frozen=True)
@@ -318,13 +323,9 @@ def parse_reviewed_themes(raw_text: str) -> tuple[ThemeCard, ...]:
         emotion = _field(block, "emotion")
         latest_state = _field(block, "latest_state")
         if _uses_rinne_as_third_person(f"{summary}\n{emotion}\n{latest_state}"):
-            fatal_errors.append(
-                f"第{index}条把应使用第一人称的凛祢写成了第三人称"
-            )
+            fatal_errors.append(f"第{index}条把应使用第一人称的凛祢写成了第三人称")
         if _has_unrelated_github_branch(title, summary, latest_state):
-            fatal_errors.append(
-                f"第{index}条把独立的GitHub备份计划塞进了无关主题"
-            )
+            fatal_errors.append(f"第{index}条把独立的GitHub备份计划塞进了无关主题")
         try:
             importance = int(_field(block, "importance"))
         except ValueError:
@@ -403,6 +404,181 @@ def choose_reviewed_theme_cards(
         return ()
 
 
+def _evidence_key(text: str) -> str:
+    compact = re.sub(r"[\s，、,:：]+", "", text.casefold())
+    return compact if len(compact) >= 14 else ""
+
+
+def duplicate_evidence_clauses(earlier: ThemeCard, later: ThemeCard) -> set[str]:
+    def keys(card: ThemeCard) -> set[str]:
+        return {
+            key
+            for field in (card.summary, card.latest_state)
+            for clause in _EVIDENCE_SEPARATOR.split(field)[::2]
+            if (key := _evidence_key(clause))
+        }
+
+    return {
+        right
+        for left in keys(earlier)
+        for right in keys(later)
+        if left in right
+        or right in left
+        or SequenceMatcher(None, left, right).ratio() >= 0.86
+    }
+
+
+def remove_duplicate_evidence_clauses(text: str, duplicates: set[str]) -> str:
+    parts = _EVIDENCE_SEPARATOR.split(text)
+    return "".join(
+        clause + punctuation
+        for clause, punctuation in zip(parts[::2], parts[1::2] + [""])
+        if _evidence_key(clause) not in duplicates
+    ).strip()
+
+
+def revalidate_edited_theme_dates(
+    original: ThemeCard, edited: ThemeCard, *, removed_duplicate: bool = False
+) -> ThemeCard:
+    listed = _date_keys(original.dates)
+    original_evidence = set(
+        _date_keys(original.summary) + _date_keys(original.latest_state)
+    )
+    retained_evidence = set(
+        _date_keys(edited.summary) + _date_keys(edited.latest_state)
+    )
+    if removed_duplicate:
+        # Undated repeated prose cannot prove which of the old dates still apply.
+        dates = [day for day in listed if day in retained_evidence]
+    else:
+        lost_dates = original_evidence - retained_evidence
+        dates = [day for day in listed if day not in lost_dates]
+    if len(dates) < 2:
+        raise ValueError("删改后不足两个可保留的证据日期")
+    if len(dates) == len(listed):
+        return edited
+    return replace(edited, dates="、".join(f"{month}月{day}日" for month, day in dates))
+
+
+def remove_theme_mentions(text: str, dropped_titles: set[str]) -> str:
+    # Remove the entire sentence that makes the reference, including an
+    # unterminated final sentence. Keep adjacent sentences verbatim.
+    retained = []
+    end = 0
+    for match in _SENTENCE.finditer(text):
+        sentence = match.group()
+        if not any(title in sentence.casefold() for title in dropped_titles):
+            retained.append(sentence)
+        end = match.end()
+    tail = text[end:]
+    if not any(title in tail.casefold() for title in dropped_titles):
+        retained.append(tail)
+    return "".join(retained).strip()
+
+
+@dataclass(frozen=True)
+class SalvagedThemeCards:
+    cards: tuple[ThemeCard, ...]
+    dropped_titles: frozenset[str]
+
+
+def salvage_reviewed_theme_cards(
+    raw_text: str,
+    *,
+    candidate_text: str,
+    memory_kind: str,
+    validate_card: Callable[[ThemeCard], None] | None = None,
+) -> SalvagedThemeCards | None:
+    """Return survivors, a known empty selection, or None for unrecognized output."""
+
+    blocks = _THEME_BLOCK.findall(raw_text)
+    if len(_THEME_TAG.findall(raw_text)) != 2 * len(blocks) or not any(
+        _field(block, "title")
+        and any(_field(block, field) for field in ("dates", "summary", "continuity"))
+        for block in blocks
+    ):
+        return None
+
+    monthly = memory_kind == "月记"
+    kept: list[ThemeCard] = []
+    dropped: set[str] = set()
+
+    def log(action: str, title: str, reason: str) -> None:
+        print(f"  [兜底] {action}｜{title or '未命名主题'}｜{reason}")
+
+    for block in blocks:
+        title = _field(block, "title")
+        try:
+            (card,) = parse_reviewed_themes(f"<theme>{block}</theme>")
+            if not drop_reviewer_promotions(candidate_text, (card,)):
+                raise ValueError("审稿提高了原候选的重要性")
+            if any(earlier.title.casefold() == title.casefold() for earlier in kept):
+                raise ValueError("已有同名主题")
+            edited = card
+            duplicates: set[str] = set()
+            summary, state = card.summary, card.latest_state
+            if monthly:
+                days = set(_date_keys(card.dates))
+                for earlier in kept:
+                    if days.intersection(_date_keys(earlier.dates)):
+                        duplicates.update(duplicate_evidence_clauses(earlier, card))
+                if duplicates:
+                    summary = remove_duplicate_evidence_clauses(summary, duplicates)
+                    state = remove_duplicate_evidence_clauses(state, duplicates)
+                    if not summary:
+                        raise ValueError("删去重复证据后没有摘要")
+                    edited = revalidate_edited_theme_dates(
+                        card, replace(card, summary=summary, latest_state=state),
+                        removed_duplicate=True,
+                    )
+            if validate_card is not None:
+                validate_card(edited)
+        except ValueError as exc:
+            dropped.add(title.casefold())
+            log("删除", title, str(exc))
+            continue
+        kept.append(edited)
+        if duplicates:
+            log("删除重复证据", title, "相同日期的相同事实已有较早主题保留")
+
+    # A card can lose its evidence after a reference to another rejected card
+    # is removed. Repeat only when that introduces another rejected title.
+    while kept:
+        references = dropped - {card.title.casefold() for card in kept} - {""}
+        if not references:
+            break
+        cleaned = []
+        for card in kept:
+            edited = replace(
+                card,
+                summary=remove_theme_mentions(card.summary, references),
+                emotion=remove_theme_mentions(card.emotion, references),
+                latest_state=remove_theme_mentions(card.latest_state, references),
+            )
+            if edited == card:
+                cleaned.append(card)
+                continue
+            try:
+                if not edited.summary:
+                    raise ValueError("删除已淘汰主题的引用后没有摘要")
+                edited = revalidate_edited_theme_dates(card, edited)
+                if validate_card is not None:
+                    validate_card(edited)
+            except ValueError as exc:
+                dropped.add(card.title.casefold())
+                log("删除", card.title, str(exc))
+                continue
+            cleaned.append(edited)
+            log("删除引用", card.title, "正文提到已淘汰的主题")
+        if len(cleaned) == len(kept):
+            kept = cleaned
+            break
+        kept = cleaned
+    dropped.difference_update(card.title.casefold() for card in kept)
+    dropped.discard("")
+    return SalvagedThemeCards(tuple(kept), frozenset(dropped))
+
+
 def _ground_title_to_latest_state(title: str, latest_state: str) -> str:
     if "发布" not in title:
         return title
@@ -429,29 +605,17 @@ def _sentence(text: str) -> str:
     return text if text[-1] in "。！？!?…" else f"{text}。"
 
 
-def _keep_cause_and_result(text: str, soft_limit: int) -> str:
-    """Keep complete leading/trailing clauses without cutting through a sentence."""
-
-    text = text.strip()
-    if len(text) <= soft_limit:
-        return text
-    clauses = [part.strip() for part in _CLAUSE.split(text) if part.strip()]
-    if len(clauses) <= 1:
-        return text
-    if clauses[0] == clauses[-1]:
-        return clauses[0]
-    return f"{clauses[0]}……{clauses[-1]}"
-
-
 def render_periodic_themes(
     cards: tuple[ThemeCard, ...],
     *,
     memory_kind: str,
     period_end_label: str,
+    period_label: str = "",
 ) -> str:
     """Render every accepted theme; there is deliberately no theme-count cap."""
 
-    period_label = "这一周" if memory_kind == "周记" else "这个月"
+    weekly = memory_kind == "周记"
+    interval = "这一周" if weekly else "这个月"
     if not cards:
         return (
             NO_CONTINUOUS_WEEK_BODY
@@ -462,24 +626,33 @@ def render_periodic_themes(
     titles = "、".join(
         _ground_title_to_latest_state(card.title, card.latest_state) for card in cards
     )
-    overview = f"{period_label}，我最需要记住的脉络是：{titles}。"
+    overview = f"{interval}，我最需要记住的脉络是：{titles}。"
     sections = [overview]
     for card in cards:
         title = _ground_title_to_latest_state(card.title, card.latest_state)
+        for field, value, limit in (
+            ("summary", card.summary, 230 if weekly else 320),
+            ("emotion", card.emotion, 100 if weekly else 130),
+            ("latest_state", card.latest_state, 100 if weekly else 130),
+        ):
+            if len(value) > limit and not (
+                field == "summary" and _PRIVATE_ACTION_REPLAY.search(value)
+            ):
+                print(
+                    f"  [{memory_kind} {period_label or interval}] {title}｜{field}｜"
+                    f"{len(value)}字（软上限{limit}）｜超出软上限、原样保留"
+                )
         if _PRIVATE_ACTION_REPLAY.search(card.summary):
             paragraph = _sentence(
                 "这一主题在这些日期出现了值得长期记住的新变化，"
                 "具体身体过程保留在对应日期的原日记中"
             )
         else:
-            summary_limit = 230 if memory_kind == "周记" else 320
-            paragraph = _sentence(_keep_cause_and_result(card.summary, summary_limit))
+            paragraph = _sentence(card.summary)
         if card.emotion:
-            emotion_limit = 100 if memory_kind == "周记" else 130
-            paragraph += _sentence(_keep_cause_and_result(card.emotion, emotion_limit))
+            paragraph += _sentence(card.emotion)
         if card.latest_state:
-            state_limit = 100 if memory_kind == "周记" else 130
-            state = _keep_cause_and_result(card.latest_state, state_limit)
+            state = card.latest_state
             if state.startswith("截至"):
                 paragraph += _sentence(state)
             else:

@@ -39,8 +39,9 @@ def review_periodic_summary(
     *,
     memory_kind: str,
     source_count: int,
+    enforce_length: bool = True,
 ) -> PeriodicSummaryReview:
-    """Reject the old diary-concatenation shape without judging prose length."""
+    """Check the structure and, for model-written prose, the total length."""
 
     issues: list[str] = []
     if not body.strip():
@@ -51,7 +52,7 @@ def review_periodic_summary(
         return PeriodicSummaryReview()
 
     character_limit = 4500 if memory_kind == "周记" else 5000
-    if len(body) > character_limit:
+    if enforce_length and len(body) > character_limit:
         issues.append(
             f"正文有{len(body)}个字符，超过{memory_kind}当前{character_limit}字符的验收上限；"
             "应删除来源复述，只保留主题脉络、关键日期、转折、结果和感情意义"

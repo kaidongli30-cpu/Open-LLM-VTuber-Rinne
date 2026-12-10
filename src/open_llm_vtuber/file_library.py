@@ -20,6 +20,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable
 from xml.etree import ElementTree
+from .data_paths import data_path, library_root
 
 
 LIBRARY_ENV = "RINNE_LIBRARY_ROOT"
@@ -40,7 +41,9 @@ _NUMBERED_COPY_PATTERN = re.compile(r" \(\d+\)$")
 def get_library_root(root: str | Path | None = None) -> Path:
     """Return the fixed Rinne library root without creating it."""
 
-    value = root or os.environ.get(LIBRARY_ENV) or DEFAULT_LIBRARY_ROOT
+    value = root or os.environ.get(LIBRARY_ENV) or library_root()
+    if not Path(value).expanduser().is_absolute():
+        value = data_path(value)
     return Path(value).expanduser().resolve()
 
 
@@ -136,7 +139,10 @@ def _find_duplicate_path(root: Path, source: Path, kind: str) -> Path | None:
         ),
     )
     for path in candidates:
-        if path.stat().st_size == source.stat().st_size and _sha256_path(path) == content_hash:
+        if (
+            path.stat().st_size == source.stat().st_size
+            and _sha256_path(path) == content_hash
+        ):
             return path
     return None
 
@@ -170,9 +176,7 @@ def _iter_files(root: Path, kind: str = "all") -> Iterable[Path]:
         path
         for path in root.rglob("*")
         if path.is_file()
-        and not any(
-            part.startswith(".") for part in path.relative_to(root).parts[:-1]
-        )
+        and not any(part.startswith(".") for part in path.relative_to(root).parts[:-1])
         and _kind_for_name(path.name) is not None
         and (kind == "all" or path.suffix.casefold() in allowed_by_kind[kind])
     )
@@ -229,7 +233,9 @@ def list_library_folders(
     )
     normalized_folder = str(folder or "").strip().replace("\\", "/").strip("/")
     folder_parts = Path(normalized_folder).parts if normalized_folder else ()
-    explicit_top = folder_parts[0] if folder_parts and folder_parts[0] in requested_tops else None
+    explicit_top = (
+        folder_parts[0] if folder_parts and folder_parts[0] in requested_tops else None
+    )
     if (
         folder_parts
         and folder_parts[0] in {"documents", "images", "videos"}
@@ -282,18 +288,37 @@ def find_library_files(
     *,
     kind: str = "all",
 ) -> list[dict[str, Any]]:
-    """Find literal filename substrings without reading file contents."""
+    """Find current and historical literal filename substrings."""
 
     if not str(name or "").strip():
         raise ValueError("name is required")
     library_root = get_library_root(root)
     query = str(name).casefold()
+    alias_ids = {
+        row["file_id"]
+        for row in _naming_aliases(library_root)
+        if query in str(row.get("old_name", "")).casefold()
+    }
     records = [
         _record(library_root, path)
         for path in _iter_files(library_root, kind)
-        if query in path.name.casefold()
+        if query in path.name.casefold() or (alias_ids and _file_id(path) in alias_ids)
     ]
     return sorted(records, key=lambda item: item["relative_path"].casefold())
+
+
+def _naming_aliases(root: Path) -> list[dict[str, Any]]:
+    """Read successful rename history without creating naming state."""
+
+    if not (root / ".naming" / "ledger.jsonl").is_file():
+        return []
+    from .media_naming.ledger import read_ledger
+
+    return [
+        row
+        for row in read_ledger(root)
+        if row.get("status") in {"renamed", "undone"} and row.get("file_id")
+    ]
 
 
 def _resolve_file_reference(
@@ -327,6 +352,29 @@ def _resolve_file_reference(
         return matches[0]
     if len(matches) > 1:
         raise ValueError("filename is ambiguous; use the relative_path or file_id")
+    alias = raw.replace("\\", "/").strip("/").casefold()
+    alias_ids = {
+        row["file_id"]
+        for row in _naming_aliases(library_root)
+        if alias
+        in {
+            str(row.get("old_relative_path", ""))
+            .replace("\\", "/")
+            .strip("/")
+            .casefold(),
+            str(row.get("old_name", "")).casefold(),
+        }
+    }
+    if alias_ids:
+        matches = [
+            (path, _record(library_root, path))
+            for path in _iter_files(library_root, kind)
+            if _file_id(path) in alias_ids
+        ]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            raise ValueError("filename is ambiguous; use the relative_path or file_id")
     raise FileNotFoundError(f"library file not found: {raw}")
 
 
@@ -523,7 +571,9 @@ def read_document(
         except ImportError:
             text = _read_docx_without_dependency(path)
         else:
-            text = "\n".join(paragraph.text for paragraph in Document(str(path)).paragraphs)
+            text = "\n".join(
+                paragraph.text for paragraph in Document(str(path)).paragraphs
+            )
     else:
         raise ValueError("unsupported document type")
     return {
@@ -543,10 +593,14 @@ def _read_docx_without_dependency(path: Path) -> str:
         xml = archive.read("word/document.xml")
     root = ElementTree.fromstring(xml)
     paragraphs: list[str] = []
-    for paragraph in root.iter("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p"):
+    for paragraph in root.iter(
+        "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p"
+    ):
         pieces = [
             node.text or ""
-            for node in paragraph.iter("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t")
+            for node in paragraph.iter(
+                "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t"
+            )
         ]
         if pieces:
             paragraphs.append("".join(pieces))

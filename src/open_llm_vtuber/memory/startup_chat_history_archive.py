@@ -9,6 +9,7 @@ today-history rules.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 from dataclasses import dataclass
@@ -26,6 +27,7 @@ _HISTORY_TIMESTAMP_PATTERN = re.compile(
     r"^(?P<timestamp>\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})(?:_|$)"
 )
 _ARCHIVE_MARKER_FILENAME = ".last_archived_memory_boundary"
+_PROACTIVE_LOCK_SUFFIX = ".proactive.lock"
 
 
 @dataclass(frozen=True)
@@ -69,6 +71,45 @@ def _marker_value(boundary: datetime) -> str:
     return boundary.isoformat(timespec="seconds")
 
 
+def _remove_archived_history_lock(lock_path: Path) -> None:
+    source = lock_path.with_name(lock_path.name.removesuffix(_PROACTIVE_LOCK_SUFFIX))
+    archived = source.parent / "past_history" / source.name
+    try:
+        if (
+            source.exists()
+            or source.is_symlink()
+            or not archived.is_file()
+            or archived.is_symlink()
+            or lock_path.is_symlink()
+        ):
+            return
+
+        if os.name == "nt":
+            # The writer opens the lock without sharing deletion on Windows.
+            lock_path.unlink(missing_ok=True)
+        else:
+            import fcntl
+
+            # POSIX allows unlinking open files, so acquire the writer's lock first.
+            with lock_path.open("rb") as stream:
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if os.path.samestat(os.fstat(stream.fileno()), lock_path.stat()):
+                    lock_path.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        logger.debug(
+            "[chat archive] lock cleanup deferred until next startup: {} ({})",
+            lock_path.name,
+            exc,
+        )
+
+
+def _clean_archived_history_locks(root: Path) -> None:
+    for lock_path in root.glob(f"*.json{_PROACTIVE_LOCK_SUFFIX}"):
+        _remove_archived_history_lock(lock_path)
+
+
 def archive_old_chat_history_on_startup(
     history_root: str | Path | None = None,
     *,
@@ -80,7 +121,7 @@ def archive_old_chat_history_on_startup(
     eligible. Unknown, empty, current-day and unreviewed sources stay in place.
     A small marker in ``past_history``
     prevents repeated work when the backend is restarted during the same
-    logical day.
+    logical day. Lock cleanup is retried even when no new files need moving.
     """
 
     root = resolve_character_history_root(history_root)
@@ -132,6 +173,7 @@ def archive_old_chat_history_on_startup(
             marker.read_text(encoding="utf-8").strip() == marker_text
             and not eligible_sources
         ):
+            _clean_archived_history_locks(root)
             logger.info(
                 "[chat archive] already completed for memory day {}; skipping",
                 boundary.date().isoformat(),
@@ -177,6 +219,8 @@ def archive_old_chat_history_on_startup(
             failed_count += 1
         else:
             moved_count += 1
+
+    _clean_archived_history_locks(root)
 
     if failed_count:
         logger.error(

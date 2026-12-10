@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import tempfile
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -17,10 +18,21 @@ from pathlib import Path
 from typing import Callable
 
 import memory_generation_config as memory_config
+from src.open_llm_vtuber.memory.memory_llm_fallback import (
+    deepseek_request_fields,
+    resolve_memory_llm,
+)
 from src.open_llm_vtuber.data_paths import character_history_root
 from src.open_llm_vtuber.memory.diary_review import diary_approval_status
 from src.open_llm_vtuber.memory.openai_compatible_stream import (
     request_chat_completion_text,
+)
+from src.open_llm_vtuber.memory.periodic_memory_audit import (
+    generation_audit,
+    record_result,
+    record_step,
+    remember_key,
+    request_step,
 )
 from src.open_llm_vtuber.memory.periodic_summary_quality import (
     review_periodic_summary,
@@ -33,6 +45,7 @@ from src.open_llm_vtuber.memory.periodic_theme_pipeline import (
     filter_candidates_by_continuity,
     is_explicit_no_theme_response,
     render_periodic_themes,
+    salvage_reviewed_theme_cards,
 )
 
 
@@ -40,6 +53,9 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 HISTORY_ROOT = (PROJECT_ROOT / character_history_root("rinne_01")).resolve()
 DIARY_DIR = HISTORY_ROOT / "diaries"
 WEEKLY_DIR = HISTORY_ROOT / "weekly"
+_DATED_PROSE_HEADING = re.compile(
+    r"^\s*【[^】\n]*[｜|][^】\n]*\d{1,2}月\d{1,2}日[^】\n]*】\s*$", re.MULTILINE
+)
 
 WEEKLY_SYSTEM_PROMPT = """你是园神凛祢（Sonogami Rinne），正在整理自己和用户共同度过的一周。
 
@@ -184,27 +200,33 @@ def collect_week_diaries(
 
 
 def _request_weekly_text(messages: list[dict[str, str]], temperature: float) -> str:
+    settings = resolve_memory_llm(
+        api_key=memory_config.API_KEY,
+        api_url=memory_config.BASE_URL,
+        model=memory_config.MODEL,
+    )
+    remember_key(settings.api_key)
     payload = {
-        "model": memory_config.MODEL,
+        "model": settings.model,
         "messages": messages,
         "max_tokens": memory_config.WEEKLY_MAX_TOKENS,
         "temperature": temperature,
         "stream": True,
     }
-    if memory_config.MODEL.casefold().startswith("deepseek"):
-        payload["thinking"] = {"type": "disabled"}
-        payload["reasoning_effort"] = "none"
+    payload.update(deepseek_request_fields(settings.model, settings.api_url))
     headers = {
         "Content-Type": "application/json",
-        "Authorization": f"Bearer {memory_config.API_KEY}",
+        "Authorization": f"Bearer {settings.api_key}",
     }
+    request_options = {"proxy_url": settings.proxy_url} if settings.proxy_url else {}
     return request_chat_completion_text(
-        url=memory_config.BASE_URL,
+        url=settings.api_url,
         headers=headers,
         payload=payload,
         output_label="周记",
         output_token_limit=memory_config.WEEKLY_MAX_TOKENS,
         read_timeout_seconds=memory_config.WEEKLY_TIMEOUT_SECONDS,
+        **request_options,
     )
 
 
@@ -212,8 +234,13 @@ def call_weekly_llm(
     source_text: str,
     period_label: str,
     revision_feedback: str | None = None,
+    *,
+    revision_caller: Callable[[str, str, str], str] | None = None,
+    source_count: int | None = None,
 ) -> str:
-    candidate = _request_weekly_text(
+    candidate = request_step(
+        "candidate",
+        _request_weekly_text,
         [
             {"role": "system", "content": WEEKLY_CANDIDATE_PROMPT},
             {
@@ -227,8 +254,11 @@ def call_weekly_llm(
         temperature=0.3,
     )
     if not candidate.strip():
+        record_step("candidate", candidate, "no_response")
         print("  [重试] 周记候选层没有返回完整正文，改用紧凑格式重试一次")
-        candidate = _request_weekly_text(
+        candidate = request_step(
+            "candidate",
+            _request_weekly_text,
             [
                 {"role": "system", "content": WEEKLY_CANDIDATE_PROMPT},
                 {
@@ -244,10 +274,14 @@ def call_weekly_llm(
             temperature=0.2,
         )
         if not candidate.strip():
+            record_step("candidate", candidate, "no_response")
             print("  [错误] 周记候选层两次没有返回完整正文，停止后续审稿")
             return ""
     if is_explicit_no_theme_response(candidate):
-        candidate = _request_weekly_text(
+        record_step("candidate", candidate, "no_themes_recheck")
+        candidate = request_step(
+            "candidate",
+            _request_weekly_text,
             [
                 {"role": "system", "content": WEEKLY_CANDIDATE_PROMPT},
                 {
@@ -263,11 +297,15 @@ def call_weekly_llm(
             temperature=0.2,
         )
         if not candidate.strip():
+            record_step("candidate", candidate, "no_response")
             print("  [错误] 周记候选复核没有返回完整正文，停止后续审稿")
             return ""
+    record_step("candidate", candidate)
     audit_feedback = ""
     for attempt in range(2):
-        audit = _request_weekly_text(
+        audit = request_step(
+            "continuity",
+            _request_weekly_text,
             [
                 {"role": "system", "content": WEEKLY_CONTINUITY_AUDITOR_PROMPT},
                 {
@@ -281,12 +319,15 @@ def call_weekly_llm(
             temperature=0.1,
         )
         if not audit.strip():
+            record_step("continuity", audit, "no_response")
             print("  [错误] 周记连续性裁判没有返回完整正文，停止后续审稿")
             return ""
         try:
             candidate = filter_candidates_by_continuity(candidate, audit)
+            record_step("continuity", audit)
             break
         except ValueError as exc:
+            record_step("continuity", audit, "invalid_continuity_review")
             if attempt == 0:
                 print(f"  [重试] 周记连续性裁判格式错误：{exc}")
                 audit_feedback = (
@@ -296,15 +337,19 @@ def call_weekly_llm(
             print(f"  [错误] 周记连续性裁判两次无法解析：{exc}")
             return ""
     if is_explicit_no_theme_response(candidate):
-        return render_periodic_themes(
+        body = render_periodic_themes(
             (),
             memory_kind="周记",
             period_end_label="周末",
         )
+        record_step("no_themes_fallback", body, origin="program")
+        return body
     reviewer_feedback = ""
     reviewed = candidate
     for attempt in range(2):
-        reviewed = _request_weekly_text(
+        reviewed = request_step(
+            "review",
+            _request_weekly_text,
             [
                 {"role": "system", "content": WEEKLY_REVIEWER_PROMPT},
                 {
@@ -319,12 +364,14 @@ def call_weekly_llm(
         )
         try:
             cards = choose_reviewed_theme_cards(candidate, reviewed)
-            return render_periodic_themes(
+            body = render_periodic_themes(
                 cards,
                 memory_kind="周记",
                 period_end_label="周末",
+                period_label=period_label,
             )
         except ValueError as exc:
+            record_step("review", reviewed, "invalid_review")
             if attempt == 0:
                 print(f"  [重试] 周记审稿结果格式错误：{exc}")
                 reviewer_feedback = (
@@ -332,7 +379,55 @@ def call_weekly_llm(
                 )
                 continue
             print(f"  [警告] 周记审稿结果两次无法解析：{exc}")
-    return reviewed
+        else:
+            if cards and is_explicit_no_theme_response(reviewed):
+                record_step("review", reviewed, "reviewer_returned_no_themes")
+                record_step("candidate_fallback", body, origin="program")
+            else:
+                record_step("review", reviewed)
+            return body
+    if source_count is None or not reviewed.strip():
+        return reviewed
+    reviewed = reviewed.strip()
+    review = review_periodic_summary(
+        reviewed, memory_kind="周记", source_count=source_count
+    )
+    if review.passed:
+        record_step("prose_fallback", reviewed, origin="program")
+        return reviewed
+    record_step("prose_fallback", reviewed, "invalid_body", origin="program")
+    print(f"  [重写] 周记结构未通过验收：{review.retry_feedback()}")
+    revise = revision_caller or call_weekly_revision
+    raw_repair = revise(reviewed, period_label, review.retry_feedback())
+    repaired = raw_repair.strip()
+    if not repaired:
+        record_step("revision", raw_repair, "no_response")
+        return ""
+    if review_periodic_summary(
+        repaired, memory_kind="周记", source_count=source_count
+    ).passed:
+        record_step("revision", raw_repair)
+        return repaired
+    record_step("revision", raw_repair, "invalid_body")
+
+    # Recognizable prose can fail whole-body checks without providing new cards.
+    salvage_source = reviewed if _DATED_PROSE_HEADING.search(repaired) else repaired
+    salvaged = salvage_reviewed_theme_cards(
+        salvage_source, candidate_text=candidate, memory_kind="周记"
+    )
+    if salvaged is None:
+        record_step("salvage_fallback", "", "no_salvageable_themes", origin="program")
+        return ""
+    body = render_periodic_themes(
+        salvaged.cards, memory_kind="周记", period_end_label="周末", period_label=period_label
+    )
+    if not review_periodic_summary(
+        body, memory_kind="周记", source_count=source_count, enforce_length=False
+    ).passed:
+        record_step("salvage_fallback", body, "invalid_body", origin="program")
+        return ""
+    record_step("salvage_fallback", body, origin="program")
+    return body
 
 
 def call_weekly_revision(
@@ -340,7 +435,9 @@ def call_weekly_revision(
     period_label: str,
     revision_feedback: str,
 ) -> str:
-    return _request_weekly_text(
+    return request_step(
+        "revision",
+        _request_weekly_text,
         [
             {"role": "system", "content": WEEKLY_REVISION_PROMPT},
             {
@@ -410,15 +507,20 @@ def _save_without_overwrite(path: Path, content: str) -> bool:
             temporary_path.unlink(missing_ok=True)
 
 
+def week_output_path(period_start: date, period_end: date) -> Path:
+    return (
+        WEEKLY_DIR
+        / f"weekly_{period_start.isoformat()}_to_{period_end.isoformat()}.txt"
+    )
+
+
 def generate_week(
     period_start: date,
     llm_caller: Callable[[str, str, str | None], str] = call_weekly_llm,
     revision_caller: Callable[[str, str, str], str] | None = None,
 ) -> WeeklyGenerationResult:
     period_start, period_end = _week_bounds(period_start)
-    output_path = WEEKLY_DIR / (
-        f"weekly_{period_start.isoformat()}_to_{period_end.isoformat()}.txt"
-    )
+    output_path = week_output_path(period_start, period_end)
     if output_path.exists():
         print(f"  [跳过] 周记已存在：{output_path.name}")
         return WeeklyGenerationResult("existing", period_start, period_end, output_path)
@@ -436,14 +538,39 @@ def generate_week(
             error=message,
         )
 
+    with generation_audit(HISTORY_ROOT, "weekly", period_start.isoformat(), sources):
+        result = _generate_week(
+            period_start, period_end, output_path, sources, missing_dates,
+            llm_caller, revision_caller,
+        )
+        record_result(result.status, result.output_path)
+        return result
+
+
+def _generate_week(
+    period_start, period_end, output_path, sources, missing_dates,
+    llm_caller, revision_caller,
+) -> WeeklyGenerationResult:
     print(
         f"\n正在生成周记 {period_start.isoformat()} 至 {period_end.isoformat()}，"
         f"读取{len(sources)}篇日记，缺失{len(missing_dates)}篇……"
     )
     period_label = f"{period_start.isoformat()}至{period_end.isoformat()}"
     source_text = _format_sources(sources)
-    body = llm_caller(source_text, period_label, None).strip()
+    builtin = llm_caller is call_weekly_llm
+    if builtin:
+        body = call_weekly_llm(
+            source_text,
+            period_label,
+            revision_caller=revision_caller,
+            source_count=len(sources),
+        ).strip()
+    else:
+        raw_draft = llm_caller(source_text, period_label, None)
+        body = raw_draft.strip()
     if not body:
+        if not builtin:
+            record_step("draft", raw_draft, "no_response")
         return WeeklyGenerationResult(
             "failed",
             period_start,
@@ -457,7 +584,13 @@ def generate_week(
         body,
         memory_kind="周记",
         source_count=len(sources),
+        # The built-in pipeline already length-checks unstructured model prose.
+        enforce_length=not builtin,
     )
+    if not builtin:
+        record_step("draft", raw_draft, None if review.passed else "invalid_body")
+    elif not review.passed:
+        record_step("draft_validation", body, "invalid_body", origin="program")
     if not review.passed:
         print(f"  [重写] 周记结构未通过验收：{review.retry_feedback()}")
         if revision_caller is None:
@@ -468,12 +601,14 @@ def generate_week(
                     source_text, period, feedback
                 )
             )
-        body = revision_caller(body, period_label, review.retry_feedback()).strip()
+        raw_revision = revision_caller(body, period_label, review.retry_feedback())
+        body = raw_revision.strip()
         review = review_periodic_summary(
             body,
             memory_kind="周记",
             source_count=len(sources),
         )
+        record_step("revision", raw_revision, None if review.passed else "invalid_body")
     if not review.passed:
         return WeeklyGenerationResult(
             "failed",

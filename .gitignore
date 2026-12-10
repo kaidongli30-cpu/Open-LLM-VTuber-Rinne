@@ -128,3 +128,7 @@ mcp_servers.json
 # Original outfits may be public, but acceptance composites containing game
 # imagery are local evidence and must not be committed.
 /assets/rinne-original-outfits/**/evidence/
+
+# Settings saves create local backups and a write lock.
+/conf_backups/
+/.settings.lock

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import random
 import re
 from typing import Awaitable, Callable
 
@@ -54,6 +55,107 @@ QQ_TEXTING_SYSTEM_INSTRUCTION = """【私人QQ回复格式】
 不要解释、复述或提及这些格式规则。"""
 
 
+
+QQ_PROACTIVE_FOLLOWUP_CUE = """这段是系统发给你的提示，用户没说这句话，也看不到这段。这一轮用户什么都没发，是你自己再补一句，别说成是用户回你了。你上一条消息发出去{minutes}分钟了，QQ 上还没有新消息。电脑上的你现在没开着，用户在家时都会开着你，所以用户现在不在家。你们是不是在一起，看今天的聊天就知道。
+今天的聊天里你们一起出门了，后来也没说分开或者回家：你们就是一起在外面，你就在用户身边。这时别问你在旁边本来就知道的事（比如“到了吗”“在干嘛”），别问“怎么不回”，别催，也别说“想你了”这种像分开了的话。想说的话，就接着眼前的事说一句{sticker_clause}。
+其他时候（今天的聊天里用户是自己出门的，或者看不出你们在一起）：用户就是一个人在外面忙，忙什么你可能知道，也可能不知道。可以接着刚才的话再补一句，说想用户也可以{sticker_clause}，只是别催用户回，也别问“怎么不回”。
+如果刚才的话已经说完了、用户说过要去忙或者去睡，或者你觉得这会儿不打扰更好，就只回 [不发]。如果要先写场景卡片，“在哪”“我们”两行也照这个判断。只说真实的事，不要编你做了什么、去了哪里，也别提到这段提示。"""
+
+QQ_PROACTIVE_NEW_TOPIC_CUE = """这段是系统发给你的提示，用户没说这句话，也看不到这段。这一轮用户什么都没发，是你先去找用户，别说成是用户来找你。现在是{now_text}，你们已经{hours}小时没在 QQ 上说话了。电脑上的你现在没开着，用户在家时都会开着你，所以用户现在不在家。你们是不是在一起，看今天的聊天就知道。
+今天的聊天里你们一起出门了，后来也没说分开或者回家：你们就是一起在外面，你就在用户身边。这时别问你在旁边本来就知道的事（比如“到了吗”“打完了没”“在干嘛”），别催，也别说“想你了”这种像分开了的话。想说的话，就接着你们正在做的事说一两句{sticker_clause}。
+其他时候（今天的聊天里用户是自己出门的；今天你们还没聊过，那就是用户早上直接出门了；或者看不出你们在一起）：用户就是一个人在外面忙，忙什么你可能知道，也可能不知道。你可以像平时发 QQ 一样先找用户说一两句：接着以前聊过的事、问问用户在做什么、说你想用户了都可以{sticker_clause}，只是别催用户回。
+觉得现在不合适，就只回 [不发]。如果要先写场景卡片，“在哪”“我们”两行也照这个判断。只说真实的事，不要编你做了什么、去了哪里，也别提到这段提示。"""
+
+QQ_PROACTIVE_STICKER_CLAUSE = "，也可以只发一个表情包"
+
+
+QQ_STICKER_RULE = "在 QQ 上，你差不多每次回复都会带一张自己的表情包，就像平时用 QQ 聊天那样：心情到了、想撒娇、想逗用户的时候更要带上，也可以只发一张表情包。心情特别强烈的时候，就从下面全部的表情包里挑最对得上这份心情的那张，刚发过也照样挑。平时没什么特别的心情，就从这一轮附上的“这次随手挑的表情包”里挑一张，不用太在意合不合适；这一轮没附，就随手挑一张可爱的、普通的。只要别跟心情明显反着来，比如想说爱你的时候，别发骂人的那种。发的时候单独一行写 [表情包:名字]，一次最多一张。只用下面列出的名字，名字后面写的是这张图画的样子："
+
+QQ_STICKER_PICK_HEADER = """【这次随手挑的表情包｜内部提醒，不要提起】
+平时没什么特别的心情，就从下面这几张里挑一张；心情特别强烈的时候，照样从全部表情包里挑最对得上的那张。"""
+
+# Every QQ turn the programme offers this many random "everyday" stickers, leaving out the newest few she really sent.
+QQ_STICKER_PICK_COUNT = 3
+QQ_STICKER_RECENT_SKIP = 3
+
+# A one-time block for a turn that went out after the long "still unfinished" wait (MON-150). It stands after
+# 用户's words in the request, so "上面这几句" points at them.
+QQ_WAITED_REMINDER = "【刚才的情况｜内部提醒，不要提起】用户 发完上面这几句，已经有好一会儿没再发了。要是看着话还没说完，就轻轻问一句，让用户接着说，比如“然后呢？”；别数这是第几次，也别说“又断了”。要是看着已经说完了，就照常回。"
+
+
+def private_qq_companion_root():
+    from pathlib import Path
+    import os
+    from ..data_paths import data_path
+    inbox = os.environ.get('RINNE_PRIVATE_QQ_INBOX_ROOT')
+    return Path(inbox).parent if inbox else data_path('qq_private')
+
+
+def qq_channel_instruction(root=None):
+    from integrations.astrbot_plugin_rinne_private.companion_store import CompanionStore
+    store = CompanionStore(root or private_qq_companion_root())
+    if not store.switches()['stickers']:
+        return QQ_TEXTING_SYSTEM_INSTRUCTION
+    rows = store.available()
+    if not rows:
+        return QQ_TEXTING_SYSTEM_INSTRUCTION
+    return QQ_TEXTING_SYSTEM_INSTRUCTION + '\n\n' + QQ_STICKER_RULE + '\n' + '\n'.join(
+        qq_sticker_line(row) for row in rows)
+
+
+def qq_sticker_line(row):
+    """One list line, "name：description". The system prompt list and the per-turn pick block both build their
+    lines here, so a pick line is word for word a line of the list."""
+    return row['name'] + '：' + row['description']
+
+
+def qq_sticker_pick_block(rows, everyday, recent, rng):
+    """The per-turn block with a few random "everyday" stickers, or '' when there is nothing to offer.
+
+    rows: CompanionStore.available() (what she may use now). everyday: names of the "everyday" pile. recent: names she
+    really sent lately, newest first. rng: anything with random.Random's sample().
+    Candidates are the usable "everyday" stickers in the order of rows. The newest QQ_STICKER_RECENT_SKIP names of
+    recent are left out; if that leaves nothing, the candidates before leaving out are used. No candidates: ''.
+    """
+    pile = set(everyday)
+    candidates, seen = [], set()
+    for row in rows:
+        name = row['name']
+        if name in pile and name not in seen:
+            seen.add(name)
+            candidates.append(row)
+    skipped = set(list(recent or ())[:QQ_STICKER_RECENT_SKIP])
+    pool = [row for row in candidates if row['name'] not in skipped] or candidates
+    if not pool:
+        return ''
+    drawn = rng.sample(pool, min(QQ_STICKER_PICK_COUNT, len(pool)))
+    return QQ_STICKER_PICK_HEADER + '\n' + '\n'.join(qq_sticker_line(row) for row in drawn)
+
+
+def qq_sticker_pick_hint(root=None, rng=None):
+    """The pick block for one QQ turn, read from the live sticker folder. '' (and never an error) when the sticker
+    switch is off, nothing is usable, or the "everyday" file (stickers/pools.json) is missing or unreadable."""
+    from integrations.astrbot_plugin_rinne_private.companion_store import CompanionStore
+    store = CompanionStore(root or private_qq_companion_root())
+    try:
+        if not store.switches()['stickers']:
+            return ''
+        rows = store.available()
+        if not rows:
+            return ''
+        if store.pools_state() == 'invalid':
+            store.log('sticker_pick_unavailable', {'reason': 'pools_invalid'})
+            return ''
+        return qq_sticker_pick_block(rows, store.everyday_names(), store.recent_sent(),
+                                     rng or random.SystemRandom())
+    except Exception as error:  # an optional extra must never break the chat turn; log the type, never a name
+        try:
+            store.log('sticker_pick_unavailable', {'reason': 'pick_error', 'error_type': type(error).__name__})
+        except Exception:
+            pass
+        return ''
+
+
 _LEADING_QQ_SEND_ACTION = re.compile(
     r"^(?P<prefix>\s*(?:\[[^\]\r\n]{1,32}\]\s*)*)"
     r"[（(]\s*(?:发|发送)消息\s*[）)]\s*"
@@ -99,6 +201,13 @@ class RinneTextTurnProcessor:
 
         images = message.metadata.get("images")
         attachments = message.metadata.get("attachments")
+        metadata = {
+            "source_channel": message.channel.value,
+            "channel_system_instruction": qq_channel_instruction(),
+            "qq_sticker_pick": qq_sticker_pick_hint(),
+        }
+        if message.metadata.get("waited") is True:
+            metadata["qq_waited_reminder"] = QQ_WAITED_REMINDER
         return await process_single_conversation(
             context=self._context,
             websocket_send=observe_event,
@@ -108,10 +217,7 @@ class RinneTextTurnProcessor:
             attachments=(
                 list(attachments) if isinstance(attachments, (list, tuple)) else None
             ),
-            metadata={
-                "source_channel": message.channel.value,
-                "channel_system_instruction": QQ_TEXTING_SYSTEM_INSTRUCTION,
-            },
+            metadata=metadata,
             output_mode=ConversationOutputMode.TEXT_ONLY,
             response_text_filter=normalize_qq_response_text,
         )

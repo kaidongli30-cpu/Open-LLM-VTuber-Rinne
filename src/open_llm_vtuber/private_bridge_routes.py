@@ -24,6 +24,7 @@ from .agent_runtime.private_bridge import (
     is_loopback_host,
 )
 from .agent_runtime.private_media import PrivateMediaValidationError
+from .agent_runtime.qq_proactive_drafts import ProactiveDraftError, safe_usage
 from .agent_runtime.text_turn import normalize_qq_response_text
 from .memory.scene_state import strip_scene_envelopes
 
@@ -50,6 +51,8 @@ class PrivateTextTurnPayload(BaseModel):
     sender_id: str = Field(min_length=1, max_length=128)
     text: str = Field(min_length=1, max_length=50_000)
     media: list[PrivateMediaPayload] = Field(default_factory=list, max_length=16)
+    # True only when the plugin waited out the "still unfinished" period before sending this turn.
+    waited: bool = Field(default=False, strict=True)
 
 
 class PrivateAudioPayload(BaseModel):
@@ -69,6 +72,19 @@ class PrivateTranscriptionPayload(BaseModel):
 class PrivateSessionEndPayload(BaseModel):
     message_id: str = Field(min_length=1, max_length=256)
     sender_id: str = Field(min_length=1, max_length=128)
+
+
+class PrivateProactiveDraftPayload(BaseModel):
+    sender_id: str = Field(min_length=1, max_length=128)
+    kind: str = Field(pattern="^(followup|new_topic)$")
+    minutes: int = Field(default=0, ge=0, le=525600, strict=True)
+    hours: int = Field(default=0, ge=0, le=87600, strict=True)
+    now_text: str = Field(default="", max_length=128)
+
+
+class PrivateProactiveActionPayload(BaseModel):
+    sender_id: str = Field(min_length=1, max_length=128)
+    draft_id: str = Field(pattern="^[a-f0-9]{32}$")
 
 
 class PrivateHealthPayload(BaseModel):
@@ -149,6 +165,39 @@ def qq_text_bubbles(line: str) -> list[str]:
     return bubbles
 
 
+
+def qq_reply_events(text, store, *, allow_sticker=True):
+    """Remove every marker, return at most one verified sticker in text order."""
+    from integrations.astrbot_plugin_rinne_private.companion_store import STICKER_TAG
+    import hashlib
+    events = []
+    end = 0
+    selected = False
+
+    def add_text(value):
+        visible = _private_visible_sentence(value)
+        if visible:
+            events.extend({'type': 'sentence', 'text': bubble} for bubble in qq_text_bubbles(visible))
+
+    markers = re.compile(STICKER_TAG.pattern + r"|\[([^\[\]\r\n]+)\]")
+    for match in markers.finditer(text):
+        explicit, shorthand = match.groups()
+        name = explicit.strip() if explicit is not None else shorthand
+        row = store.find(name, require_enabled=False)
+        if row is None and explicit is None:
+            continue
+        add_text(text[end:match.start()])
+        if row is None:
+            store.log('sticker_unknown', {'name_sha256': hashlib.sha256(name.encode()).hexdigest()})
+        elif allow_sticker and not selected and store.switches()['stickers']:
+            events.append({'type': 'sticker', 'name': row['name'], 'file': row['file'],
+                           'after_bubbles': sum(item['type'] == 'sentence' for item in events)})
+            selected = True
+        end = match.end()
+    add_text(text[end:])
+    return events
+
+
 def _qq_texting_enabled() -> bool:
     return all(
         os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
@@ -188,6 +237,16 @@ def _require_private_request(
 def init_private_bridge_routes(bridge: PrivateChannelBridge) -> APIRouter:
     router = APIRouter(prefix="/agent/private/v1")
 
+    @router.post("/activity", status_code=204)
+    async def note_media_activity(
+        payload: PrivateHealthPayload,
+        request: Request,
+        authorization: str | None = Header(default=None),
+    ) -> None:
+        sender_id = payload.sender_id.strip()
+        _require_private_request(bridge, request, authorization, sender_id)
+        bridge.note_media_activity(sender_id)
+
     @router.post("/turn")
     async def run_private_turn(
         payload: PrivateTextTurnPayload,
@@ -204,6 +263,11 @@ def init_private_bridge_routes(bridge: PrivateChannelBridge) -> APIRouter:
         async def stream_events() -> AsyncIterator[bytes]:
             queue: asyncio.Queue[dict | None] = asyncio.Queue(maxsize=64)
             failure_code: str | None = None
+            sticker_sent = False
+            bubble_count = 0
+            from integrations.astrbot_plugin_rinne_private.companion_store import CompanionStore
+            from .agent_runtime.text_turn import private_qq_companion_root
+            sticker_store = CompanionStore(private_qq_companion_root())
 
             async def report_failure(code: str) -> None:
                 nonlocal failure_code
@@ -212,16 +276,27 @@ def init_private_bridge_routes(bridge: PrivateChannelBridge) -> APIRouter:
                     await queue.put({"type": "error", "code": code})
 
             async def observe(event: dict) -> None:
+                nonlocal sticker_sent, bubble_count
                 event_type = event.get("type")
                 if event_type == "full-text":
                     if _is_private_internal_error(event.get("text")):
                         await report_failure("backend_generation_failed")
                         return
-                    sentence = _private_visible_sentence(event.get("text"))
-                    if sentence and failure_code is None:
-                        bubbles = qq_text_bubbles(sentence) if _qq_texting_enabled() else [sentence]
-                        for bubble in bubbles:
-                            await queue.put({"type": "sentence", "text": bubble})
+                    sentence = event.get("text")
+                    if isinstance(sentence, str) and sentence and failure_code is None:
+                        if _qq_texting_enabled():
+                            items = qq_reply_events(sentence, sticker_store, allow_sticker=not sticker_sent)
+                        else:
+                            visible = _private_visible_sentence(sentence)
+                            items = [{"type": "sentence", "text": visible}] if visible else []
+                        initial_bubbles = bubble_count
+                        for item in items:
+                            if item["type"] == "sticker":
+                                item["after_bubbles"] += initial_bubbles
+                                sticker_sent = True
+                            else:
+                                bubble_count += 1
+                            await queue.put(item)
                 elif event_type == "error":
                     await report_failure("backend_error")
                 elif event_type == "system" and failure_code is None:
@@ -241,6 +316,8 @@ def init_private_bridge_routes(bridge: PrivateChannelBridge) -> APIRouter:
                         turn_kwargs["media"] = tuple(
                             item.model_dump() for item in payload.media
                         )
+                    if payload.waited:
+                        turn_kwargs["waited"] = True
                     response = await bridge.run_text_turn(**turn_kwargs)
                     if failure_code is None:
                         await queue.put(
@@ -281,6 +358,49 @@ def init_private_bridge_routes(bridge: PrivateChannelBridge) -> APIRouter:
             media_type="application/x-ndjson",
             headers={"Cache-Control": "no-store", "X-Rinne-Bridge-Version": "4"},
         )
+
+    async def proactive_call(operation, **kwargs):
+        try:
+            return await operation(**kwargs)
+        except PrivateBridgeNotStarted:
+            raise HTTPException(status_code=503, detail={"code": "bridge_not_ready", "reason": "bridge_not_ready", "usage": safe_usage(None)}) from None
+        except ProactiveDraftError as exc:
+            raise HTTPException(
+                status_code=exc.status_code,
+                detail={"code": exc.code, "reason": exc.code, "usage": exc.usage},
+            ) from None
+        except Exception:
+            raise HTTPException(status_code=500, detail={"code": "proactive_failed", "reason": "proactive_failed", "usage": safe_usage(None)}) from None
+
+    @router.post("/proactive/draft")
+    async def proactive_draft(
+        payload: PrivateProactiveDraftPayload, request: Request,
+        authorization: str | None = Header(default=None),
+    ) -> dict:
+        sender_id = payload.sender_id.strip()
+        _require_private_request(bridge, request, authorization, sender_id)
+        return await proactive_call(
+            bridge.proactive_draft, sender_id=sender_id, kind=payload.kind,
+            minutes=payload.minutes, hours=payload.hours, now_text=payload.now_text,
+        )
+
+    @router.post("/proactive/commit")
+    async def proactive_commit(
+        payload: PrivateProactiveActionPayload, request: Request,
+        authorization: str | None = Header(default=None),
+    ) -> dict:
+        sender_id = payload.sender_id.strip()
+        _require_private_request(bridge, request, authorization, sender_id)
+        return await proactive_call(bridge.proactive_commit, sender_id=sender_id, draft_id=payload.draft_id)
+
+    @router.post("/proactive/discard")
+    async def proactive_discard(
+        payload: PrivateProactiveActionPayload, request: Request,
+        authorization: str | None = Header(default=None),
+    ) -> dict:
+        sender_id = payload.sender_id.strip()
+        _require_private_request(bridge, request, authorization, sender_id)
+        return await proactive_call(bridge.proactive_discard, sender_id=sender_id, draft_id=payload.draft_id)
 
     @router.post("/transcribe")
     async def transcribe_private_audio(

@@ -39,8 +39,8 @@ class Layer2MemoryGenerationConfig(I18nMixin, BaseModel):
 
     DESCRIPTIONS: ClassVar[dict[str, Description]] = {
         "pipeline": Description(
-            en="Daily Layer-2 pipeline version; v2 requires a migrated publication.",
-            zh="每日第二层更新版本；v2 需要先安装迁移后的发布。",
+            en="Daily Layer-2 pipeline version. v2 can start from scratch or automatically continue from a v1 background.",
+            zh="每日第二层更新版本。v2 可以从零起步，也可以自动接着旧的 v1 个人背景整理。",
         ),
         "enabled": Description(
             en="Enable the daily Layer-2 user-background update.",

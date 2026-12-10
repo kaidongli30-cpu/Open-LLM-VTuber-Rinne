@@ -99,6 +99,17 @@ def _file_from_manifest(
     return path
 
 
+def _diary_through(manifest: dict[str, Any]) -> str:
+    """Older publications consumed the diary on their background date."""
+    as_of = manifest["as_of_date"]
+    through = manifest.get("diary_through", as_of)
+    if not isinstance(through, str) or date.fromisoformat(through) > date.fromisoformat(
+        as_of
+    ):
+        raise ValueError("invalid_layer2_diary_through")
+    return through
+
+
 def load_layer2_publication(
     history_root: str | Path | None = None,
 ) -> Layer2ContextResult:
@@ -131,6 +142,7 @@ def load_layer2_publication(
         as_of_date = manifest.get("as_of_date")
         if not isinstance(as_of_date, str) or pointer.get("as_of_date") != as_of_date:
             raise ValueError("pointer_as_of_date_mismatch")
+        diary_through = _diary_through(manifest)
         background_path = _file_from_manifest(publication, manifest, "background")
         overview_path = _file_from_manifest(publication, manifest, "model_facing_overview")
         _file_from_manifest(publication, manifest, "projection_result")
@@ -169,6 +181,7 @@ def load_layer2_publication(
             "publication": str(publication),
             "character_count": len(context),
             "overview_character_count": len(overview),
+            "diary_through": diary_through,
             "diary_sha256": manifest.get("diary_sha256"),
         },
         background_path=background_path,
@@ -273,7 +286,7 @@ def load_layer2_publication_as_of(
 
     candidates: list[tuple[date, Path, dict[str, Any]]] = []
     for publication in sorted(publications.iterdir()):
-        if not publication.is_dir():
+        if not publication.is_dir() or publication.name.startswith("."):
             continue
         try:
             manifest = _read_json(publication / "manifest.json")
@@ -293,8 +306,16 @@ def load_layer2_publication_as_of(
             },
         )
 
-    as_of, publication, manifest = max(candidates, key=lambda item: item[0])
+    # Within one date prefer the completed diary update over a reconciliation.
+    # Equal candidates retain the original sorted-directory tie break.
+    def history_order(candidate):
+        as_of, _, manifest = candidate
+        stamp = as_of.isoformat()
+        return as_of, manifest.get("diary_through", stamp) == stamp
+
+    as_of, publication, manifest = max(candidates, key=history_order)
     try:
+        diary_through = _diary_through(manifest)
         background_path = _file_from_manifest(publication, manifest, "background")
         overview_path = _file_from_manifest(
             publication, manifest, "model_facing_overview"
@@ -330,6 +351,7 @@ def load_layer2_publication_as_of(
             "as_of_cutoff": cutoff.isoformat(),
             "publication": str(publication),
             "character_count": len(context),
+            "diary_through": diary_through,
             "diary_sha256": manifest.get("diary_sha256"),
             "warnings": warnings,
         },

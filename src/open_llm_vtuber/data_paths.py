@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import ntpath
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -41,6 +42,55 @@ def configured_data_root(
             f"{RINNE_DATA_ROOT_ENV} must reference a directory"
         )
     return resolved
+
+
+def data_path(
+    name: str | Path,
+    environment: Mapping[str, str] | None = None,
+) -> Path:
+    """Resolve a default data path without creating it or changing legacy paths."""
+
+    root = configured_data_root(environment)
+    return Path(name) if root is None else root / name
+
+
+def config_path(environment: Mapping[str, str] | None = None) -> Path:
+    """Return the user configuration path, resolved at call time."""
+
+    return data_path("conf.yaml", environment)
+
+
+def background_work_root(
+    name: str,
+    legacy: str | Path,
+    environment: Mapping[str, str] | None = None,
+) -> Path:
+    """Keep shared legacy locks for existing launches; isolate installed data."""
+
+    root = configured_data_root(environment)
+    if root is None:
+        return Path(legacy)
+    normalized_root = ntpath.normcase(ntpath.normpath(str(root)))
+    normalized_cwd = ntpath.normcase(ntpath.normpath(str(Path.cwd())))
+    if normalized_root == normalized_cwd:
+        return Path(legacy)
+    return root / name
+
+
+def cache_root(environment: Mapping[str, str] | None = None) -> Path:
+    return data_path("cache", environment)
+
+
+def logs_root(environment: Mapping[str, str] | None = None) -> Path:
+    return data_path("logs", environment)
+
+
+def temp_root(environment: Mapping[str, str] | None = None) -> Path:
+    return data_path("temp", environment)
+
+
+def library_root(environment: Mapping[str, str] | None = None) -> Path:
+    return data_path("rinne_library", environment) / DEFAULT_CHARACTER_CONF_UID
 
 
 def chat_history_root(
@@ -90,8 +140,15 @@ __all__ = [
     "DEFAULT_CHARACTER_CONF_UID",
     "DataRootConfigurationError",
     "RINNE_DATA_ROOT_ENV",
+    "background_work_root",
+    "cache_root",
     "character_history_root",
     "chat_history_root",
+    "config_path",
     "configured_data_root",
+    "data_path",
+    "library_root",
+    "logs_root",
     "resolve_character_history_root",
+    "temp_root",
 ]

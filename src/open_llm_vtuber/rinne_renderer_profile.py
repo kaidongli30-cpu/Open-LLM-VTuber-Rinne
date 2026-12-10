@@ -11,7 +11,7 @@ import hashlib
 import json
 import os
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, MutableMapping
 
@@ -126,55 +126,6 @@ def _canonical_profile_id(profile_id: str) -> str:
     return _PROFILE_ID_ALIASES.get(profile_id, profile_id)
 
 
-def _load_local_asset_entries(project_root: Path) -> dict[str, dict[str, object]]:
-    config_path = project_root / "local_config" / "rinne_game_assets.json"
-    try:
-        parsed = json.loads(config_path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, OSError, UnicodeError, json.JSONDecodeError):
-        return {}
-    if not isinstance(parsed, dict) or parsed.get("version") != 1:
-        return {}
-    assets = parsed.get("assets")
-    if not isinstance(assets, dict):
-        return {}
-    return {
-        key: value
-        for key, value in assets.items()
-        if isinstance(key, str) and isinstance(value, dict)
-    }
-
-
-def _configured_path(
-    entries: Mapping[str, Mapping[str, object]],
-    profile_id: str,
-    field: str,
-) -> Path | None:
-    value = entries.get(profile_id, {}).get(field)
-    if not isinstance(value, str) or not value.strip():
-        return None
-    return Path(value).expanduser().resolve()
-
-
-def _profile_assets_available(profile: "RinneRendererProfile", root: Path) -> bool:
-    if profile.renderer == "live2d":
-        return (root / "live2d-models" / "rinne" / "rinne.model3.json").is_file()
-    if profile.outfit_dir is None or not profile.outfit_dir.is_dir():
-        return False
-    manifest_names = (
-        ("spirit-expression-preview.json",)
-        if profile.asset_kind == "spirit"
-        else ("outfit-manifest.json", "first-outfit-manifest.json")
-    )
-    if not any((profile.outfit_dir / name).is_file() for name in manifest_names):
-        return False
-    if profile.asset_kind != "custom_outfit":
-        return True
-    return bool(
-        profile.custom_outfit_dir is not None
-        and (profile.custom_outfit_dir / "custom-outfit-preview.json").is_file()
-    )
-
-
 @dataclass(frozen=True)
 class RinneRendererProfile:
     profile_id: str
@@ -186,12 +137,14 @@ class RinneRendererProfile:
     tts_reference_config_key: str | None = None
     custom_outfit_dir: Path | None = None
     enabled: bool = True
+    live2d_model_path: Path | None = None
 
 
 @dataclass(frozen=True)
 class RinneRendererStartupOutcome:
     profile: RinneRendererProfile
     settings_path: Path
+    fallback_from_profile_id: str | None = None
 
 
 class RinneRuntimeOutfitController:
@@ -239,6 +192,7 @@ class RinneRuntimeOutfitController:
                         else "game"
                     ),
                     "asset_kind": profile.asset_kind,
+                    "ready": _profile_assets_ready(profile),
                 }
                 for profile in self._profiles.values()
             ],
@@ -261,20 +215,15 @@ class RinneRuntimeOutfitController:
         engines = self._unique_compatible_tts_engines(tts_engines)
         if not engines:
             character = self._source_config_data.get("character_config")
-            tts_config = (
-                character.get("tts_config") if isinstance(character, dict) else None
-            )
-            active_tts_model = (
-                tts_config.get("tts_model") if isinstance(tts_config, dict) else None
-            )
-            if active_tts_model == "gpt_sovits_tts":
-                raise RuntimeError("当前 TTS 不支持在运行中同步凛祢形态参考音")
-            write_renderer_settings(target, self._settings_path)
-            self._current_profile = target
-            return target
+            tts_config = character.get("tts_config") if isinstance(character, dict) else None
+            active_model = tts_config.get("tts_model") if isinstance(tts_config, dict) else None
+            if isinstance(active_model, str) and active_model and active_model != "gpt_sovits_tts":
+                write_renderer_settings(target, self._settings_path)
+                self._current_profile = target
+                return target
+            raise RuntimeError("当前 TTS 不支持在运行中同步凛祢形态参考音")
 
         reference = self._tts_reference_for(target)
-
         previous = self._current_profile
         snapshots = [
             {
@@ -340,78 +289,41 @@ class RinneRuntimeOutfitController:
 
 def rinne_renderer_profiles(
     project_root: str | Path,
+    environ: Mapping[str, str] | None = None,
 ) -> tuple[RinneRendererProfile, ...]:
     root = Path(project_root).resolve()
     model_root = root / "Rinne_model"
-    bundled_root = root / "local_game_assets"
-    entries = _load_local_asset_entries(root)
-    first_outfit = _configured_path(entries, "mp_summer_uniform", "path")
-    if first_outfit is None:
-        legacy_first = model_root / "rinne_legacy_runtime_bundle"
-        first_outfit = (
-            legacy_first
-            if (legacy_first / "first-outfit-manifest.json").is_file()
-            else bundled_root / "mp_summer_uniform"
-        )
-
-    def game_path(profile_id: str, fallback_name: str, manifest_name: str) -> Path:
-        configured = _configured_path(entries, profile_id, "path")
-        if configured is not None:
-            return configured
-        legacy = model_root / fallback_name
-        if (legacy / manifest_name).is_file():
-            return legacy
-        return bundled_root / profile_id
-
-    def custom_path(profile_id: str, fallback_name: str) -> Path:
-        configured = _configured_path(entries, profile_id, "custom_outfit_path")
-        public = root / "assets" / "rinne-original-outfits" / profile_id
-        if configured is not None:
-            return configured
-        if public.is_dir():
-            return public
-        return model_root / fallback_name
-
-    candidates = (
+    profiles = (
         RinneRendererProfile(
             profile_id="mp_summer_uniform",
             menu_label="游戏原画：夏季校服",
             renderer="rinne",
             expression_profile="mp",
-            outfit_dir=first_outfit,
+            outfit_dir=model_root / "rinne_legacy_runtime_bundle",
         ),
         RinneRendererProfile(
             profile_id="mp_red_white_ruffled_casual",
             menu_label="游戏原画：红白荷叶边便装",
             renderer="rinne",
             expression_profile="mp",
-            outfit_dir=game_path(
-                "mp_red_white_ruffled_casual",
-                "rinne_legacy_runtime_bundle_red_white_ruffled_casual",
-                "outfit-manifest.json",
-            ),
+            outfit_dir=model_root
+            / "rinne_legacy_runtime_bundle_red_white_ruffled_casual",
         ),
         RinneRendererProfile(
             profile_id="mp_red_cardigan_brown_skirt",
             menu_label="游戏原画：红色开衫与棕色半身裙便装",
             renderer="rinne",
             expression_profile="mp",
-            outfit_dir=game_path(
-                "mp_red_cardigan_brown_skirt",
-                "rinne_legacy_runtime_bundle_red_cardigan_brown_skirt",
-                "outfit-manifest.json",
-            ),
+            outfit_dir=model_root
+            / "rinne_legacy_runtime_bundle_red_cardigan_brown_skirt",
         ),
         RinneRendererProfile(
             profile_id="mp_dark_navy_winter_uniform",
             menu_label="游戏原画：深蓝色冬季校服",
             renderer="rinne",
             expression_profile="mp",
-            outfit_dir=game_path(
-                "mp_dark_navy_winter_uniform",
-                "rinne_legacy_runtime_bundle_dark_navy_winter_uniform",
-                "outfit-manifest.json",
-            ),
+            outfit_dir=model_root
+            / "rinne_legacy_runtime_bundle_dark_navy_winter_uniform",
         ),
         RinneRendererProfile(
             profile_id="live2d",
@@ -426,11 +338,7 @@ def rinne_renderer_profiles(
             menu_label="游戏原画：灵装凛祢",
             renderer="rinne",
             expression_profile="mp",
-            outfit_dir=game_path(
-                "mp_spirit_dress",
-                "rinne_spirit_dress_runtime_bundle",
-                "spirit-expression-preview.json",
-            ),
+            outfit_dir=model_root / "rinne_spirit_dress_runtime_bundle",
             asset_kind="spirit",
             tts_reference_config_key=_SPIRIT_TTS_REFERENCE_CONFIG_KEY,
         ),
@@ -439,64 +347,92 @@ def rinne_renderer_profiles(
             menu_label="作者自制：粉色长袖睡衣",
             renderer="rinne",
             expression_profile="mp",
-            outfit_dir=first_outfit,
+            outfit_dir=model_root / "rinne_legacy_runtime_bundle",
             asset_kind="custom_outfit",
-            custom_outfit_dir=custom_path(
-                "custom_pink_long_sleeve_pajamas",
-                "rinne_custom_outfit_pink_long_sleeve_pajamas",
-            ),
+            custom_outfit_dir=model_root
+            / "rinne_custom_outfit_pink_long_sleeve_pajamas",
         ),
         RinneRendererProfile(
             profile_id="custom_navy_sailor_jk_skirt",
             menu_label="作者自制：藏青水手服JK短裙装",
             renderer="rinne",
             expression_profile="mp",
-            outfit_dir=first_outfit,
+            outfit_dir=model_root / "rinne_legacy_runtime_bundle",
             asset_kind="custom_outfit",
-            custom_outfit_dir=custom_path(
-                "custom_navy_sailor_jk_skirt",
-                "rinne_custom_outfit_navy_sailor_jk_skirt",
-            ),
+            custom_outfit_dir=model_root
+            / "rinne_custom_outfit_navy_sailor_jk_skirt",
         ),
         RinneRendererProfile(
             profile_id="custom_ivory_duffle_winter_coat",
             menu_label="作者自制：象牙白牛角扣连帽棉服",
             renderer="rinne",
             expression_profile="mp",
-            outfit_dir=first_outfit,
+            outfit_dir=model_root / "rinne_legacy_runtime_bundle",
             asset_kind="custom_outfit",
-            custom_outfit_dir=custom_path(
-                "custom_ivory_duffle_winter_coat",
-                "rinne_custom_outfit_ivory_duffle_winter_coat",
-            ),
+            custom_outfit_dir=model_root
+            / "rinne_custom_outfit_ivory_duffle_winter_coat",
         ),
         RinneRendererProfile(
             profile_id="custom_pink_ruffle_swimdress",
             menu_label="作者自制：粉色蝴蝶结荷叶边裙式泳装",
             renderer="rinne",
             expression_profile="mp",
-            outfit_dir=first_outfit,
+            outfit_dir=model_root / "rinne_legacy_runtime_bundle",
             asset_kind="custom_outfit",
-            custom_outfit_dir=custom_path(
-                "custom_pink_ruffle_swimdress",
-                "rinne_custom_outfit_pink_ruffle_swimdress",
-            ),
+            custom_outfit_dir=model_root / "rinne_custom_outfit_pink_ruffle_swimdress",
         ),
     )
-    return tuple(
-        RinneRendererProfile(
-            profile_id=profile.profile_id,
-            menu_label=profile.menu_label,
-            renderer=profile.renderer,
-            expression_profile=profile.expression_profile,
-            outfit_dir=profile.outfit_dir,
-            asset_kind=profile.asset_kind,
-            tts_reference_config_key=profile.tts_reference_config_key,
-            custom_outfit_dir=profile.custom_outfit_dir,
-            enabled=_profile_assets_available(profile, root),
-        )
-        for profile in candidates
-    )
+    values = os.environ if environ is None else environ
+    runtime = values.get("RINNE_RUNTIME_ROOT", "").strip()
+    runtime_root = Path(runtime).expanduser().resolve() if runtime else None
+    entries = _load_local_asset_entries(root)
+
+    def game_path(profile):
+        configured = _configured_path(entries, profile.profile_id, "path")
+        candidates = ([configured] if configured is not None else []) + [profile.outfit_dir]
+        if runtime_root is not None:
+            candidates.append(runtime_root / "outfits" / profile.profile_id)
+        for path in candidates:
+            if path is not None and any((path / name).is_file() for name in _manifest_names(profile)):
+                return path
+        return (runtime_root / "outfits" if runtime_root else root / "local_game_assets") / profile.profile_id
+
+    summer = game_path(profiles[0])
+    resolved = []
+    for profile in profiles:
+        if profile.renderer == "live2d":
+            profile = replace(profile, live2d_model_path=root / "live2d-models" / "rinne" / "rinne.model3.json")
+        elif profile.asset_kind == "custom_outfit":
+            custom = _configured_path(entries, profile.profile_id, "custom_outfit_path")
+            public = root / "assets" / "rinne-original-outfits" / profile.profile_id
+            profile = replace(profile, outfit_dir=summer,
+                              custom_outfit_dir=custom or (public if public.is_dir() else profile.custom_outfit_dir))
+        else:
+            profile = replace(profile, outfit_dir=game_path(profile))
+        resolved.append(profile)
+    return tuple(resolved)
+
+
+def _load_local_asset_entries(root: Path) -> dict:
+    try:
+        parsed = json.loads((root / "local_config" / "rinne_game_assets.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return {}
+    if not isinstance(parsed, dict) or parsed.get("version") != 1:
+        return {}
+    assets = parsed.get("assets")
+    return assets if isinstance(assets, dict) else {}
+
+
+def _configured_path(entries, profile_id: str, field: str) -> Path | None:
+    entry = entries.get(profile_id)
+    value = entry.get(field) if isinstance(entry, dict) else None
+    return Path(value).expanduser().resolve() if isinstance(value, str) and value.strip() else None
+
+
+def _manifest_names(profile: RinneRendererProfile) -> tuple[str, ...]:
+    return (("spirit-expression-preview.json",) if profile.asset_kind == "spirit"
+            else ("outfit-manifest.json", "first-outfit-manifest.json"))
 
 
 def rinne_outfit_profiles(
@@ -517,15 +453,8 @@ def renderer_settings_path(environ: Mapping[str, str] | None = None) -> Path:
     if explicit:
         return Path(explicit).expanduser().resolve()
     roaming = values.get("APPDATA")
-    if roaming:
-        return Path(roaming) / "open-llm-vtuber" / "rinne-legacy-renderer.json"
-    return (
-        Path.home()
-        / "AppData"
-        / "Roaming"
-        / "open-llm-vtuber"
-        / "rinne-legacy-renderer.json"
-    )
+    base = Path(roaming) if roaming else Path.home() / "AppData" / "Roaming"
+    return base / "open-llm-vtuber" / "rinne-legacy-renderer.json"
 
 
 def _load_settings(path: Path) -> dict:
@@ -552,14 +481,7 @@ def _profile_from_saved_settings(
         if matched is not None and matched.enabled:
             return matched
     if str(settings.get("renderer", "")).lower() == "live2d":
-        return next(
-            (
-                item
-                for item in profiles
-                if item.profile_id == "live2d" and item.enabled
-            ),
-            None,
-        )
+        return next((item for item in profiles if item.profile_id == "live2d"), None)
     saved_dir = settings.get("outfit_dir") or settings.get("first_outfit_dir")
     if isinstance(saved_dir, str):
         saved_key = _path_key(saved_dir)
@@ -575,6 +497,8 @@ def _profile_from_saved_settings(
 
 def _validate_profile_assets(profile: RinneRendererProfile) -> None:
     if profile.renderer != "rinne":
+        if profile.live2d_model_path is None or not profile.live2d_model_path.is_file():
+            raise FileNotFoundError(f"原 Live2D 模型不存在：{profile.live2d_model_path}")
         return
     if profile.outfit_dir is None or not profile.outfit_dir.is_dir():
         raise FileNotFoundError(
@@ -597,6 +521,35 @@ def _validate_profile_assets(profile: RinneRendererProfile) -> None:
             raise FileNotFoundError(f"所选凛祢自制服装缺少资源清单：{custom_root}")
 
 
+def _profile_assets_ready(profile: RinneRendererProfile) -> bool:
+    try:
+        _validate_profile_assets(profile)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+class MissingDefaultOutfit(FileNotFoundError):
+    """The automatic summer-uniform fallback is not installed."""
+
+    profile_id = "mp_summer_uniform"
+
+    def __init__(self, project_root: str | Path, environ: Mapping[str, str]):
+        root = Path(project_root).resolve()
+        configured = _configured_path(_load_local_asset_entries(root), self.profile_id, "path")
+        paths = [configured] if configured is not None else []
+        paths.append(root / "Rinne_model" / "rinne_legacy_runtime_bundle")
+        runtime = environ.get("RINNE_RUNTIME_ROOT", "").strip()
+        if runtime:
+            paths.append(Path(runtime).expanduser().resolve() / "outfits" / self.profile_id)
+        paths.append(root / "local_game_assets" / self.profile_id)
+        self.searched_paths = tuple(paths)
+        message = "默认夏季校服未安装；已检查：" + "；".join(map(str, paths))
+        if not runtime and environ.get("RINNE_CLIENT_LAUNCH") != "1":
+            message += "。请运行 setup_rinne_game_assets.py，或按 public_docs/GAME_ASSET_SETUP.md 配置本地资源。"
+        super().__init__(message)
+
+
 def choose_rinne_renderer_profile(
     project_root: str | Path,
     *,
@@ -607,7 +560,7 @@ def choose_rinne_renderer_profile(
     interactive: bool | None = None,
 ) -> RinneRendererProfile:
     values = os.environ if environ is None else environ
-    profiles = rinne_renderer_profiles(project_root)
+    profiles = rinne_renderer_profiles(project_root, values)
     destination = (
         renderer_settings_path(values) if settings_path is None else Path(settings_path)
     )
@@ -626,19 +579,37 @@ def choose_rinne_renderer_profile(
     if interactive is None:
         interactive = sys.stdin.isatty()
     if not interactive:
-        selected = saved or next((profile for profile in profiles if profile.enabled), None)
-        if selected is None:
-            raise FileNotFoundError(
-                "没有可用的凛祢形象。请先运行 setup_rinne_game_assets.py，"
-                "或按 public_docs/GAME_ASSET_SETUP.md 配置本地资源。"
-            )
-        _validate_profile_assets(selected)
-        return selected
+        default = profiles[0]
+        if saved is not None and saved != default:
+            try:
+                _validate_profile_assets(saved)
+            except FileNotFoundError as exc:
+                logger.warning(
+                    "保存的服装 {} 素材未就绪：{}；本次退回 {}，保留原设置",
+                    saved.profile_id, exc, default.profile_id,
+                )
+            else:
+                return saved
+        try:
+            _validate_profile_assets(default)
+        except FileNotFoundError as exc:
+            # Managed runtime reports the missing summer-uniform download to the client.
+            if (
+                not values.get("RINNE_RUNTIME_ROOT", "").strip()
+                and values.get("RINNE_CLIENT_LAUNCH") != "1"
+                and (Path(project_root) / "setup_rinne_game_assets.py").is_file()
+            ):
+                installed = next((profile for profile in profiles[1:]
+                                  if profile.enabled and _profile_assets_ready(profile)), None)
+                if installed is not None:
+                    return installed
+            raise MissingDefaultOutfit(project_root, values) from exc
+        return default
 
     output_fn("")
     output_fn("请选择本次启动时凛祢使用的形象：")
     for index, profile in enumerate(profiles, start=1):
-        suffix = "" if profile.enabled else "（未安装）"
+        suffix = "" if _profile_assets_ready(profile) else "（未安装）"
         output_fn(f"  [{index}] {profile.menu_label}{suffix}")
     while True:
         try:
@@ -653,7 +624,7 @@ def choose_rinne_renderer_profile(
             output_fn(f"输入无效，请输入 {choices}。")
             continue
         selected = profiles[int(raw) - 1]
-        if not selected.enabled:
+        if not selected.enabled or not _profile_assets_ready(selected):
             output_fn("这套衣服当前不可用，请选择其他选项。")
             continue
         _validate_profile_assets(selected)
@@ -700,6 +671,11 @@ def prepare_rinne_renderer_startup(
     destination = (
         renderer_settings_path(values) if settings_path is None else Path(settings_path)
     )
+    saved = _profile_from_saved_settings(
+        rinne_renderer_profiles(project_root, values), _load_settings(destination)
+    )
+    non_interactive = not (sys.stdin.isatty() if interactive is None else interactive)
+    forced = bool(values.get("RINNE_RENDERER_PROFILE", "").strip())
     profile = choose_rinne_renderer_profile(
         project_root,
         input_fn=input_fn,
@@ -708,11 +684,21 @@ def prepare_rinne_renderer_startup(
         settings_path=destination,
         interactive=interactive,
     )
-    write_renderer_settings(profile, destination)
+    fallback_from = (
+        saved.profile_id
+        if non_interactive and not forced and saved is not None
+        and saved.profile_id != profile.profile_id
+        else None
+    )
+    if fallback_from is None:
+        write_renderer_settings(profile, destination)
     values["RINNE_RENDERER_PROFILE"] = profile.profile_id
     values["RINNE_EXPRESSION_PROFILE"] = profile.expression_profile
     output_fn(f"本次已选择：{profile.menu_label}")
-    return RinneRendererStartupOutcome(profile=profile, settings_path=destination)
+    return RinneRendererStartupOutcome(
+        profile=profile, settings_path=destination,
+        fallback_from_profile_id=fallback_from,
+    )
 
 
 def active_rinne_emotion_map(
@@ -802,13 +788,18 @@ def apply_rinne_renderer_profile_to_config(
 
         reference_path = Path(ref_audio_path).expanduser()
         if not reference_path.is_absolute():
-            public_reference = Path(__file__).resolve().parents[2] / reference_path
-            if public_reference.is_file():
-                reference_path = public_reference
+            legacy_reference = (
+                profile.outfit_dir.parent.parent / reference_path
+                if profile.outfit_dir is not None else None
+            )
+            if legacy_reference is not None and legacy_reference.is_file():
+                reference_path = legacy_reference
+            elif (program_reference := Path(__file__).resolve().parents[2] / reference_path).is_file():
+                reference_path = program_reference
+            elif legacy_reference is not None:
+                reference_path = legacy_reference
             else:
-                if profile.outfit_dir is None:
-                    raise ValueError("无法确定灵装参考音相对路径的项目根目录")
-                reference_path = profile.outfit_dir.parent.parent / reference_path
+                raise ValueError("无法确定灵装参考音相对路径的项目根目录")
         reference_path = reference_path.resolve()
         if not reference_path.is_file():
             raise FileNotFoundError(f"灵装凛祢默认语音参考音不存在：{reference_path}")

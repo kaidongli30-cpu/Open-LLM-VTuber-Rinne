@@ -1,4 +1,4 @@
-"""Stable hidden context for reviewed compactions of recent memory days."""
+"""Hidden context for approved recent diaries, preferring valid compactions."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from pathlib import Path
 from .diary_review import diary_approval_status
 from .recent_diary_compaction import (
     ManualCompactionEditError,
+    RecentDiaryCompactionError,
     load_matching_compaction,
     publication_paths,
 )
@@ -21,7 +22,14 @@ _MAX_NOTE_BYTES = 2 * 1024 * 1024
 _RELATIVE_LABELS = {1: "昨天", 2: "前天", 3: "大前天"}
 
 
-RECENT_MEMORY_USAGE_RULES = '以下是昨天、前天和大前天的日记压缩版，标题里的相对日期以凌晨03:00分界的记忆日为准。这里没有今天的事，这三天的事也不能说成今天发生的。压缩版里没有用户问的具体细节时，用search_recent_diary_detail核对原文。'
+RECENT_MEMORY_USAGE_RULES = (
+    "以下是昨天、前天和大前天的已验收日记，各篇标题标明全文或压缩版，"
+    "标题里的相对日期以凌晨03:00分界的记忆日为准。"
+    "这里没有今天的事，这三天的事也不能说成今天发生的。"
+    "用户问这三天一件旧事的具体细节，当前对话、近三日日记和刚闪过的旧事都没有答案时，"
+    "可以用search_recent_diary_detail核对原文。用户明确请你查这三天的旧事时也可以用。"
+    "他在告诉你新事、给你看东西或随口聊天时，不用查。"
+)
 
 
 @dataclass(frozen=True)
@@ -83,6 +91,8 @@ def _scan_diaries(
     warnings: list[str],
     compacted_diary_files: list[str],
     full_diary_files: list[str],
+    *,
+    recent_diary_compaction_enabled: bool,
 ) -> tuple[list[RecentMemoryEntry], int]:
     directory = history_root / "diaries"
     if not directory.is_dir():
@@ -99,23 +109,25 @@ def _scan_diaries(
             continue
         if not start <= memory_date <= end:
             continue
+        content = _read_note(path, directory, warnings)
+        if not content:
+            continue
         approval_status = diary_approval_status(
             history_root,
             memory_date.isoformat(),
             path,
         )
         if approval_status not in {"approved", "changed"}:
-            warnings.append(
-                f"跳过未验收日记 {path.name}（状态：{approval_status}）"
-            )
+            warnings.append(f"跳过未验收日记 {path.name}（状态：{approval_status}）")
             continue
         if approval_status == "changed":
             warnings.append(
                 f"日记 {path.name} 在验收后发生修改，按当前内容读取；请谨慎复核"
             )
-        content = _read_note(path, directory, warnings)
-        if content:
-            source_character_count += len(content)
+        source_character_count += len(content)
+        compaction = None
+        fallback_reason = ""
+        if recent_diary_compaction_enabled:
             try:
                 compaction = load_matching_compaction(
                     history_root,
@@ -123,54 +135,52 @@ def _scan_diaries(
                     memory_date.isoformat(),
                 )
             except ManualCompactionEditError as exc:
-                warnings.append(
-                    f"人工修改的近期日记压缩版格式无效，保留文件但跳过注入："
-                    f"{path.name}（{exc}）"
+                fallback_reason = f"人工修改的近期日记压缩版格式无效，保留文件（{exc}）"
+            except (RecentDiaryCompactionError, OSError, UnicodeError) as exc:
+                fallback_reason = (
+                    f"近期日记压缩版读取或校验失败（{type(exc).__name__}）"
                 )
-                continue
-            source_kind = "diary"
-            if compaction is not None:
-                _title, separator, compact_body = compaction.summary.partition("\n")
-                content = compact_body if separator else compaction.summary
-                source_kind = "recent_diary_context"
-                compacted_diary_files.append(path.name)
-            else:
-                summary_path, manifest_path = publication_paths(
-                    history_root, memory_date.isoformat()
-                )
-                if summary_path.exists() or manifest_path.exists():
-                    warnings.append(
-                        f"近期压缩版与当前日记不匹配，跳过常驻注入：{path.name}"
+        source_kind = "diary"
+        if compaction is not None:
+            _title, separator, compact_body = compaction.summary.partition("\n")
+            content = compact_body if separator else compaction.summary
+            source_kind = "recent_diary_context"
+            compacted_diary_files.append(path.name)
+        else:
+            if recent_diary_compaction_enabled:
+                if not fallback_reason:
+                    summary_path, manifest_path = publication_paths(
+                        history_root, memory_date.isoformat()
                     )
-                else:
-                    warnings.append(
-                        f"近期日记没有已发布压缩版，跳过常驻注入：{path.name}"
-                    )
-                continue
-            entries.append(
-                RecentMemoryEntry(
-                    source_kind=source_kind,
-                    source_file=path.name,
-                    period_start=memory_date,
-                    period_end=memory_date,
-                    content=content,
-                )
+                    if summary_path.exists() or manifest_path.exists():
+                        fallback_reason = "近期压缩版与当前日记不匹配或不可用"
+                    else:
+                        fallback_reason = "近期日记没有已发布压缩版"
+                warnings.append(f"{fallback_reason}，回退已验收日记全文：{path.name}")
+            full_diary_files.append(path.name)
+        entries.append(
+            RecentMemoryEntry(
+                source_kind=source_kind,
+                source_file=path.name,
+                period_start=memory_date,
+                period_end=memory_date,
+                content=content,
             )
+        )
     return entries, source_character_count
 
 
 def _format_context(result: RecentMemoryContextResult) -> str:
     sections = [
-        "【近三日已验收日记压缩版】",
+        "【近三日已验收日记】",
         RECENT_MEMORY_USAGE_RULES,
         f"当前记忆日：{result.memory_day.isoformat()}（本地03:00分界）。",
     ]
     for entry in result.diary_entries:
         relative_day = (result.memory_day - entry.period_start).days
         label = _RELATIVE_LABELS.get(relative_day, f"{relative_day}天前")
-        sections.append(
-            f"【{label}的日记压缩版】\n{entry.content}"
-        )
+        form = "压缩版" if entry.source_kind == "recent_diary_context" else "全文"
+        sections.append(f"【{label}的日记{form}】\n{entry.content}")
     return "\n\n".join(sections)
 
 
@@ -179,22 +189,22 @@ def load_recent_memory_context(
     *,
     days: int = 3,
     reference_time: datetime | None = None,
+    recent_diary_compaction_enabled: bool = True,
 ) -> RecentMemoryContextResult:
-    """Load hash-bound diary compactions for prior complete memory days.
+    """Load approved diaries for prior complete memory days without caching.
 
     The current memory day is deliberately excluded.  Weekly and monthly
     summaries remain available to the on-demand long-term retrieval service.
-    A missing or stale compaction is skipped rather than silently replaced by
-    a full diary; the original is available only through the silent recent
-    detail tool.
+    When compaction is enabled, prefer a matching compaction when available.
+    Each call reloads the selected sources for the next conversation refresh.
     """
 
     if not 1 <= days <= 31:
         raise ValueError("days must be between 1 and 31")
     root = Path(history_root).resolve()
-    memory_day, _window_start, _window_end = TodayHistoryLoader(
-        root
-    ).memory_day_window(reference_time)
+    memory_day, _window_start, _window_end = TodayHistoryLoader(root).memory_day_window(
+        reference_time
+    )
     start = memory_day - timedelta(days=days)
     end = memory_day - timedelta(days=1)
     result = RecentMemoryContextResult(
@@ -212,6 +222,7 @@ def load_recent_memory_context(
         result.warnings,
         result.compacted_diary_files,
         result.full_diary_files,
+        recent_diary_compaction_enabled=recent_diary_compaction_enabled,
     )
     result.delivered_diary_character_count = sum(
         len(entry.content) for entry in result.diary_entries

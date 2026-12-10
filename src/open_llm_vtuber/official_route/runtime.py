@@ -17,6 +17,7 @@ from typing import Any
 from .checks_deadline import check_deadline, is_pending, check_scope
 from .clean_view import (
     BACKGROUND_PENDING,
+    OFFICIAL_ASSISTANT_FIRST_PLACEHOLDER,
     BACKGROUND_PLACEHOLDER,
     background_parts,
     clean_background,
@@ -26,6 +27,8 @@ from .clean_view import (
 from .content_check import CheckRecord, fingerprint, CheckBudgetExceeded
 from .gate import RequestGate
 from .state import OfficialRouteState, estimate_turn_reserve
+from .request_budget import RequestBudget, safe_decisions
+from .record_storage import append_row
 from ..memory.message_time_context import add_message_time_context
 
 
@@ -117,6 +120,33 @@ class RouteChoice:
     gate_lines: int = 0
     backgrounds: list = field(default_factory=list)
     check_audit: list = field(default_factory=list)
+    budget_decisions: list = field(default_factory=list)
+    budget_estimate: Any = None
+
+
+class _LocalCheckRouteState(OfficialRouteState):
+    """Old classifier outages and response timers never select another vendor."""
+
+    def _decision(self, snapshot, expected, now):
+        view = dict(snapshot)
+        if getattr(self, "local_keyword_checks", False):
+            view["checks_paused_until"] = None
+            # Earlier model judgements do not govern the new keyword policy.
+            view["cooldown_until"] = None
+        if view.get("last_error") == "timeout":
+            view["pause_until"] = None
+        if (
+            getattr(self, "preserve_full_context", False)
+            and view.get("last_error") == "refusal"
+        ):
+            view["pause_until"] = None
+        return super()._decision(view, expected, now)
+
+    def for_provider(self, provider):
+        view = type(self)(self.root_config, self.data_dir, provider=provider)
+        view.local_keyword_checks = getattr(self, "local_keyword_checks", False)
+        view.preserve_full_context = getattr(self, "preserve_full_context", False)
+        return view
 
 
 class OfficialRouteRuntime:
@@ -127,10 +157,17 @@ class OfficialRouteRuntime:
         self.data_dir = Path(data_dir)
         self.relay_llm = relay_llm
         self.checker = checker
+        if getattr(checker, "preserve_full_context", False):
+            self.config["chat_check_mode"] = "full_context"
         self.gate = RequestGate(
             checker, model=self.config.get("model", "claude-opus-4-6")
         )
-        self.state = OfficialRouteState(self.config, self.data_dir)
+        self.state = _LocalCheckRouteState(self.config, self.data_dir)
+        self.state.local_keyword_checks = bool(getattr(checker, "keyword_only", False))
+        self.state.preserve_full_context = bool(
+            getattr(checker, "preserve_full_context", False)
+        )
+        self.request_budget = RequestBudget(self.data_dir)
         self.official_factory = official_factory
         self._tasks = set()
         self._jobs = {}
@@ -179,12 +216,17 @@ class OfficialRouteRuntime:
                 turns.append(
                     dict(user=m["content"], assistant="", timestamp=m.get("timestamp"))
                 )
-            elif m.get("role") == "assistant" and turns:
-                turns[-1]["assistant"] = m["content"]
+            elif m.get("role") == "assistant":
+                if not turns:
+                    turns.append(dict(user=OFFICIAL_ASSISTANT_FIRST_PLACEHOLDER, assistant="", timestamp=m.get("timestamp")))
+                previous = turns[-1]["assistant"]
+                turns[-1]["assistant"] = previous + "\n" + m["content"] if previous else m["content"]
                 turns[-1]["assistant_timestamp"] = m.get("timestamp")
         return turns
 
     def _backgrounds(self, agent, metadata):
+        from ..agent.agents.basic_memory_agent import SCREEN_TEXT_READING_INSTRUCTIONS
+
         persona = getattr(agent, "_system", "")
         if "【核心原则】" not in persona:
             raise ValueError("protected_anchor_missing")
@@ -203,6 +245,12 @@ class OfficialRouteRuntime:
             ("recent", getattr(agent, "_recent_memory_context", ""), dict(recent=True)),
             ("rules", metadata.get("mandatory_response_rules", ""), {}),
             ("memory_rules", memory_rules, {}),
+            (
+                "tool_rules",
+                getattr(agent, "_official_tool_instructions", lambda: "")(),
+                {},
+            ),
+            ("image_rules", SCREEN_TEXT_READING_INSTRUCTIONS, {}),
             # SDK-generated field outside the protocol exemption list. Check
             # it once in background, then only reuse its A record at send.
             ("wire_protocol", "stream", {}),
@@ -487,8 +535,10 @@ class OfficialRouteRuntime:
         shadow["mandatory_response_rules"] = cleaned["rules"]
         for key in [
             "channel_system_instruction",
+            "scene_card_previous_text",
             "current_scene_context",
             "scene_continuity_system_instruction",
+            "video_analysis_context",
         ]:
             value = shadow.get(key)
             if isinstance(value, str) and value:
@@ -514,14 +564,22 @@ class OfficialRouteRuntime:
         ]
         legacy = [(await clean_background(x, cached)).text for x in legacy]
         system = BasicMemoryAgent._compose_request_system_prompt(proxy, clone, legacy)
-        extras = [
-            cleaned["rules"],
-            shadow.get("scene_continuity_system_instruction", ""),
-        ]
+        extras = (
+            []
+            if metadata.get("proactive_speak")
+            else [
+                cleaned["rules"],
+                shadow.get("scene_continuity_system_instruction", ""),
+            ]
+        )
         system = "\n\n".join(x for x in [system, *extras] if x and x.strip())
-        if cleaned["memory_rules"]:
+        if cleaned["memory_rules"] and not metadata.get("proactive_speak"):
             system += "\n\n" + cleaned["memory_rules"]
-        if metadata.get("source_channel") == "qq" and not metadata.get("proactive_speak"):
+        if cleaned.get("tool_rules") and not metadata.get("proactive_speak"):
+            system += "\n\n" + cleaned["tool_rules"]
+        if metadata.get("source_channel") == "qq" and not metadata.get(
+            "proactive_speak"
+        ):
             qq_instruction = shadow.get("channel_system_instruction", "")
             if isinstance(qq_instruction, str) and qq_instruction.strip():
                 # Append only the checked view, never the unreviewed original.
@@ -552,6 +610,14 @@ class OfficialRouteRuntime:
                     await clean_background(block.get("text", ""), cached)
                 ).text
         current["content"] = blocks
+        previous_card = shadow.get("scene_card_previous_text", "")
+        if metadata.get("_scene_card_in_history") and previous_card:
+            from ..conversations.attention_slot import append_previous_card_reference
+
+            if not append_previous_card_reference(wire, previous_card):
+                # No completed safe turn remains; there is no history cache to
+                # preserve, so keep the checked note in the system reference.
+                system += "\n\n" + previous_card
         wire.append(current)
         return system, wire, manifests
 
@@ -591,64 +657,23 @@ class OfficialRouteRuntime:
         await self._cached_cooldown(
             choice.history, history_texts, history_contexts, now
         )
-        prelim = await self.state.preflight(0, now)
-        if not prelim["allow"]:
-            choice.reason = prelim["reason"]
-            return choice
-        if (
-            input_data.images
-            or metadata.get("official_route_has_media")
-            or metadata.get("proactive_speak")
-            or metadata.get("video_analysis_context")
-        ):
-            choice.reason = "media"
-            return choice
-        from ..agent.agents.basic_memory_agent import should_force_search
-
-        if (
-            active_capabilities
-            or metadata.get("official_route_forced_search")
-            or should_force_search(user_text)
-        ):
-            choice.reason = "capability"
-            return choice
-        from ..memory.cloud_memory_tool import (
-            LongTermRecallPolicy,
-            classify_long_term_recall_policy,
-        )
-
-        memory_tool = metadata.get("long_term_memory_tool")
-        if classify_long_term_recall_policy(
-            user_text
-        ) is LongTermRecallPolicy.FORCE or getattr(
-            memory_tool, "force_first_call", False
-        ):
-            # The relay can force retrieval before answering. Official adaptive
-            # thinking only permits auto, so keep mandatory recall on the relay.
-            choice.reason = "forced_recall"
-            return choice
-        original_estimate = estimate_turn_reserve(
-            len(
-                json.dumps(
-                    dict(
-                        system=agent._finalize_request_system_prompt(
-                            agent._current_request_system_prompt()
-                        ),
-                        messages=messages,
-                        tools=tools,
-                    ),
-                    ensure_ascii=False,
-                )
-            ),
+        # Only a content-independent minimum may deny before cleaning/checking.
+        # Raw relay context and JSON/base64 sizes are not an official request.
+        minimum = estimate_turn_reserve(
+            0,
             model=getattr(
                 self, "_budget_model", self.config.get("model", "claude-opus-4-6")
             ),
             provider=getattr(self, "_provider", "anthropic"),
         )
-        budget = await self.state.preflight(original_estimate, now)
-        if not budget["allow"]:
-            choice.reason = budget["reason"]
+        prelim = await self.state.preflight(minimum, now)
+        if not prelim["allow"]:
+            choice.reason = prelim["reason"]
+            self._note_budget(choice, prelim, "preflight")
             return choice
+        # Functions, images and already-produced Gemini observations use the
+        # selected official brain. Content checks, availability and budgets
+        # below remain the reasons a turn can fall back to the relay.
         try:
             await self.prime(agent, input_data, tools)
             if not await self._background_ready(agent, metadata, now):
@@ -708,8 +733,10 @@ class OfficialRouteRuntime:
                     v
                     for k in [
                         "channel_system_instruction",
+                        "scene_card_previous_text",
                         "current_scene_context",
                         "scene_continuity_system_instruction",
+                        "video_analysis_context",
                     ]
                     if isinstance((v := metadata.get(k)), str) and v
                 ]
@@ -815,20 +842,6 @@ class OfficialRouteRuntime:
                 continuation = getattr(self, "_checked_continuation", [])
                 if continuation:
                     wire = [*wire, *continuation]
-                    original_estimate = estimate_turn_reserve(
-                        len(
-                            json.dumps(
-                                dict(system=system, messages=wire, tools=tools),
-                                ensure_ascii=False,
-                            )
-                        ),
-                        model=getattr(
-                            self,
-                            "_budget_model",
-                            self.config.get("model", "claude-opus-4-6"),
-                        ),
-                        provider=getattr(self, "_provider", "anthropic"),
-                    )
                 if self.official_factory is None:
                     from .runtime_client import GuardedOfficialClient
 
@@ -853,6 +866,12 @@ class OfficialRouteRuntime:
                     effort=self.config.get("effort"),
                 )
                 client.check_audit = choice.check_audit
+                client.memory_tool_names = {
+                    helper.name
+                    for name in ("long_term_memory_tool", "recent_diary_recall_tool")
+                    if (helper := metadata.get(name)) is not None
+                    and hasattr(helper, "name")
+                }
                 for name in ("long_term_memory_tool", "recent_diary_recall_tool"):
                     helper = metadata.get(name)
                     if (
@@ -863,7 +882,19 @@ class OfficialRouteRuntime:
                         client.force_tool_once(helper.name)
                 # Use the very same builder as the official client. Construction
                 # does not dispatch and no credentials/payload enter metadata.
-                payload = client.build_wire_request(wire, system, tools)
+                payload = client.build_wire_request(
+                    wire,
+                    system,
+                    tools,
+                    **(
+                        {"cache_ttl": "1h"}
+                        if choice.provider == "anthropic"
+                        and "watch_together_context" in metadata
+                        and not metadata.get("proactive_speak")
+                        and not metadata.get("watch_together_request")
+                        else {}
+                    ),
+                )
                 with check_scope(phase="route_gate"):
                     gate = await asyncio.wait_for(
                         turn_gate.check(payload, cached_only=True)
@@ -874,6 +905,11 @@ class OfficialRouteRuntime:
                 if not gate.allowed:
                     choice.reason = "check_failed" if gate.pending else "gate_blocked"
                     if gate.pending:
+                        logger.warning(
+                            "Official route check_failed: phase=route_gate missing_lines={} blocked={}",
+                            gate.missing_lines,
+                            sorted(gate.blocked),
+                        )
                         await self.state.note_check_failure(now, category="timeout")
                     close = getattr(getattr(client, "client", None), "close", None)
                     if close:
@@ -881,7 +917,21 @@ class OfficialRouteRuntime:
                     return choice
                 if hasattr(client, "bind_initial_view"):
                     client.bind_initial_view(wire, system, tools)
-                reservation = await self.state.reserve(original_estimate, now)
+                estimate = await self.request_budget.estimate(
+                    client,
+                    payload,
+                    provider=choice.provider,
+                    model=getattr(
+                        self,
+                        "_budget_model",
+                        self.config.get("model", "claude-opus-4-6"),
+                    ),
+                    now=now,
+                    timeout=min(3.0, max(0, deadline - monotonic())),
+                )
+                choice.budget_estimate = estimate
+                reservation = await self.state.reserve(estimate.usd, now)
+                self._note_budget(choice, reservation, "reserve", estimate.details)
                 if not reservation["allow"]:
                     close = getattr(getattr(client, "client", None), "close", None)
                     if close:
@@ -906,12 +956,26 @@ class OfficialRouteRuntime:
                 choice.client = client
                 return choice
         except asyncio.TimeoutError:
+            logger.warning(
+                "Official route check_failed: phase=foreground category=TimeoutError"
+            )
             choice.reason = "check_failed"
             await self.state.note_check_failure(now, category="timeout")
             return choice
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as error:
+            category = (
+                "invalid_segment_batch"
+                if isinstance(error, ValueError)
+                and str(error) == "invalid_segment_batch"
+                else type(error).__name__
+            )
+            logger.warning(
+                "Official route check_failed: phase=foreground category={} items={}",
+                category,
+                len(entries) if "entries" in locals() else 0,
+            )
             choice.reason = "check_failed"
             await self.state.note_check_failure(now)
             return choice
@@ -939,6 +1003,19 @@ class OfficialRouteRuntime:
             selected, agent, input_data, messages, user_text, active_capabilities, tools
         )
 
+    def _note_budget(self, choice, decision, phase, estimate=None):
+        details = dict(decision.get("budget", {}), **(estimate or {}))
+        details.update(phase=phase, reason=decision["reason"])
+        if estimate is None:
+            details["count_source"] = "minimum_output"
+        details = safe_decisions([details])[0]
+        choice.budget_decisions.append(details)
+        append_row(
+            self.data_dir / "budget_decisions.jsonl",
+            dict(time=choice.now.isoformat(), **details),
+            lock_name=".state.lock",
+        )
+
     async def _choose_provider(
         self,
         selected,
@@ -956,21 +1033,14 @@ class OfficialRouteRuntime:
             "official_model_unpriced",
             "unsupported_effort",
             "missing_key",
-            "daily_budget",
-            "credit_floor",
-            "credit_expired",
-            "credit_not_started",
             "error_pause",
             "disabled_today",
             "authentication",
             "quota",
         }
         first_reason = None
-        pool = (
-            [selected, "openai" if selected == "anthropic" else "anthropic"]
-            if allow_other
-            else [selected]
-        )
+        budget_decisions = []
+        pool = [selected]
         for provider in pool:
             view = self.state.for_provider(provider)
             available = await view.preflight(0, now=_now(input_data.metadata))
@@ -992,6 +1062,7 @@ class OfficialRouteRuntime:
                         client=self.relay_llm,
                         now=_now(input_data.metadata),
                         input_text=user_text,
+                        budget_decisions=budget_decisions,
                     )
                 continue
             shadow = copy(self)
@@ -1026,6 +1097,8 @@ class OfficialRouteRuntime:
             choice = await shadow._prepare_provider_turn(
                 agent, input_data, messages, user_text, active_capabilities, tools
             )
+            budget_decisions.extend(choice.budget_decisions)
+            choice.budget_decisions = list(budget_decisions)
             if choice.route == "official":
                 if provider != selected:
                     choice.fallback_from, choice.fallback_reason = (
@@ -1042,6 +1115,7 @@ class OfficialRouteRuntime:
             client=self.relay_llm,
             now=_now(input_data.metadata),
             input_text=user_text,
+            budget_decisions=budget_decisions,
         )
 
     async def prepare_alternate(
@@ -1055,37 +1129,8 @@ class OfficialRouteRuntime:
         active_capabilities,
         tools,
     ):
-        if choice.fallback_from or category not in {
-            "connection",
-            "provider_error",
-            "upstream_5xx",
-            "server_error",
-            "rate_limit",
-            "quota",
-            "authentication",
-        }:
-            return None
-        other = "openai" if choice.provider == "anthropic" else "anthropic"
-        checked_tail = getattr(choice.client, "checked_tool_continuation", lambda: [])()
-        alternate = await self._choose_provider(
-            other,
-            agent,
-            input_data,
-            messages,
-            user_text,
-            active_capabilities,
-            tools,
-            allow_other=False,
-            continuation=checked_tail,
-        )
-        if alternate.route != "official":
-            return None
-        settled = {"route": "official", "route_reason": "official_error"}
-        await self.finish_turn(choice, settled, error=category, attempt_only=True)
-        alternate.prior_cost_usd = settled.get("official_usd", 0)
-        alternate.prior_check_seconds = settled.get("official_check_seconds", 0)
-        alternate.fallback_from, alternate.fallback_reason = choice.provider, category
-        return alternate
+        # Official providers never borrow from each other; the caller uses relay.
+        return None
 
     async def finish_turn(
         self, choice, metadata, reply="", error=None, *, attempt_only=False
@@ -1118,7 +1163,15 @@ class OfficialRouteRuntime:
         }
         if error == "check_failed":
             await state.note_check_failure(choice.now, category="timeout")
-        if error and error not in predispatch:
+        if error == "timeout":
+            metadata["official_wait_error"] = "timeout"
+        content_refusal = error == "refusal" and getattr(
+            self.checker, "preserve_full_context", False
+        )
+        if (
+            error and error not in predispatch
+            and error != "timeout" and not content_refusal
+        ):
             await state.note_error(error, choice.now)
             if error == "refusal":
                 await state.note_blocked_turn(choice.now, now=choice.now)
@@ -1134,9 +1187,11 @@ class OfficialRouteRuntime:
             check_seconds=choice.check_seconds,
             fallback_from=choice.fallback_from,
             fallback_reason=choice.fallback_reason,
+            budget_decisions=choice.budget_decisions,
             attempt_only=attempt_only,
         )
         metadata.update(
+            budget_decisions=safe_decisions(choice.budget_decisions),
             official_usd=amount + choice.prior_cost_usd,
             gate_lines=gate_lines,
             official_request_sha256=sha,
@@ -1147,6 +1202,8 @@ class OfficialRouteRuntime:
             fallback_from=choice.fallback_from,
             fallback_reason=choice.fallback_reason,
         )
+        if choice.budget_estimate and usage:
+            self.request_budget.observe(choice.budget_estimate, usage[0], choice.now)
         if reply and not metadata.get("official_route_command"):
             text = json.dumps(
                 dict(user=choice.input_text, assistant=reply), ensure_ascii=False

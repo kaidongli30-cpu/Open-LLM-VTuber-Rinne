@@ -10,6 +10,7 @@
 
 日记文件保存在 RINNE_DATA_ROOT 下的 chat_history/rinne_01/diaries；
 未设置该变量时保持原来的项目内相对路径。
+
 """
 
 import json
@@ -17,6 +18,7 @@ import hashlib
 import time
 import sys
 import os
+from contextvars import ContextVar
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable, Iterator
@@ -24,6 +26,21 @@ import requests
 
 from src.open_llm_vtuber.data_paths import character_history_root
 from src.open_llm_vtuber.memory.diary_review import diary_approval_status
+try:
+    from src.open_llm_vtuber.memory.diary_editing import (
+        EDIT_EFFORT,
+        EDIT_MAX_TOKENS,
+        EDIT_MODEL,
+        EDIT_SYSTEM_PROMPT,
+        DiaryEditingError,
+        edit_diary,
+        validate_edited_diary,
+    )
+except ModuleNotFoundError as exc:
+    # 没有日记删改模块时（公开版），直接用初稿
+    if exc.name != "src.open_llm_vtuber.memory.diary_editing":
+        raise
+    edit_diary = None
 from src.open_llm_vtuber.memory.diary_composition import (
     DIARY_COMPRESSION_SYSTEM_PROMPT,
     DIARY_CONTINUITY_AUDIT_SYSTEM_PROMPT,
@@ -52,6 +69,14 @@ from src.open_llm_vtuber.memory.layer2_context import (
     load_layer2_publication_as_of,
 )
 from src.open_llm_vtuber.memory.scene_state import SceneStateStore
+from src.open_llm_vtuber.memory.memory_llm_fallback import (
+    MemoryLLMSettings,
+    apply_memory_model_override,
+    deepseek_memory_settings,
+    deepseek_request_fields,
+    official_request_fields,
+    resolve_memory_llm,
+)
 
 # ===================== 配置区（按需修改） =====================
 CHAT_HISTORY_DIR = character_history_root("rinne_01")  # 聊天记录文件夹
@@ -292,10 +317,13 @@ def build_diary_source_context(
     scene = _format_scene_context(date_label)
     if scene:
         sections.append(scene)
+    chat_text = format_for_llm(messages)
+    if not sections and not chat_text.strip():
+        return ""
     sections.append(
         f"【目标记忆日：{date_label}的原始聊天（按消息时间筛选；"
         "这是今天日记的主要依据）】\n"
-        + (format_for_llm(messages) or "（这一天没有可用的聊天消息。）")
+        + (chat_text or "（这一天没有可用的聊天消息。）")
     )
     return "\n\n".join(sections)
 
@@ -314,6 +342,121 @@ class DiaryStreamStatus:
     def __init__(self) -> None:
         self.saw_done = False
         self.event_count = 0
+
+
+class DiaryResponseNotes:
+    """What a provider sent besides diary text, for failure messages.
+
+    Only counts, token usage and the provider's own short error or refusal
+    notes are kept. Diary text and request material are never copied here.
+    """
+
+    NOTE_LIMIT = 200
+    MAX_NOTES = 3
+    ROUTINE_KEYS = frozenset({
+        "id", "object", "created", "model", "system_fingerprint",
+        "choices", "usage", "provider",
+    })
+
+    def __init__(self) -> None:
+        self.events = 0
+        self.events_without_choices = 0
+        self.unusual_keys: set[str] = set()
+        self.provider_notes: list[str] = []
+        self.usage: dict[str, int] = {}
+        self.reasoning_chars = 0
+
+    def add_note(self, label: str, text: Any) -> None:
+        if not isinstance(text, str):
+            return
+        flat = " ".join(text.split())
+        if not flat:
+            return
+        note = f"{label}：{flat[: self.NOTE_LIMIT]}"
+        if note not in self.provider_notes and len(self.provider_notes) < self.MAX_NOTES:
+            self.provider_notes.append(note)
+
+    def note_error(self, value: Any) -> None:
+        if isinstance(value, dict):
+            parts = [
+                str(value[name])
+                for name in ("type", "code", "message")
+                if value.get(name) not in (None, "")
+            ]
+            self.add_note("出错", " / ".join(parts))
+        else:
+            self.add_note("出错", value)
+
+    def note_event(self, event: Any) -> None:
+        self.events += 1
+        if not isinstance(event, dict):
+            self.unusual_keys.add(type(event).__name__)
+            return
+        usage = event.get("usage")
+        if isinstance(usage, dict):
+            for name in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                value = usage.get(name)
+                if isinstance(value, int) and not isinstance(value, bool):
+                    self.usage[name] = value
+        self.unusual_keys.update(
+            str(key) for key in event if key not in self.ROUTINE_KEYS
+        )
+        if "error" in event:
+            self.note_error(event.get("error"))
+        choices = event.get("choices") or []
+        if not choices:
+            self.events_without_choices += 1
+            for name in ("message", "detail", "msg"):
+                self.add_note(name, event.get(name))
+            return
+        choice = choices[0] if isinstance(choices[0], dict) else {}
+        for container in (choice.get("delta"), choice.get("message")):
+            if not isinstance(container, dict):
+                continue
+            self.add_note("拒答", container.get("refusal"))
+            for name in ("reasoning_content", "reasoning"):
+                value = container.get(name)
+                if isinstance(value, str):
+                    self.reasoning_chars += len(value)
+
+    def note_http_body(self, response: Any) -> None:
+        try:
+            body = response.text
+        except Exception:
+            return
+        status_code = getattr(response, "status_code", None)
+        self.add_note(f"HTTP {status_code} 回复", body)
+
+    def describe(
+        self,
+        chunks: list[str],
+        finish_reasons: list[str],
+        stream_status: "DiaryStreamStatus | None",
+    ) -> str:
+        joined = "".join(chunks)
+        piece_text = f"正文片段={len(chunks)}个/{len(joined)}字符"
+        if chunks and not joined.strip():
+            piece_text += "（全是空白）"
+        event_text = f"响应事件={self.events}个，其中不带choices的{self.events_without_choices}个"
+        if self.unusual_keys:
+            event_text += "（少见字段：" + ",".join(sorted(self.unusual_keys)) + "）"
+        parts = [
+            "结束原因=" + ("、".join(dict.fromkeys(finish_reasons)) or "无"),
+            piece_text,
+            event_text,
+        ]
+        if stream_status is not None:
+            parts.append("[DONE]=" + ("有" if stream_status.saw_done else "无"))
+        if self.usage:
+            parts.append(
+                "用量=" + ",".join(f"{name}={value}" for name, value in self.usage.items())
+            )
+        if self.reasoning_chars:
+            parts.append(f"思考字符={self.reasoning_chars}")
+        parts.append(
+            "服务商说明=" + ("；".join(self.provider_notes) if self.provider_notes else "无")
+        )
+        return "诊断：" + "；".join(parts)
 
 
 def _decode_sse_json_parts(
@@ -447,6 +590,65 @@ def _iter_sse_json_events(
         yield event
 
 
+# Set only while DeepSeek writes a diary the chosen model could not write.
+# A context variable, not a keyword argument: the writer's keyword arguments
+# go into the checkpoint source, and settings carry the key.
+_STAND_IN_SETTINGS: ContextVar[MemoryLLMSettings | None] = ContextVar(
+    "diary_stand_in_settings", default=None
+)
+WRITER_RECORD_NAME = "writer.json"
+
+
+def default_llm_settings(conf_path=None):
+    """Resolve this call without changing the configured diary credentials.
+
+    ``conf_path`` only names the configuration a DeepSeek fallback is read
+    from (the settings window passes its own); None keeps the default one.
+    """
+
+    return resolve_memory_llm(
+        api_key=LLM_API_KEY,
+        api_url=LLM_API_URL,
+        model=LLM_MODEL,
+        conf_path=conf_path,
+    )
+
+
+def effective_llm_settings():
+    """DeepSeek while it stands in > the diary's own memory model > the default."""
+
+    stand_in = _STAND_IN_SETTINGS.get()
+    if stand_in is not None:
+        return stand_in
+    return apply_memory_model_override("diary", default_llm_settings())
+
+
+def build_diary_user_content(
+    chat_text: str,
+    date_label: str,
+    context_text: str | None = None,
+    user_content_override: str | None = None,
+) -> str:
+    if user_content_override is not None:
+        return user_content_override
+    if chat_text.strip():
+        return (
+            f"以下是{date_label}这一天生成日记所需的全部材料：\n\n"
+            f"{context_text or chat_text}\n\n"
+            "请根据以上材料，以园神凛祢的口吻直接写今天的日记正文。"
+        )
+    if context_text and context_text.strip():
+        return (
+            f"以下是{date_label}这一天生成日记所需的全部材料：\n\n"
+            f"{context_text}\n\n"
+            "今天用户没有来和我说话，这一天没有聊天记录。请以园神凛祢的口吻写几句简短的日记。"
+            "前面的材料只用来知道这一天之前我已经知道的事和延续到今天的状态；"
+            "不要编造今天发生的事，也不要编造他今天做了什么、说了什么。"
+            "直接从日期开始写日记正文，不要写出“我用凛祢的语气开始写……”这样的话。"
+        )
+    return f"今天（{date_label}）用户没有来和我说话。请以凛祢的口吻用简体中文写几句简短的日记，表达等待与思念。直接从日期开始写日记正文，不要写出“我用凛祢的语气开始写……”这样的话。"
+
+
 def call_llm_api(
     chat_text: str,
     date_label: str,
@@ -459,23 +661,15 @@ def call_llm_api(
 ) -> str:
     """调用通用 LLM API，完整接收一次文本生成结果。"""
 
+    settings = effective_llm_settings()
     effective_system_prompt = system_prompt or DIARY_SYSTEM_PROMPT
     effective_max_tokens = max_tokens or DIARY_MAX_TOKENS
-    if user_content_override is not None:
-        user_content = user_content_override
-    # 如果今天完全没有聊天记录
-    elif not chat_text.strip():
-        no_chat_prompt = f"今天（{date_label}）用户没有来和我说话。请以凛祢的口吻用简体中文写几句简短的日记，表达等待与思念。直接从日期开始写日记正文，不要写出“我用凛祢的语气开始写……”这样的话。"
-        user_content = no_chat_prompt
-    else:
-        user_content = (
-            f"以下是{date_label}这一天生成日记所需的全部材料：\n\n"
-            f"{context_text or chat_text}\n\n"
-            f"请根据以上材料，以园神凛祢的口吻直接写今天的日记正文。"
-        )
+    user_content = build_diary_user_content(
+        chat_text, date_label, context_text, user_content_override
+    )
 
     payload = {
-        "model": LLM_MODEL,
+        "model": settings.model,
         "messages": [
             {"role": "system", "content": effective_system_prompt},
             {"role": "user", "content": user_content}
@@ -484,10 +678,18 @@ def call_llm_api(
         "temperature": 0,
         "stream": True,
     }
+    payload.update(deepseek_request_fields(settings.model, settings.api_url))
+    payload = official_request_fields(payload, settings.api_url)
     headers = {
         "Content-Type": "application/json",
-        "Authorization": f"Bearer {LLM_API_KEY}",
+        "Authorization": f"Bearer {settings.api_key}",
     }
+    request_options = {}
+    if settings.proxy_url:
+        request_options["proxies"] = {
+            "http": settings.proxy_url,
+            "https": settings.proxy_url,
+        }
 
     system_chars = len(effective_system_prompt)
     user_chars = len(user_content)
@@ -497,7 +699,7 @@ def call_llm_api(
     print(
         f"  {purpose}请求材料："
         f"system={system_chars}字符，user={user_chars}字符，"
-        f"合计约{request_bytes}字节；模型={LLM_MODEL}"
+        f"合计约{request_bytes}字节；模型={settings.model}"
     )
 
     connect_timeout_seconds = 20
@@ -508,12 +710,13 @@ def call_llm_api(
         chunks: list[str] = []
         finish_reasons: list[str] = []
         stream_status: DiaryStreamStatus | None = None
+        response_notes = DiaryResponseNotes()
         is_stream_response = False
         started_at = time.perf_counter()
         first_content_at: float | None = None
         try:
             with requests.post(
-                LLM_API_URL,
+                settings.api_url,
                 json=payload,
                 headers=headers,
                 stream=True,
@@ -521,11 +724,16 @@ def call_llm_api(
                     connect_timeout_seconds,
                     stream_read_timeout_seconds,
                 ),
+                **request_options,
             ) as response:
+                if isinstance(response.status_code, int) and response.status_code >= 400:
+                    # Read the short error body before the stream is closed.
+                    response_notes.note_http_body(response)
                 response.raise_for_status()
                 content_type = response.headers.get("Content-Type", "").lower()
                 if "text/event-stream" not in content_type:
                     result = response.json()
+                    response_notes.note_event(result)
                     choice = result["choices"][0]
                     finish_reason = choice.get("finish_reason")
                     if isinstance(finish_reason, str) and finish_reason.strip():
@@ -545,6 +753,7 @@ def call_llm_api(
                         raw_lines,
                         status=stream_status,
                     ):
+                        response_notes.note_event(event)
                         choices = event.get("choices") or []
                         if not choices:
                             continue
@@ -599,15 +808,16 @@ def call_llm_api(
             )
             return diary_text
         except Exception as exc:
+            response = getattr(exc, "response", None)
+            status_code = getattr(response, "status_code", None)
+            notes = response_notes.describe(chunks, finish_reasons, stream_status)
             if isinstance(exc, DiaryOutputTruncatedError):
                 print(
                     f"  [错误] {purpose}达到输出上限，判定为不完整；"
                     "本次不落盘，请提高上限后重新生成："
-                    f"{exc}"
+                    f"{exc}；{notes}"
                 )
                 return ""
-            response = getattr(exc, "response", None)
-            status_code = getattr(response, "status_code", None)
             retryable = (
                 isinstance(
                     exc,
@@ -628,18 +838,24 @@ def call_llm_api(
             if can_retry:
                 print(
                     f"  [警告] {purpose}接口在返回正文前失败，2秒后自动重试一次："
-                    f"{exc}"
+                    f"{exc}；{notes}"
                 )
                 time.sleep(2)
                 continue
-            if chunks:
+            if chunks and not "".join(chunks).strip():
+                print(
+                    f"  [错误] {purpose}只收到空白，没有正文；"
+                    "本次不落盘，也不自动重复计费："
+                    f"{exc}；{notes}"
+                )
+            elif chunks:
                 print(
                     f"  [错误] {purpose}流式响应中途断开；为避免保存半成品，"
                     "本次不落盘，也不自动重复计费："
-                    f"{exc}"
+                    f"{exc}；{notes}"
                 )
             else:
-                print(f"  [错误] 调用{purpose} LLM API失败: {exc}")
+                print(f"  [错误] 调用{purpose} LLM API失败: {exc}；{notes}")
             return ""
     return ""
 
@@ -897,7 +1113,7 @@ def _checkpoint_path(
     if checkpoint_dir is None:
         return None
     digest = hashlib.sha256(
-        (LLM_MODEL + "\n" + label + "\n" + source_text).encode("utf-8")
+        (effective_llm_settings().model + "\n" + label + "\n" + source_text).encode("utf-8")
     ).hexdigest()[:16]
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
     return checkpoint_dir / f"{label}_{digest}.json"
@@ -1394,6 +1610,147 @@ def save_diary(date_str: str, diary_text: str):
     print(f"  [完成] 日记已保存 → {out_path}")
 
 
+def _call_diary_writer_cached(
+    chat_text: str,
+    date_str: str,
+    **kwargs,
+) -> str:
+    """Keep the complete original outside formal diary filename scans."""
+
+    settings = effective_llm_settings()
+    source = json.dumps(
+        {"user": build_diary_user_content(
+            chat_text, date_str, kwargs.get("context_text"), kwargs.get("user_content_override")
+         ),
+         "system": kwargs.get("system_prompt") or DIARY_SYSTEM_PROMPT,
+         "api_url": settings.api_url, "max_tokens": kwargs.get("max_tokens") or DIARY_MAX_TOKENS},
+        ensure_ascii=False, sort_keys=True,
+    )
+    checkpoint = _checkpoint_path(
+        DIARY_DIR / ".generation" / date_str, "sonnet_draft", source,
+    )
+    cached = _load_checkpoint(checkpoint)
+    if isinstance(cached, dict) and isinstance(cached.get("text"), str):
+        if cached["text"].strip():
+            print(f"  复用已保存的Sonnet原稿：{checkpoint.name}")
+            return cached["text"]
+    draft = call_llm_api(chat_text, date_str, **kwargs)
+    if draft:
+        _save_checkpoint(checkpoint, {
+            "memory_day": date_str, "model": settings.model, "text": draft,
+        })
+        print(f"  Sonnet原稿已保留：{checkpoint}")
+    return draft
+
+
+def _edit_generated_diary(draft: str, date_str: str) -> str:
+    """One edit, with durable attempt/result records and original fallback."""
+
+    if edit_diary is None:
+        return draft
+
+    identity = json.dumps(
+        {"draft": draft, "model": EDIT_MODEL, "effort": EDIT_EFFORT,
+         "max_output_tokens": EDIT_MAX_TOKENS, "prompt": EDIT_SYSTEM_PROMPT},
+        ensure_ascii=False, sort_keys=True,
+    )
+    checkpoint = _checkpoint_path(
+        DIARY_DIR / ".generation" / date_str, "terra_edit", identity,
+    )
+    cached = _load_checkpoint(checkpoint)
+    if isinstance(cached, dict) and cached.get("status") == "complete":
+        try:
+            return validate_edited_diary(cached.get("text"), date_str)
+        except DiaryEditingError:
+            pass
+    attempt = checkpoint.with_suffix(".attempt")
+    if checkpoint.exists() or attempt.exists():
+        print("  [警告] 此稿删改已有尝试记录，结果未完整确认；不重复调用Terra，保留Sonnet原稿供人工approve")
+        return draft
+    try:
+        # Exclusive creation also prevents two processes from posting this edit.
+        with attempt.open("x", encoding="utf-8") as handle:
+            handle.write(date_str)
+    except FileExistsError:
+        print("  [警告] 此稿删改已由另一进程认领；不重复调用Terra，保留Sonnet原稿供人工approve")
+        return draft
+    # Save before POST: an interrupted process must not silently bill it again.
+    _save_checkpoint(checkpoint, {"status": "started", "memory_day": date_str})
+    try:
+        edited = validate_edited_diary(edit_diary(draft, date_str), date_str)
+    except Exception as exc:
+        _save_checkpoint(checkpoint, {
+            "status": "failed", "memory_day": date_str,
+            "error_type": type(exc).__name__,
+        })
+        print("  [警告] Terra删改未完成；未采用半成品，保留Sonnet原稿供人工approve（不自动重试）")
+        return draft
+    _save_checkpoint(checkpoint, {
+        "status": "complete", "memory_day": date_str,
+        "model": EDIT_MODEL, "text": edited,
+    })
+    return edited
+
+
+def _deepseek_stand_in(failed: MemoryLLMSettings) -> MemoryLLMSettings | None:
+    """DeepSeek for a second try, unless it would repeat the call that failed."""
+
+    deepseek = deepseek_memory_settings()
+    if deepseek is None:
+        return None
+    if (deepseek.api_url, deepseek.model, deepseek.api_key) == (
+        failed.api_url,
+        failed.model,
+        failed.api_key,
+    ):
+        return None
+    return deepseek
+
+
+def _write_with_deepseek_stand_in(
+    chat_text: str,
+    date_str: str,
+    context_text: str,
+) -> tuple[str, dict[str, Any] | None]:
+    """Write the same diary once more with DeepSeek after the chosen model failed."""
+
+    failed = effective_llm_settings()
+    stand_in = _deepseek_stand_in(failed)
+    if stand_in is None:
+        return "", None
+    print(
+        f"  [警告] {failed.model} 没有写出日记，改用 DeepSeek（{stand_in.model}）再写一次"
+    )
+    token = _STAND_IN_SETTINGS.set(stand_in)
+    try:
+        diary_text = _call_diary_writer_cached(
+            chat_text,
+            date_str,
+            context_text=context_text,
+            purpose="日记正文（DeepSeek 代写）",
+        )
+    finally:
+        _STAND_IN_SETTINGS.reset(token)
+    if not diary_text:
+        return "", None
+    return diary_text, {
+        "writer": "deepseek_fallback",
+        "model": stand_in.model,
+        "failed_model": failed.model,
+    }
+
+
+def _save_writer_record(date_str: str, record: dict[str, Any] | None) -> None:
+    """Note a stand-in writer for the review page; a normal diary has no note."""
+
+    path = DIARY_DIR / ".generation" / date_str / WRITER_RECORD_NAME
+    if record is None:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _save_checkpoint(path, {"memory_day": date_str, **record})
+
+
 def generate_for_date(target_date: datetime):
     """为 target_date 这一天生成日记（如果已存在则跳过）。"""
     date_str   = target_date.strftime("%Y-%m-%d")
@@ -1401,6 +1758,33 @@ def generate_for_date(target_date: datetime):
 
     if diary_path.exists() and diary_path.stat().st_size > 0:
         print(f"  [跳过] {date_str} 的日记已存在")
+        return
+
+    from src.open_llm_vtuber.data_paths import config_path, configured_data_root
+    from src.open_llm_vtuber.memory.diary_three_step import (
+        BlankDiaryInput,
+        generate_three_step,
+        three_step_available,
+    )
+
+    diary_conf_path = (
+        config_path() if configured_data_root() is not None
+        else Path(__file__).with_name("conf.yaml")
+    )
+    if three_step_available(diary_conf_path):
+        def source_context():
+            start, end = get_day_range(target_date)
+            messages = load_messages_in_range(start, end)
+            material = build_diary_source_context(target_date, messages)
+            if not format_for_llm(messages).strip():
+                return BlankDiaryInput(
+                    DIARY_SYSTEM_PROMPT,
+                    build_diary_user_content("", date_str, material),
+                )
+            return material
+
+        if generate_three_step(date_str, diary_path, diary_conf_path, source_context):
+            _save_writer_record(date_str, None)
         return
 
     print(f"\n正在生成 {date_str} 的日记……")
@@ -1413,30 +1797,39 @@ def generate_for_date(target_date: datetime):
         build_saved_summary_diary_input, configured_diary_reuse,
     )
     material = None
-    if configured_diary_reuse(Path(__file__).with_name("conf.yaml")):
+    if configured_diary_reuse(diary_conf_path):
         material = build_saved_summary_diary_input(
             CHAT_HISTORY_DIR, date_str, messages, reference_context, format_for_llm,
         )
     diary_text = ""
     if material is not None:
         print(f"  复用今日摘要：覆盖{material['covered_messages']}条，补入尾部{material['tail_messages']}条；日记模型不变")
-        diary_text = call_llm_api(
+        diary_text = _call_diary_writer_cached(
             material["chat_text"], date_str, context_text=material["context_text"],
             system_prompt=DIARY_SYSTEM_PROMPT + "\n\n" + material["system_suffix"],
             purpose="摘要复用日记",
         )
         if not diary_text:
             print("  [警告] 摘要复用未完成，回到原来的原文日记流程")
+    writer_record = None
     if not diary_text:
         source_context = build_diary_source_context(
             target_date, messages, reference_context=reference_context,
         )
-        diary_text = call_llm_api(
+        diary_text = _call_diary_writer_cached(
             format_for_llm(messages), date_str, context_text=source_context,
             purpose="日记正文",
         )
+        if not diary_text:
+            diary_text, writer_record = _write_with_deepseek_stand_in(
+                format_for_llm(messages),
+                date_str,
+                source_context,
+            )
 
     if diary_text:
+        _save_writer_record(date_str, writer_record)
+        diary_text = _edit_generated_diary(diary_text, date_str)
         save_diary(date_str, diary_text)
         print(f"  日记内容预览：\n  ────────────\n  {diary_text[:120]}……")
     else:

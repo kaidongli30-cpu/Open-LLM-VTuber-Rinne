@@ -216,6 +216,7 @@ async def process_group_input(
         initiator_context.asr_engine,
         initiator_ws_send,
         attachments,
+        conf_uid=initiator_context.character_config.conf_uid,
     )
     await broadcast_transcription(
         broadcast_func,

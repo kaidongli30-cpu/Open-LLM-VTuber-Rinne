@@ -1,8 +1,8 @@
-"""Locked shared routing state, budget reservations and metadata-only status.
+"""Locked shared routing state, usage reservations and metadata-only status.
 
 All public operations are async and serialized by normalized directory across
 connections, threads and processes. ``expected_usd`` is the caller's one-request
-reserve (``estimate_turn_reserve``); tool loops settle from the ledger
+reserve (the reviewed request's token/cache estimate); tool loops settle from the ledger
 afterwards. ``finish`` settles once and never invokes
 ``note_error`` itself. The official client's usage.jsonl is authoritative; the
 sum of completed-turn costs is a conservative floor for fake/absent ledgers.
@@ -23,7 +23,7 @@ import unicodedata
 import uuid
 from collections import Counter
 from contextlib import contextmanager
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
@@ -178,14 +178,17 @@ def _process_lock(path: Path):
 
 def _status_html(snapshot: dict) -> str:
     def cash(value):
-        return f"${value:.4f}（约 ¥{value * 7:.2f}）"
+        return f"${value:.4f}"
 
     def safe(value):
         return html.escape(str(value if value is not None else "—"))
 
     explicit_only = snapshot["chat_check_mode"] == "explicit_only"
+    full_context = snapshot["chat_check_mode"] == "full_context"
     check_models = (
-        f"显式检查：{safe(snapshot['first_pass_model'])}；聊天二审：禁用"
+        "聊天与记忆原文直传；本地内容检查：禁用"
+        if full_context
+        else f"显式检查：{safe(snapshot['first_pass_model'])}；聊天二审：禁用"
         if explicit_only
         else f"第一遍：{safe(snapshot['first_pass_model'])}；二审：{safe(snapshot['second_pass_model'])}"
     )
@@ -194,10 +197,7 @@ def _status_html(snapshot: dict) -> str:
         f"<h2>{safe(name)}</h2>"
         f"<p>模型：{safe(info['official_model'])}；思考强度：{safe(info['effort'])}；"
         f"首字等待：{safe(info['first_text_timeout_seconds'])}秒</p>"
-        f"<p>今天花费：{cash(info['today_usd'])}；今天上限：{cash(info['daily_limit_usd'])}；"
-        f"待结算预留：{cash(info['reserved_usd'])}</p>"
-        f"<p>本账期花费：{cash(info['period_usd'])}；剩余：{cash(info['remaining_usd'])}；"
-        f"到期日：{safe(info['credit_expires'])}</p>"
+        f"<p>今天花费：{cash(info['today_usd'])}；待结算预留：{cash(info['reserved_usd'])}</p>"
         f"<p>可用状态：{safe(info['availability_reason'])}；{safe(info['configuration_status'])}；"
         f"错误暂停到：{safe(info['pause_until'])}；当天停用：{safe(info['disabled_day'])}；"
         f"最近错误：{safe(info['last_error'])}</p>"
@@ -243,13 +243,12 @@ def _status_html(snapshot: dict) -> str:
         f"<p>官方模型：{safe(snapshot['official_model'])}；思考：{safe(snapshot['thinking_status'])}；"
         f"{check_models}</p>"
         f"<p>聊天检查模式：{safe(snapshot['chat_check_mode'])}；"
-        f"内容冷却：{'禁用' if explicit_only else '启用'}；"
-        f"检查失败暂停：{'禁用（失败仅当轮回中转）' if explicit_only else '启用'}</p>"
+        f"内容冷却：{'禁用' if explicit_only or full_context else '启用'}；"
+        f"检查失败暂停：{'禁用（保持所选通道）' if full_context else '禁用（失败仅当轮回中转）' if explicit_only else '启用'}</p>"
         f"<p>通道配置：{safe(snapshot['configuration_status'])}</p>"
         f"<p>记忆日：{safe(snapshot['memory_day'])}（凌晨3点换日）</p>"
-        f"<p>今天花费：{cash(snapshot['today_usd'])}；今天上限：{cash(snapshot['daily_limit_usd'])}</p>"
-        f"<p>本账期花费：{cash(snapshot['period_usd'])}；估计剩余：{cash(snapshot['remaining_usd'])}</p>"
-        f"<p>待结算预留：{cash(snapshot['reserved_usd'])}；到期日：{safe(snapshot['credit_expires'])}</p>"
+        f"<p>今天花费：{cash(snapshot['today_usd'])}</p>"
+        f"<p>待结算预留：{cash(snapshot['reserved_usd'])}</p>"
         f"<p>模式：{'手动中转站' if snapshot['manual_mode'] == 'relay' else '自动'}；"
         f"冷却到：{safe(snapshot['cooldown_until'])}；错误暂停到：{safe(snapshot['pause_until'])}</p>"
         f"<p>检查暂停到：{safe(snapshot['checks_paused_until'])}；待检查：{snapshot['pending_count']}；"
@@ -317,13 +316,13 @@ class OfficialRouteState:
 
     @property
     def _explicit_only(self):
-        return self._chat_check_mode == "explicit_only"
+        return self._chat_check_mode in {"explicit_only", "full_context"}
 
     def for_provider(self, provider: str) -> OfficialRouteState:
         """Return an independent budget/client view using the same locked state.
 
         The default object remains the legacy Anthropic view. The returned
-        config is flattened to that provider's model/effort/credit settings.
+        config is flattened to that provider's model/effort/timeout settings.
         Selection, cooldown, check state, history and locking remain shared.
         """
         return OfficialRouteState(self.root_config, self.data_dir, provider=provider)
@@ -506,53 +505,20 @@ class OfficialRouteState:
 
     def _provider_snapshot(self, state, now):
         budget = self._provider_state(state)
-        credit_start = _timestamp(self.config.credit_as_of).astimezone(now.tzinfo)
         day = _day(now)
         ledger_days = Counter()
         for stamp, amount in self._ledger(now):
-            if credit_start <= stamp <= now:
+            if stamp <= now:
                 ledger_days[_day(stamp)] += amount
-        cycle = hashlib.sha256(
-            f"{self.config.credit_as_of}|{self.config.credit_usd}|{self.config.credit_expires}".encode()
-        ).hexdigest()
-        if budget.get("credit_cycle") != cycle:
-            budget["credit_cycle"] = cycle
-            budget["settled_days"] = {}
-            budget["ledger_baseline_days"] = dict(ledger_days)
-            budget["budget_day"] = None
-            budget["daily_limits"] = {}
+        # Keep the settlement floor across restarts and legacy credit changes.
+        budget.setdefault("ledger_baseline_days", dict(ledger_days))
         # The ledger is authoritative. A completed-turn aggregate acts only as
         # a floor when fake clients have not written a ledger; never add both.
         accounted = dict(ledger_days)
         for settled_day, amount in budget["settled_days"].items():
             floor = amount + budget.get("ledger_baseline_days", {}).get(settled_day, 0)
             accounted[settled_day] = max(accounted.get(settled_day, 0), floor)
-        period = sum(accounted.values())
         today = accounted.get(day, 0.0)
-        remaining = max(0.0, self.config.credit_usd - period)
-        days = max(
-            0,
-            (
-                date.fromisoformat(self.config.credit_expires) - date.fromisoformat(day)
-            ).days
-            + 1,
-        )
-        daily_limits = budget.setdefault("daily_limits", {})
-        if not isinstance(daily_limits, dict):
-            raise StateStorageError("daily_limits_unreadable")
-        # Migrate the old single-day cache before selecting a different day.
-        # A delayed old turn must not discard today's already-fixed limit.
-        previous_day = budget.get("budget_day")
-        if previous_day and "daily_limit_usd" in budget:
-            daily_limits.setdefault(previous_day, _money(budget["daily_limit_usd"]))
-        if day not in daily_limits:
-            daily_limits[day] = (
-                max(0.0, self.config.credit_usd - (period - today)) / days
-                if days
-                else 0.0
-            )
-        budget["budget_day"] = day
-        budget["daily_limit_usd"] = _money(daily_limits[day])
         reservations = budget["reservations"]
         reserved = sum(_money(r["usd"]) for r in reservations.values())
         reserved_today = sum(
@@ -626,21 +592,14 @@ class OfficialRouteState:
             "pending_count": sum(state.get("pending_owners", {}).values()),
             "check_failure_counts": dict(stats.get("check_failures", {})),
             "check_pause_count": stats.get("check_pauses", 0),
-            "daily_limit_usd": budget["daily_limit_usd"],
-            "period_usd": period,
-            "remaining_usd": remaining,
             "reserved_usd": reserved,
             "reserved_today_usd": reserved_today,
-            "available_usd": max(0.0, remaining - reserved),
-            "credit_expires": self.config.credit_expires,
-            "days_remaining": days,
             "route_counts": dict(provider_stats.get("routes", {})),
             "turn_count": provider_stats.get("routes", {}).get("official", 0),
             "fallback_count": provider_stats.get("fallback_count", 0),
             "fallback_reason_counts": dict(provider_stats.get("fallback_reasons", {})),
             "reason_counts": dict(provider_stats.get("reasons", {})),
             "recent_turns": list(state["recent_turns"]),
-            "credit_started": now >= credit_start,
         }
 
     def _snapshot(self, state, now):
@@ -689,19 +648,15 @@ class OfficialRouteState:
             reason = "disabled_today"
         elif snapshot["pause_until"] and _timestamp(snapshot["pause_until"]) > now:
             reason = "error_pause"
-        elif not snapshot["credit_started"]:
-            reason = "credit_not_started"
-        elif not snapshot["days_remaining"]:
-            reason = "credit_expired"
-        elif snapshot["available_usd"] < 1.0 - 1e-9:
-            reason = "credit_floor"
-        elif (
-            snapshot["today_usd"] + snapshot["reserved_today_usd"] + expected
-            > snapshot["daily_limit_usd"] + 1e-9
-            or expected > snapshot["available_usd"] + 1e-9
-        ):
-            reason = "daily_budget"
-        return {"allow": reason == "official", "reason": reason, "token": None}
+        return {
+            "allow": reason == "official", "reason": reason, "token": None,
+            "budget": dict(
+                provider=self.provider, model=self.config.model,
+                spent_usd=snapshot["today_usd"],
+                other_reserved_usd=snapshot["reserved_today_usd"],
+                estimated_usd=expected,
+            ),
+        }
 
     async def snapshot(self, now=None):
         return await self._transaction(lambda state, snapshot, stamp: snapshot, now)
@@ -846,6 +801,7 @@ class OfficialRouteState:
         check_seconds=0.0,
         fallback_from=None,
         fallback_reason=None,
+        budget_decisions=None,
         attempt_only=False,
     ):
         """Settle this provider; failed attempts may skip final-turn statistics.
@@ -863,6 +819,9 @@ class OfficialRouteState:
         fallback_reason = _category(fallback_reason) if fallback_from else None
         ttft = None if ttft_seconds is None else _money(ttft_seconds)
         checks = _money(check_seconds)
+        from .request_budget import safe_decisions
+
+        budget_decisions = safe_decisions(budget_decisions)
         sha = (
             request_sha
             if isinstance(request_sha, str)
@@ -880,14 +839,11 @@ class OfficialRouteState:
                 raise ValueError("unknown_reservation_token")
             day = snapshot["memory_day"]
             if amount:
-                # Actual usage can exceed the reserve: once begun, an official
-                # turn is allowed to finish. The next turn observes the excess.
-                started = _timestamp(reservation["time"]) if reservation else stamp
-                if started >= _timestamp(self.config.credit_as_of):
-                    charged_day = reservation["memory_day"] if reservation else day
-                    budget["settled_days"][charged_day] = (
-                        budget["settled_days"].get(charged_day, 0) + amount
-                    )
+                # Reservations track usage only; spending never blocks the next turn.
+                charged_day = reservation["memory_day"] if reservation else day
+                budget["settled_days"][charged_day] = (
+                    budget["settled_days"].get(charged_day, 0) + amount
+                )
             if attempt_only:
                 if token:
                     budget["completed_tokens"].append(token)
@@ -932,6 +888,7 @@ class OfficialRouteState:
                     "gate_lines": max(0, int(gate_lines)),
                     "request_sha": sha,
                     "check_seconds": checks,
+                    "budget_decisions": budget_decisions,
                 }
             )
             state["recent_turns"] = state["recent_turns"][-20:]

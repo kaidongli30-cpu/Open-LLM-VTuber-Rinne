@@ -1,0 +1,24 @@
+{
+  "type": "object",
+  "properties": {
+    "decisions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "fact_id": {"type": "string", "minLength": 1},
+          "decision": {"type": "string", "enum": ["keep", "fade"]},
+          "kind": {
+            "type": "string",
+            "enum": ["scheduled_future", "recent", "active_condition", "established_plan", "passing_idea", "finished_or_expired"]
+          },
+          "reason": {"type": "string", "minLength": 1}
+        },
+        "required": ["fact_id", "decision", "kind", "reason"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["decisions"],
+  "additionalProperties": false
+}

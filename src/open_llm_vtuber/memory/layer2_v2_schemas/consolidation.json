@@ -1,0 +1,20 @@
+{
+  "type": "object",
+  "properties": {
+    "groups": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {"type": "string", "enum": ["门", "大意"]},
+          "sources": {"type": "array", "items": {"type": "string"}, "minItems": 2},
+          "text": {"type": "string"}
+        },
+        "required": ["kind", "sources", "text"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["groups"],
+  "additionalProperties": false
+}

@@ -7,14 +7,22 @@ from functools import lru_cache
 from pathlib import Path
 import re
 
+from ..conversations.attention_slot import CURRENT_TURN_FOCUS_INSTRUCTION
 from ..memory.message_time_context import (
     format_message_time_label,
     memory_day_for_timestamp,
 )
 
-PROGRAM_TEXT_VERSION = "official-program-templates-v3"
+PROGRAM_TEXT_VERSION = "official-program-templates-v6"
 
 _NAMES = {
+    "QQ_STICKER_RULE",
+    "QQ_STICKER_PICK_HEADER",
+    "QQ_WAITED_REMINDER",
+    "QQ_PROACTIVE_FOLLOWUP_CUE",
+    "QQ_PROACTIVE_NEW_TOPIC_CUE",
+    "QQ_PROACTIVE_STICKER_CLAUSE",
+    "OFFICIAL_ASSISTANT_FIRST_PLACEHOLDER",
     "QQ_TEXTING_SYSTEM_INSTRUCTION",
     "SCENE_RESPONSE_INSTRUCTIONS",
     "TEMPORAL_SOURCE_INSTRUCTIONS",
@@ -31,6 +39,15 @@ _NAMES = {
     "_MP_GUIDANCE_START",
     "_MP_LATER_RULE",
     "RECENT_MEMORY_USAGE_RULES",
+    "WATCH_DECISION_HEADER",
+    "WATCH_EVENT_HEADER",
+    "WATCH_EVENT_STARTED",
+    "WATCH_EVENT_PAUSED",
+    "WATCH_EVENT_SEEK_FORWARD",
+    "WATCH_EVENT_SEEK_BACKWARD",
+    "WATCH_EVENT_ENDED",
+    "WATCH_CHAT_HEADER",
+    "WATCH_TICK_TEXT",
 }
 _HEADINGS = {
     "【Layer 2当前背景与场景状态】",
@@ -143,6 +160,7 @@ def fixed_literals():
         root / "memory/scene_state.py",
         root / "rinne_renderer_profile.py",
         root / "memory/recent_memory_context.py",
+        root / "watch_together/prompts.py",
         Path(__file__).with_name("clean_view.py"),
     ]
     values = set(_HEADINGS) | _memory_tool_literals(root)
@@ -242,6 +260,10 @@ def fixed_current_time_line(text):
 
 def fixed_line(text):
     text = text.strip()
+    # This exact, data-free boundary does not invalidate existing decisions
+    # about human text. No prefix, suffix or user-supplied slot is trusted.
+    if text in CURRENT_TURN_FOCUS_INSTRUCTION.splitlines():
+        return True
     if text in fixed_literals() or fixed_time_line(text):
         return True
     # Import lazily: clean_view itself uses this module through the checker.

@@ -127,7 +127,8 @@ def _read_api_key_file(value: str) -> str:
     if not path_value:
         return ""
     try:
-        path = Path(path_value).expanduser().resolve(strict=True)
+        from .data_paths import data_path
+        path = data_path(Path(path_value).expanduser()).resolve(strict=True)
         if not path.is_file() or path.stat().st_size > 4096:
             return ""
         return path.read_text(encoding="utf-8").strip()
@@ -542,6 +543,7 @@ async def analyze_image_inputs(
     *,
     user_input: str | None = None,
     client: httpx.AsyncClient | None = None,
+    observation_prompt: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Observe images with the same isolated Gemini sidecar used for video."""
 
@@ -618,7 +620,7 @@ async def analyze_image_inputs(
                                     }
                                 },
                                 {
-                                    "text": build_media_perception_prompt(
+                                    "text": observation_prompt if observation_prompt is not None else build_media_perception_prompt(
                                         user_input,
                                         screen_capture=_is_screen_capture(item),
                                     )

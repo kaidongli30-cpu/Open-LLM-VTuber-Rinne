@@ -1,5 +1,9 @@
 """Constructs prompts for servers and tools, formats tool information for OpenAI API."""
 
+import asyncio
+from copy import deepcopy
+import hashlib
+import json
 from typing import Dict, Optional, List, Tuple, Any
 from loguru import logger
 
@@ -14,11 +18,18 @@ class ToolAdapter:
     def __init__(self, server_registery: Optional[ServerRegistry] = None) -> None:
         """Initialize with an ServerRegistry."""
         self.server_registery = server_registery or ServerRegistry()
+        # Share schemas, never client sessions or their per-user callbacks.
+        self._discovery_lock = asyncio.Lock()
+        self._server_tools_cache = {}
 
     async def get_server_and_tool_info(
         self, enabled_servers: List[str]
     ) -> Tuple[Dict[str, Dict[str, str]], Dict[str, FormattedTool]]:
         """Fetch tool information from specified enabled MCP servers."""
+        async with self._discovery_lock:
+            return await self._discover_tools(enabled_servers)
+
+    async def _discover_tools(self, enabled_servers):
         servers_info: Dict[str, Dict[str, str]] = {}
         formatted_tools: Dict[str, FormattedTool] = {}
 
@@ -30,9 +41,10 @@ class ToolAdapter:
 
         logger.debug(f"MC: Fetching tool info for enabled servers: {enabled_servers}")
 
-        # Use a single client instance for efficiency
+        # Only uncached servers create subprocesses. Failures are not cached:
+        # another initialization can recover without restarting the backend.
         async with MCPClient(self.server_registery) as client:
-            for server_name in enabled_servers:
+            for server_name in self.server_registery.enabled_server_names(enabled_servers):
                 if server_name not in self.server_registery.servers:
                     logger.warning(
                         f"MC: Enabled server '{server_name}' not found in Server Manager. Skipping."
@@ -41,7 +53,21 @@ class ToolAdapter:
 
                 try:
                     servers_info[server_name] = {}
-                    tools = await client.list_tools(server_name)
+                    server = self.server_registery.get_server(server_name)
+                    signature = hashlib.sha256(
+                        json.dumps(vars(server), sort_keys=True, default=str).encode(
+                            "utf-8"
+                        )
+                    ).digest()
+                    cached = self._server_tools_cache.get(server_name)
+                    if cached is not None and cached[0] == signature:
+                        tools = deepcopy(cached[1])
+                    else:
+                        tools = await client.list_tools(server_name)
+                        self._server_tools_cache[server_name] = (
+                            signature,
+                            deepcopy(tools),
+                        )
                     logger.debug(
                         f"MC: Found {len(tools)} tools on server '{server_name}'"
                     )
@@ -60,22 +86,16 @@ class ToolAdapter:
                             # Generic schema will be generated later if needed
                             generic_schema=None,
                         )
-                except (ValueError, RuntimeError, ConnectionError) as e:
-                    logger.error(
-                        f"MC: Failed to get info for server '{server_name}': {e}"
-                    )
-                    if (
-                        server_name not in servers_info
-                    ):  # Ensure entry exists even on error
-                        servers_info[server_name] = {}
-                    continue  # Continue to next server
                 except Exception as e:
-                    logger.error(
-                        f"MC: Unexpected error for server '{server_name}': {e}"
+                    self._server_tools_cache.pop(server_name, None)
+                    logger.warning(
+                        "[工具初始化] {} 暂不可用（{}）；其他工具照常加载，"
+                        "下次初始化可重试。",
+                        server_name,
+                        type(e).__name__,
                     )
-                    if server_name not in servers_info:
-                        servers_info[server_name] = {}
-                    continue  # Continue to next server
+                    servers_info[server_name] = {}
+                    continue
 
         logger.debug(
             f"MC: Finished fetching tool info. Found {len(formatted_tools)} tools across enabled servers."

@@ -3,9 +3,7 @@ This module contains the pydantic model for the configurations of
 different types of agents.
 """
 
-from datetime import date, datetime
-
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field
 from typing import Dict, ClassVar, Optional, Literal, List
 from .i18n import I18nMixin, Description
 from .stateless_llm_models import StatelessLLMConfigs
@@ -17,18 +15,23 @@ class LongTermMemoryRetrievalConfig(I18nMixin, BaseModel):
     """Configuration for recent context and cloud-requested long-term recall."""
 
     enabled: bool = Field(False, alias="enabled")
+    flash_recall_enabled: bool = True
     recent_memory_days: int = Field(3, ge=1, le=31, alias="recent_memory_days")
+    recent_diary_compaction_enabled: bool = True
     top_k: int = Field(10, alias="top_k")
     embedding_model: str = Field("BAAI/bge-base-zh-v1.5", alias="embedding_model")
     reranker_model: str = Field("BAAI/bge-reranker-base", alias="reranker_model")
     model_cache_dir: Optional[str] = Field(None, alias="model_cache_dir")
-    embedding_device: Literal["auto", "cpu", "cuda"] = Field(
+    embedding_device: Literal["auto", "cpu", "cuda", "on_demand"] = Field(
         "cpu", alias="embedding_device"
     )
-    reranker_device: Literal["auto", "cpu", "cuda"] = Field(
+    reranker_device: Literal["auto", "cpu", "cuda", "on_demand"] = Field(
         "cpu", alias="reranker_device"
     )
     reranker_batch_size: int = Field(8, alias="reranker_batch_size")
+    gpu_min_free_mib: int = Field(2500, ge=0)
+    gpu_idle_minutes: float = Field(3.0, gt=0, allow_inf_nan=False)
+    gpu_half_precision: bool = False
     max_retrieval_seconds: float = Field(
         60.0, ge=1.0, le=300.0, alias="max_retrieval_seconds"
     )
@@ -42,9 +45,17 @@ class LongTermMemoryRetrievalConfig(I18nMixin, BaseModel):
             en="Expose recent context and an on-demand memory tool to cloud replies",
             zh="向云端提供近期上下文和按需长期记忆工具",
         ),
+        "flash_recall_enabled": Description(
+            en="Flash recall follows long-term memory by default. Set this to false to turn off flash recall.",
+            zh="一闪念默认随长期记忆开启。只有想单独关闭一闪念时才需要将此项设为 false。",
+        ),
         "recent_memory_days": Description(
-            en="Number of previous complete memory days of reviewed diary compactions",
-            zh="仅常驻加载当前记忆日前若干日的已验收日记压缩版（不含今天、周记和月记）",
+            en="Number of previous complete memory days of approved diaries to load",
+            zh="常驻加载当前记忆日前若干日的已验收日记（不含今天、周记和月记）",
+        ),
+        "recent_diary_compaction_enabled": Description(
+            en="Generate and use recent diary compactions. When disabled, load full approved diaries.",
+            zh="生成并读取近期日记压缩版。关闭时读取已验收日记全文。",
         ),
         "max_retrieval_seconds": Description(
             en="Maximum total wait for long-term retrieval in one turn",
@@ -67,23 +78,6 @@ class OpenAIOfficialRouteConfig(I18nMixin, BaseModel):
     model: str = "gpt-6.1-sol"
     effort: Optional[str] = "high"
     first_text_timeout_seconds: float = Field(40, ge=10, le=180, allow_inf_nan=False)
-    credit_usd: float = Field(0, ge=0, allow_inf_nan=False)
-    credit_as_of: str = "2026-11-01T00:00:00+00:00"
-    credit_expires: str = "2026-12-31"
-
-    @field_validator("credit_as_of")
-    @classmethod
-    def valid_credit_start(cls, value: str) -> str:
-        if "T" not in value and " " not in value:
-            raise ValueError("credit_as_of must include the starting time")
-        datetime.fromisoformat(value.replace("Z", "+00:00"))
-        return value
-
-    @field_validator("credit_expires")
-    @classmethod
-    def valid_credit_expiry(cls, value: str) -> str:
-        date.fromisoformat(value)
-        return value
 
 
 class OfficialRouteConfig(I18nMixin, BaseModel):
@@ -96,28 +90,12 @@ class OfficialRouteConfig(I18nMixin, BaseModel):
     effort: Optional[str] = None
     first_text_timeout_seconds: float = Field(40, ge=10, le=180, allow_inf_nan=False)
     openai: OpenAIOfficialRouteConfig = Field(default_factory=OpenAIOfficialRouteConfig)
-    chat_check_mode: Literal["two_pass", "explicit_only"] = "two_pass"
+    # Preserve legacy deserialization; the production runtime selects full_context.
+    chat_check_mode: Literal["two_pass", "explicit_only", "full_context"] = "two_pass"
     first_pass_model: str = "claude-sonnet-4-6"
     second_pass_model: str = "claude-opus-4-6"
     cooldown_minutes: int = Field(10, ge=0, le=1440)
-    credit_usd: float = Field(0, ge=0, allow_inf_nan=False)
-    credit_as_of: str = "2026-11-01T00:00:00+00:00"
-    credit_expires: str = "2026-12-31"
     data_dir: Optional[str] = None
-
-    @field_validator("credit_as_of")
-    @classmethod
-    def valid_credit_start(cls, value: str) -> str:
-        if "T" not in value and " " not in value:
-            raise ValueError("credit_as_of must include the starting time")
-        datetime.fromisoformat(value.replace("Z", "+00:00"))
-        return value
-
-    @field_validator("credit_expires")
-    @classmethod
-    def valid_credit_expiry(cls, value: str) -> str:
-        date.fromisoformat(value)
-        return value
 
     DESCRIPTIONS: ClassVar[Dict[str, Description]] = {
         "enabled": Description(
@@ -137,13 +115,13 @@ class OfficialRouteConfig(I18nMixin, BaseModel):
             zh="首字最长等待秒数，允许 10—180",
         ),
         "openai": Description(
-            en="Independent OpenAI model, effort, timeout and credit settings",
-            zh="OpenAI 独立的模型、思考强度、超时和额度设置",
+            en="Independent OpenAI model, effort and timeout settings",
+            zh="OpenAI 独立的模型、思考强度和超时设置",
         ),
         "thinking": Description(en="Enable adaptive thinking", zh="启用自适应思考"),
         "chat_check_mode": Description(
-            en="Chat checks: two_pass, or explicit_only with one Sonnet 4.6 check and no cooldown",
-            zh="聊天检查：two_pass 双审；explicit_only 仅单次 Sonnet 4.6 检查，无冷却",
+            en="Full context goes to the selected provider; old check modes are accepted for compatibility",
+            zh="完整上下文交给所选通道；旧检查模式仅保留配置兼容",
         ),
         "first_pass_model": Description(
             en="Relay first-pass checker: Sonnet 4.6 or Opus 4.6",
@@ -156,18 +134,27 @@ class OfficialRouteConfig(I18nMixin, BaseModel):
         "cooldown_minutes": Description(
             en="Relay cooldown after a blocked turn", zh="非A轮之后走中转站的分钟数"
         ),
-        "credit_usd": Description(
-            en="Remaining dollars at the starting time", zh="起点时的剩余美元额度"
-        ),
-        "credit_as_of": Description(
-            en="Timestamp of the remaining-credit reading", zh="剩余额度的读取时间"
-        ),
-        "credit_expires": Description(
-            en="Last inclusive credit date", zh="额度到期日（含当日）"
-        ),
         "data_dir": Description(
             en="Shared route data directory; empty uses character history",
             zh="共用通道数据目录；留空用角色聊天记录目录",
+        ),
+    }
+
+
+class UsageTodayConfig(I18nMixin, BaseModel):
+    """Daily spending reminders; never block requests or change providers."""
+
+    cny_reminder_line: Optional[float] = Field(None, gt=0, allow_inf_nan=False)
+    usd_reminder_line: Optional[float] = Field(None, gt=0, allow_inf_nan=False)
+
+    DESCRIPTIONS: ClassVar[Dict[str, Description]] = {
+        "cny_reminder_line": Description(
+            en="Daily CNY reminder line; null disables reminders, never blocks or reroutes",
+            zh="人民币每日提醒线；null 不提醒，只提醒，不拦、不换通道",
+        ),
+        "usd_reminder_line": Description(
+            en="Daily USD reminder line; null disables reminders, never blocks or reroutes",
+            zh="美元每日提醒线；null 不提醒，只提醒，不拦、不换通道",
         ),
     }
 
@@ -191,6 +178,7 @@ class BasicMemoryAgentConfig(I18nMixin, BaseModel):
     ] = Field(..., alias="llm_provider")
 
     question_judge_model: Optional[str] = Field(None, alias="question_judge_model")
+    relay_companion_tone_enabled: bool = Field(False)
 
     faster_first_response: Optional[bool] = Field(True, alias="faster_first_response")
     segment_method: Literal["regex", "pysbd"] = Field("pysbd", alias="segment_method")
@@ -203,6 +191,10 @@ class BasicMemoryAgentConfig(I18nMixin, BaseModel):
         "end", alias="scene_card_position"
     )
     bocha_api_key: str = Field("", alias="bocha_api_key", repr=False)
+    web_search_provider: Literal["deepseek", "bocha"] = Field(
+        "deepseek", alias="web_search_provider"
+    )
+    usage_today: UsageTodayConfig = Field(default_factory=UsageTodayConfig)
     official_route: OfficialRouteConfig = Field(default_factory=OfficialRouteConfig)
     long_term_memory_retrieval: LongTermMemoryRetrievalConfig = Field(
         default_factory=LongTermMemoryRetrievalConfig,
@@ -217,6 +209,10 @@ class BasicMemoryAgentConfig(I18nMixin, BaseModel):
         "question_judge_model": Description(
             en="Independent model for repeated questions, using the same endpoint and credentials; empty keeps the existing detector",
             zh="独立检测同一聊天记录内重复问句的模型，复用接口和密钥；留空保持原有检测",
+        ),
+        "relay_companion_tone_enabled": Description(
+            en="Add the optional natural companion tone reminder only to relay replies",
+            zh="只给中转站回复加入自然伴侣口吻提醒，保留个性和嗔怪（默认关闭）",
         ),
         "faster_first_response": Description(
             en="Whether to respond as soon as encountering a comma in the first sentence to reduce latency (default: True)",
@@ -250,9 +246,17 @@ class BasicMemoryAgentConfig(I18nMixin, BaseModel):
             en="Write the private scene card at the end or start of the reply",
             zh="场景卡片放在回复结尾 end 或开头 start（默认 end）",
         ),
+        "web_search_provider": Description(
+            en="Web search provider: deepseek (default, uses deepseek_llm credentials with Bocha fallback) or bocha",
+            zh="联网搜索用哪家：deepseek（默认，用 deepseek_llm 的密钥，失败时有博查密钥就改用博查）或 bocha",
+        ),
         "bocha_api_key": Description(
             en="Private persistent Bocha Web Search API key; BOCHA_API_KEY overrides it",
             zh="私有持久化博查搜索密钥；BOCHA_API_KEY 环境变量可覆盖它",
+        ),
+        "usage_today": Description(
+            en="Today's spending and reminder lines; reminders never block or reroute",
+            zh="今日花费和提醒线；只提醒，不拦、不换通道",
         ),
         "official_route": Description(
             en="Shared automatic official-route controls",
@@ -450,6 +454,123 @@ class MediaAnalysisConfig(I18nMixin, BaseModel):
     }
 
 
+class WatchTogetherConfig(I18nMixin, BaseModel):
+    """Watching local PotPlayer videos together (MON-98).
+
+    The relay address and key for looking at the picture come from
+    ``media_analysis``; only the models are chosen here.
+    """
+
+    enabled: bool = Field(False, alias="enabled")
+    perception_model: str = Field("gemini-3.5-flash", alias="perception_model")
+    perception_fallback_model: str = Field(
+        "gemini-3.8-flash", alias="perception_fallback_model"
+    )
+    segment_seconds: float = Field(45.0, ge=15.0, le=45.0, alias="segment_seconds")
+    look_ahead_seconds: float = Field(
+        240.0, ge=45.0, le=900.0, alias="look_ahead_seconds"
+    )
+    window_seconds: float = Field(90.0, ge=30.0, le=600.0, alias="window_seconds")
+    decision_lead_seconds: float = Field(
+        90.0, ge=0.0, le=600.0, alias="decision_lead_seconds"
+    )
+    earliest_offset_seconds: float = Field(
+        60.0, ge=0.0, le=300.0, alias="earliest_offset_seconds"
+    )
+    budget_start: int = Field(1, ge=0, le=10, alias="budget_start")
+    budget_refill_seconds: float = Field(
+        150.0, ge=30.0, le=3600.0, alias="budget_refill_seconds"
+    )
+    budget_max: int = Field(3, ge=0, le=10, alias="budget_max")
+    min_gap_seconds: float = Field(75.0, ge=0.0, le=900.0, alias="min_gap_seconds")
+    stale_drop_seconds: float = Field(5.0, ge=0.0, le=60.0, alias="stale_drop_seconds")
+    event_min_gap_seconds: float = Field(
+        60.0, ge=0.0, le=900.0, alias="event_min_gap_seconds"
+    )
+    duck_volume_ratio: float = Field(0.35, ge=0.0, le=1.0, alias="duck_volume_ratio")
+    reflex_min_gap_seconds: float = Field(
+        8.0, ge=0.0, le=600.0, alias="reflex_min_gap_seconds"
+    )
+    reflex_min_react: int = Field(1, ge=1, le=3, alias="reflex_min_react")
+    daily_cap_rmb: float = Field(30.0, ge=0.0, le=100.0, alias="daily_cap_rmb")
+    brain_timeout_seconds: float = Field(
+        80.0, ge=10.0, le=300.0, alias="brain_timeout_seconds"
+    )
+
+    DESCRIPTIONS: ClassVar[Dict[str, Description]] = {
+        "enabled": Description(
+            en="Master switch; when off the pet menu item is greyed out",
+            zh="总开关；关着时桌宠右键的“陪看”变灰，什么都不做",
+        ),
+        "perception_model": Description(
+            en="Model that looks at the picture (relay settings from media_analysis)",
+            zh="看画面用的模型（中转站地址和密钥用 media_analysis 的）",
+        ),
+        "perception_fallback_model": Description(
+            en="Tried once for a slice after the main model failed three times",
+            zh="主模型连试 3 次都失败时，这一段改用它试 1 次",
+        ),
+        "segment_seconds": Description(
+            en="Length of one looked-at slice", zh="看画面时每段多少秒"
+        ),
+        "look_ahead_seconds": Description(
+            en="How far ahead of the playhead the picture is looked at",
+            zh="比播放位置提前看多远",
+        ),
+        "window_seconds": Description(
+            en="How often she decides whether to speak",
+            zh="每多少秒想一次要不要开口",
+        ),
+        "decision_lead_seconds": Description(
+            en="How early she decides", zh="提前多久想"
+        ),
+        "earliest_offset_seconds": Description(
+            en="Shortest time from asking to her line",
+            zh="发出“想一想”后，最快多久能开口",
+        ),
+        "budget_start": Description(
+            en="Chances to speak at the start", zh="开局有几次开口机会"
+        ),
+        "budget_refill_seconds": Description(
+            en="Played seconds that earn one more chance",
+            zh="每看多少秒多一次机会",
+        ),
+        "budget_max": Description(
+            en="Most chances she can save up", zh="开口机会最多攒几次"
+        ),
+        "min_gap_seconds": Description(
+            en="Shortest gap between two of her lines", zh="两句之间至少隔多久"
+        ),
+        "stale_drop_seconds": Description(
+            en="A line not said this long after its time is dropped",
+            zh="过了时刻多久还没说出来，就不说了",
+        ),
+        "event_min_gap_seconds": Description(
+            en="Shortest gap between start, pause, seek and end chances",
+            zh="开播、暂停、拖动、放完这些机会之间至少隔多久",
+        ),
+        "duck_volume_ratio": Description(
+            en="Film volume while she speaks, as a share of the volume before",
+            zh="她说话时电影音量变成原来的多少",
+        ),
+        "reflex_min_gap_seconds": Description(
+            en="Shortest gap between two expression reflexes",
+            zh="两次表情反射至少隔多久",
+        ),
+        "reflex_min_react": Description(
+            en="lowest react score (1-3) that changes her expression",
+            zh="画面多想出声（1—3）到几才换表情",
+        ),
+        "daily_cap_rmb": Description(
+            en="Guards only against a program bug; normal watching never reaches it, and it stops silently; a new day starts at 3 a.m.",
+            zh="只防程序出错，正常看碰不到；到了悄悄停，不出声；凌晨 3 点算新的一天",
+        ),
+        "brain_timeout_seconds": Description(
+            en="Longest wait for one decision", zh="“想一想”最多等多久"
+        ),
+    }
+
+
 class AgentConfig(I18nMixin, BaseModel):
     """This class contains all of the configurations related to agent."""
 
@@ -459,6 +580,9 @@ class AgentConfig(I18nMixin, BaseModel):
     agent_settings: AgentSettings = Field(..., alias="agent_settings")
     media_analysis: MediaAnalysisConfig = Field(
         default_factory=MediaAnalysisConfig, alias="media_analysis"
+    )
+    watch_together: WatchTogetherConfig = Field(
+        default_factory=WatchTogetherConfig, alias="watch_together"
     )
     llm_configs: StatelessLLMConfigs = Field(..., alias="llm_configs")
 
@@ -472,6 +596,10 @@ class AgentConfig(I18nMixin, BaseModel):
         "media_analysis": Description(
             en="Video observer configuration",
             zh="视频观察配置",
+        ),
+        "watch_together": Description(
+            en="Watching PotPlayer videos together",
+            zh="陪看（和 PotPlayer 里的视频一起看）",
         ),
         "llm_configs": Description(
             en="Pool of LLM provider configurations", zh="语言模型提供者配置池"

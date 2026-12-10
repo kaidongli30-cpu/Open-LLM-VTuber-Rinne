@@ -4,7 +4,7 @@ from typing import AsyncIterator, Tuple, Callable, List, Union, Dict, Any
 from functools import wraps
 from .output_types import Actions, SentenceOutput, DisplayText
 from ..utils.tts_preprocessor import tts_filter as filter_text
-from ..live2d_model import Live2dModel
+from ..live2d_model import Live2dModel, sanitize_preserving_qq_stickers
 from ..config_manager import TTSPreprocessorConfig
 from ..utils.sentence_divider import SentenceDivider
 from ..utils.sentence_divider import SentenceWithTags, TagState
@@ -109,7 +109,9 @@ def actions_extractor(live2d_model: Live2dModel):
                     )
                     if callable(sanitize):
                         sentence = SentenceWithTags(
-                            text=sanitize(sentence.text),
+                            text=(sanitize_preserving_qq_stickers(sentence.text, sanitize)
+                                  if (getattr(args[0] if args else kwargs.get("input_data"), "metadata", None) or {}).get("source_channel") == "qq"
+                                  else sanitize(sentence.text)),
                             tags=sentence.tags,
                         )
                     actions = Actions()

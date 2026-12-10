@@ -107,6 +107,9 @@ class AgentFactory:
                 mcp_prompt_string=mcp_prompt_string,
                 question_judge_llm=question_judge_llm,
                 official_route_runtime=official_runtime,
+                relay_companion_tone_enabled=basic_memory_settings.get(
+                    "relay_companion_tone_enabled", False
+                ),
             )
             if official_runtime is not None:
                 from ..official_route.prewarm import schedule_prewarm

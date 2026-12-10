@@ -16,6 +16,7 @@ from .clean_view import (
 from .checks_deadline import check_deadline, check_scope, is_pending
 from .content_check import ContentChecker, fingerprint, normalized_lines
 from .program_text import fixed_current_time_line
+from .images import native_image
 
 
 @dataclass(frozen=True)
@@ -146,7 +147,10 @@ class RequestGate:
                 and kind in ("text", "tool_use", "tool_result")
             ):
                 continue
-            if key == "cache_control" and item == {"type": "ephemeral"}:
+            if key == "cache_control" and item in (
+                {"type": "ephemeral"},
+                {"type": "ephemeral", "ttl": "1h"},
+            ):
                 continue
             if (
                 key in ("id", "tool_use_id")
@@ -202,6 +206,11 @@ class RequestGate:
                 ):
                     continue
                 result.append(("untrusted_thinking", ""))
+            elif kind == "image" and role == "user":
+                try:
+                    native_image(block)
+                except (ValueError, TypeError):
+                    result.append(("unsupported_media", ""))
             elif kind in ("image", "image_url", "video", "document"):
                 result.append(("unsupported_media", ""))
             elif kind == "text":

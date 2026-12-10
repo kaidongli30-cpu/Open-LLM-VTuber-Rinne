@@ -6,6 +6,7 @@ from .asr_interface import ASRInterface
 from .terminology import ASRTerminology
 from .utils import download_and_extract, check_and_extract_local_file
 import onnxruntime
+from ..runtime_paths import configured_runtime_root, runtime_model_path
 
 
 class VoiceRecognition(ASRInterface):
@@ -52,10 +53,10 @@ class VoiceRecognition(ASRInterface):
         self.tdnn_model = tdnn_model
         self.whisper_encoder = whisper_encoder
         self.whisper_decoder = whisper_decoder
-        self.sense_voice: str = sense_voice
+        self.sense_voice: str = runtime_model_path(sense_voice)
         self.fire_red_asr_encoder = fire_red_asr_encoder
         self.fire_red_asr_decoder = fire_red_asr_decoder
-        self.tokens = tokens
+        self.tokens = runtime_model_path(tokens)
         self._terminology = ASRTerminology(
             terminology_path,
             engine_name=(
@@ -171,6 +172,12 @@ class VoiceRecognition(ASRInterface):
                 provider=self.provider,
             )
         elif self.model_type == "sense_voice":
+            if configured_runtime_root() is not None:
+                for path in (self.sense_voice, self.tokens):
+                    if not path or not os.path.isfile(path):
+                        raise FileNotFoundError(
+                            f"Installed SenseVoice file is missing: {path}"
+                        )
             if not self.sense_voice or not os.path.isfile(self.sense_voice):
                 if self.sense_voice.startswith(
                     "./models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"

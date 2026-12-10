@@ -8,12 +8,20 @@ import math
 import re
 import unicodedata
 from collections import Counter, defaultdict
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Any, Iterable
 
+from loguru import logger
+
+from ..runtime_paths import configured_runtime_root, default_model_cache
+
 from .agent_types import MemoryCandidate
+from .cpu_embeddings import cpu_embedding_model
+from .recall_gpu import ON_DEMAND, RecallGpuRuntime
+from .semantic_index import semantic_index_ready, semantic_scores
 
 
 _MONTHLY_PATTERN = re.compile(r"^monthly_(\d{4}-\d{2})\.txt$")
@@ -158,6 +166,7 @@ class ReadOnlyMemoryTools:
         index_cache_dir: str | Path | None = None,
         local_timezone: tzinfo | None = None,
         boundary_hour: int = 3,
+        gpu_runtime: RecallGpuRuntime | None = None,
     ) -> None:
         if not 0 <= boundary_hour <= 23:
             raise ValueError("boundary_hour must be between 0 and 23")
@@ -165,7 +174,8 @@ class ReadOnlyMemoryTools:
         self.model_cache_dir = (
             Path(model_cache_dir).expanduser().resolve()
             if model_cache_dir is not None
-            else self.history_root / ".memory_test_cache" / "models"
+            and (model_cache_dir or configured_runtime_root() is None)
+            else default_model_cache(self.history_root / ".memory_test_cache" / "models")
         )
         self.index_cache_dir = (
             Path(index_cache_dir).expanduser().resolve()
@@ -176,6 +186,7 @@ class ReadOnlyMemoryTools:
         if self.local_timezone is None:
             raise ValueError("a local timezone is required")
         self.boundary_hour = boundary_hour
+        self._gpu_runtime = gpu_runtime
         self._chunks: dict[str, _MemoryChunk] = {}
         self._feature_cache: dict[str, Counter[str]] = {}
         self._semantic_context: dict[str, str] = {}
@@ -581,8 +592,8 @@ class ReadOnlyMemoryTools:
         requested = set(sources or self._SOURCE_DIRECTORIES)
         if not requested or not requested.issubset(self._SOURCE_DIRECTORIES):
             raise ValueError("sources contains an unsupported memory source")
-        if device not in {"auto", "cpu", "cuda"}:
-            raise ValueError("device must be auto, cpu, or cuda")
+        if device not in {"auto", "cpu", "cuda", ON_DEMAND}:
+            raise ValueError("device must be auto, cpu, cuda, or on_demand")
         if (start_date is None) != (end_date is None):
             raise ValueError("start_date and end_date must be provided together")
         start = date.fromisoformat(start_date) if start_date else None
@@ -606,6 +617,7 @@ class ReadOnlyMemoryTools:
             )
         )
         if not eligible_ids:
+            logger.info("记忆检索：没有符合条件的记忆，返回空结果")
             return []
         source_scope = "-".join(sorted(requested))
         date_scope = (
@@ -619,10 +631,10 @@ class ReadOnlyMemoryTools:
             candidate_ids=eligible_ids,
             cache_scope=f"{source_scope}_{date_scope}",
         )
+        if not semantic_index_ready(self._semantic_embeddings, len(self._semantic_ids)):
+            return []
         if self._semantic_model is None or self._semantic_embeddings is None:
             raise RuntimeError("semantic index is unavailable")
-
-        import numpy as np
 
         query_started = datetime.now().timestamp()
         query_embedding = self._semantic_model.encode(
@@ -632,10 +644,9 @@ class ReadOnlyMemoryTools:
             normalize_embeddings=True,
             device=self._semantic_runtime["device"],
         )
-        scores = self._semantic_embeddings @ np.asarray(
-            query_embedding,
-            dtype=np.float32,
-        )
+        scores = semantic_scores(self._semantic_embeddings, query_embedding)
+        if scores is None:
+            return []
         ranked: list[tuple[float, _MemoryChunk]] = []
         for index, candidate_id in enumerate(self._semantic_ids):
             chunk = self._chunks[candidate_id]
@@ -739,8 +750,8 @@ class ReadOnlyMemoryTools:
         model_name: str,
         device: str,
     ) -> tuple[Any, str, float]:
-        if device not in {"auto", "cpu", "cuda"}:
-            raise ValueError("device must be auto, cpu, or cuda")
+        if device not in {"auto", "cpu", "cuda", ON_DEMAND}:
+            raise ValueError("device must be auto, cpu, cuda, or on_demand")
         try:
             import torch
             from sentence_transformers import CrossEncoder
@@ -750,6 +761,9 @@ class ReadOnlyMemoryTools:
             ) from exc
 
         resolved_device = device
+        runtime = self._gpu_runtime if device == ON_DEMAND else None
+        if device == ON_DEMAND and runtime is None:
+            resolved_device = "cpu"
         if device == "auto":
             resolved_device = "cuda" if torch.cuda.is_available() else "cpu"
         if resolved_device == "cuda" and not torch.cuda.is_available():
@@ -764,13 +778,21 @@ class ReadOnlyMemoryTools:
 
         self.model_cache_dir.mkdir(parents=True, exist_ok=True)
         started = datetime.now().timestamp()
-        model = CrossEncoder(
-            model_name,
-            num_labels=1,
-            max_length=512,
-            device=resolved_device,
-            activation_fn=torch.nn.Identity(),
-            cache_folder=str(self.model_cache_dir),
+
+        def load_model() -> Any:
+            return CrossEncoder(
+                model_name,
+                num_labels=1,
+                max_length=512,
+                device="cpu" if runtime is not None else resolved_device,
+                activation_fn=torch.nn.Identity(),
+                cache_folder=str(self.model_cache_dir),
+            )
+
+        model = (
+            runtime.model("reranker", model_name, load_model)
+            if runtime is not None
+            else load_model()
         )
         load_seconds = datetime.now().timestamp() - started
         self._reranker_model = model
@@ -808,6 +830,9 @@ class ReadOnlyMemoryTools:
             ) from exc
 
         resolved_device = device
+        runtime = self._gpu_runtime if device == ON_DEMAND else None
+        if device == ON_DEMAND and runtime is None:
+            resolved_device = "cpu"
         if device == "auto":
             resolved_device = "cuda" if torch.cuda.is_available() else "cpu"
         if resolved_device == "cuda" and not torch.cuda.is_available():
@@ -841,10 +866,20 @@ class ReadOnlyMemoryTools:
             model = self._semantic_model
         else:
             model_started = datetime.now().timestamp()
-            model = SentenceTransformer(
-                model_name,
-                cache_folder=str(model_dir),
-                device=resolved_device,
+
+            def load_model() -> Any:
+                if runtime is not None or resolved_device == "cpu":
+                    return cpu_embedding_model(model_name, model_dir)
+                return SentenceTransformer(
+                    model_name,
+                    cache_folder=str(model_dir),
+                    device=resolved_device,
+                )
+
+            model = (
+                runtime.model("embedding", model_name, load_model)
+                if runtime is not None
+                else load_model()
             )
             model_seconds = datetime.now().timestamp() - model_started
 
@@ -874,17 +909,18 @@ class ReadOnlyMemoryTools:
         build_seconds = 0.0
         if embeddings is None:
             build_started = datetime.now().timestamp()
-            embeddings = np.asarray(
-                model.encode(
-                    [self._semantic_context[item] for item in ids],
-                    batch_size=64,
-                    show_progress_bar=False,
-                    convert_to_numpy=True,
-                    normalize_embeddings=True,
-                    device=resolved_device,
-                ),
-                dtype=np.float32,
-            )
+            with runtime.cpu_only() if runtime is not None else nullcontext():
+                embeddings = np.asarray(
+                    model.encode(
+                        [self._semantic_context[item] for item in ids],
+                        batch_size=64,
+                        show_progress_bar=False,
+                        convert_to_numpy=True,
+                        normalize_embeddings=True,
+                        device="cpu" if runtime is not None else resolved_device,
+                    ),
+                    dtype=np.float32,
+                )
             build_seconds = datetime.now().timestamp() - build_started
             temporary_index = index_dir / f"{safe_scope}.tmp.npz"
             temporary_metadata = index_dir / f"{safe_scope}.tmp.json"

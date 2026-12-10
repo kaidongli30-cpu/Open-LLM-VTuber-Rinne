@@ -23,8 +23,11 @@ from .tts_manager import TTSTaskManager
 from .tool_call_feedback import ToolCallFeedbackManager
 from ..chat_history_manager import store_message
 from .attention_slot import (
-    CARD_INSTRUCTION_END, CARD_INSTRUCTION_START, SceneCardStore,
-    build_response_reminder, render_previous_card,
+    CARD_INSTRUCTION_END,
+    CARD_INSTRUCTION_START,
+    SceneCardStore,
+    build_response_reminder,
+    render_previous_card,
 )
 from ..data_paths import character_history_root
 from ..service_context import ServiceContext
@@ -48,9 +51,14 @@ from ..memory.today_history_loader import TodayHistoryLoader
 from ..memory.today_summary_runtime import request_today_summary
 from ..memory.long_term_archive import select_long_term_memories
 from ..memory.layer2_context import load_current_layer2_context
+from ..memory.turn_memory_refresh import (
+    refresh_recent_memory_for_turn,
+    load_layer2_for_turn,
+)
 from ..memory.mandatory_response_rules import load_mandatory_response_rules
 from ..memory.scene_state import SceneStateStore, correct_scene_conflicts
 from ..memory.trial_log import write_memory_trial_record
+from ..memory.flash_recall import RecallDecision, recall_for_turn
 from ..privacy_logging import mapping_log_fields, text_log_fields
 from ..video_analysis import analyze_video_attachments, settings_from_character_config
 
@@ -196,7 +204,10 @@ def _relay_call_counts(agent, traces, route=None):
     started = sum(row.get("event") == "request_started" for row in traces)
     return {
         "reply_requests": int(started) if started and route != "official" else -1,
-        "question_judge": sum(int(check.calls) for check in getattr(agent, "_question_checks_this_reply", [])),
+        "question_judge": sum(
+            int(check.calls)
+            for check in getattr(agent, "_question_checks_this_reply", [])
+        ),
         "question_skipped": int(local.get("question_skipped", 0)),
         "rewrite": int(local.get("rewrite", 0)),
         "removed_questions": int(local.get("removed_questions", 0)),
@@ -205,6 +216,20 @@ def _relay_call_counts(agent, traces, route=None):
         "check_first_total": int(stats.get("first_model_calls", 0)),
         "check_second_total": int(stats.get("second_model_calls", 0)),
     }
+
+
+async def _prepare_long_term_retrieval(context, arguments, *, memory_day):
+    """Wait for shared cold startup before the tool starts its retrieval clock."""
+    bounded_arguments, _ = apply_long_term_cutoff(arguments, memory_day=memory_day)
+    if bounded_arguments is None:
+        # Recent diary reads do not use the local vector/re-ranking models.
+        return
+    service = getattr(context, "live_memory_retrieval_service", None)
+    wait_ready = getattr(service, "wait_ready", None)
+    if callable(wait_ready):
+        if not getattr(service, "is_ready", False):
+            logger.info("[长期记忆] 等待后台检索模型准备完成；此段等待不计入检索时限。")
+        await wait_ready()
 
 
 async def process_single_conversation(
@@ -235,6 +260,7 @@ async def process_single_conversation(
         str: Complete response text
     """
     metadata = dict(metadata or {})
+    metadata.pop("flash_recall_card", None)
     if attachments:
         metadata.setdefault("file_attachments", attachments)
     request_started_perf = float(
@@ -320,7 +346,9 @@ async def process_single_conversation(
         getattr(basic_memory_config, "scene_memory_enabled", False)
     )
     scene_store = SceneStateStore(history_root) if scene_memory_enabled else None
-    response_reminder_enabled = bool(getattr(basic_memory_config, "response_reminder_enabled", False))
+    response_reminder_enabled = bool(
+        getattr(basic_memory_config, "response_reminder_enabled", False)
+    )
     scene_card_enabled = bool(getattr(basic_memory_config, "scene_card_enabled", False))
     scene_card_position = getattr(basic_memory_config, "scene_card_position", "end")
     card_store = SceneCardStore(history_root) if scene_card_enabled else None
@@ -330,26 +358,67 @@ async def process_single_conversation(
     scene_deltas: list[dict[str, Any]] = []
 
     try:
+        # Freeze disk-backed memory at this turn's boundary. A completed worker
+        # can affect the next turn, never a tool continuation of this turn.
+        try:
+            await refresh_recent_memory_for_turn(
+                context,
+                history_root,
+                reference_time=datetime.fromisoformat(request_received_at),
+            )
+        except (OSError, UnicodeError, ValueError) as exc:
+            logger.warning(
+                "[近期记忆] 本轮刷新失败，保留已加载上下文：{}", type(exc).__name__
+            )
+        layer2_settings = context.character_config.layer2_memory_generation
+        if layer2_settings.enabled and layer2_settings.inject_into_conversation:
+            layer2_result = await load_layer2_for_turn(
+                context,
+                history_root,
+                loader=load_current_layer2_context,
+            )
+            layer2_context = layer2_result.context
+            layer2_diagnostics = layer2_result.diagnostics
+            if layer2_context:
+                metadata["layer2_user_background"] = layer2_context
+            elif layer2_diagnostics.get("status") == "invalid":
+                logger.warning(
+                    "[第二层记忆] 当前发布未通过完整性校验，本轮继续使用"
+                    "其余记忆且不注入损坏背景："
+                    f"{layer2_diagnostics.get('error', 'unknown')}"
+                )
         await send_conversation_start_signals(monitored_websocket_send)
         logger.info(f"New Conversation Chain {session_emoji} started!")
+        try:
+            from ..media_naming.worker import mark_conversation
+
+            mark_conversation()
+        except Exception as exc:
+            logger.warning("[相册起名] 对话时间记录失败：{}", type(exc).__name__)
 
         input_text = await process_user_input(
             user_input,
             context.asr_engine,
             monitored_websocket_send,
             attachments,
+            conf_uid=context.character_config.conf_uid,
         )
         route_runtime = getattr(context.agent_engine, "_official_route_runtime", None)
-        if route_runtime is not None and route_runtime.parse_command(input_text) is not None:
+        if (
+            route_runtime is not None
+            and route_runtime.parse_command(input_text) is not None
+        ):
             metadata["official_route_command"] = True
             metadata["skip_history"] = True
             metadata["skip_memory"] = True
             confirmation = await route_runtime.handle_command(input_text, metadata)
             if confirmation is not None:
                 full_response = confirmation
-                await monitored_websocket_send(json.dumps(
-                    {"type": "full-text", "text": confirmation}, ensure_ascii=False
-                ))
+                await monitored_websocket_send(
+                    json.dumps(
+                        {"type": "full-text", "text": confirmation}, ensure_ascii=False
+                    )
+                )
                 return confirmation
         metadata["request_received_at"] = request_received_at
         metadata["official_route_has_media"] = bool(images or attachments)
@@ -402,21 +471,6 @@ async def process_single_conversation(
                 # The warning is intentionally content-free; the next turn retries
                 # the shared store.
                 logger.warning(f"[当前场景] 读取或写入失败，本轮跳过场景更新：{exc}")
-        layer2_settings = context.character_config.layer2_memory_generation
-        if layer2_settings.enabled and layer2_settings.inject_into_conversation:
-            layer2_result = await asyncio.to_thread(
-                load_current_layer2_context, history_root
-            )
-            layer2_context = layer2_result.context
-            layer2_diagnostics = layer2_result.diagnostics
-            if layer2_context:
-                metadata["layer2_user_background"] = layer2_context
-            elif layer2_diagnostics.get("status") == "invalid":
-                logger.warning(
-                    "[第二层记忆] 当前发布未通过完整性校验，本轮继续使用"
-                    "其余记忆且不注入损坏背景："
-                    f"{layer2_diagnostics.get('error', 'unknown')}"
-                )
         mandatory_rules_result = await asyncio.to_thread(
             load_mandatory_response_rules, history_root
         )
@@ -424,11 +478,6 @@ async def process_single_conversation(
         mandatory_response_rules_diagnostics = mandatory_rules_result.diagnostics
         if mandatory_response_rules:
             metadata["mandatory_response_rules"] = mandatory_response_rules
-            logger.info(
-                "[最高回复方式] 已加载：chars={}，sha256={}",
-                mandatory_response_rules_diagnostics.get("character_count", 0),
-                mandatory_response_rules_diagnostics.get("sha256", "unknown"),
-            )
         elif mandatory_response_rules_diagnostics.get("status") == "invalid":
             logger.error(
                 "[最高回复方式] 文件无效，本轮未注入：{}",
@@ -442,12 +491,19 @@ async def process_single_conversation(
                 else:
                     logger.warning("[贴身提醒] 回复方式第 7 条不存在，本轮跳过")
             if card_store is not None:
-                previous_card = await asyncio.to_thread(card_store.load_fresh, datetime.fromisoformat(request_received_at))
+                previous_card = await asyncio.to_thread(
+                    card_store.load_fresh, datetime.fromisoformat(request_received_at)
+                )
                 if previous_card is not None:
                     card_injected_written_at = previous_card["written_at"]
-                    metadata["scene_card_previous_text"] = render_previous_card(previous_card["card_lines"], card_injected_written_at)
-                    logger.info("[场景卡片] 已放入上一轮卡片：written_at={}", card_injected_written_at)
-                metadata["scene_card_instruction"] = CARD_INSTRUCTION_START if scene_card_position == "start" else CARD_INSTRUCTION_END
+                    metadata["scene_card_previous_text"] = render_previous_card(
+                        previous_card["card_lines"], card_injected_written_at
+                    )
+                metadata["scene_card_instruction"] = (
+                    CARD_INSTRUCTION_START
+                    if scene_card_position == "start"
+                    else CARD_INSTRUCTION_END
+                )
         retrieval_config = context.character_config.agent_config.agent_settings.basic_memory_agent.long_term_memory_retrieval
         trial_log_enabled = bool(retrieval_config.trial_logging)
         llm = getattr(context.agent_engine, "_llm", None)
@@ -471,7 +527,9 @@ async def process_single_conversation(
             "localhost:11434" in llm_base_url or "127.0.0.1:11434" in llm_base_url
         )
         skip_retrieval = bool(metadata.get("proactive_speak")) or is_local_ollama
-        recall_policy = classify_long_term_recall_policy(input_text)
+        recall_policy = classify_long_term_recall_policy(
+            input_text, history=getattr(context.agent_engine, "_memory", ()) or ()
+        )
 
         if (
             retrieval_config.enabled
@@ -593,7 +651,9 @@ async def process_single_conversation(
                                 "time_range_confidence", "none"
                             ),
                             time_range_basis=arguments.get("time_range_basis", ""),
-                            time_range_type=arguments.get("time_range_type", "recorded"),
+                            time_range_type=arguments.get(
+                                "time_range_type", "recorded"
+                            ),
                             recorded_before=arguments.get("recorded_before"),
                         )
                     else:
@@ -608,7 +668,9 @@ async def process_single_conversation(
                                 "time_range_confidence", "none"
                             ),
                             time_range_basis=arguments.get("time_range_basis", ""),
-                            time_range_type=arguments.get("time_range_type", "recorded"),
+                            time_range_type=arguments.get(
+                                "time_range_type", "recorded"
+                            ),
                             recorded_before=arguments.get("recorded_before"),
                         )
                     hidden_memory_context = retrieval_result.hidden_context
@@ -678,11 +740,17 @@ async def process_single_conversation(
                         diagnostics=retrieval_diagnostics,
                     )
 
+            async def prepare_long_term_memory_tool(arguments):
+                await _prepare_long_term_retrieval(
+                    context, arguments, memory_day=current_memory_day
+                )
+
             memory_tool = CloudLongTermMemoryTool(
                 run_long_term_memory_tool,
                 turn_started_perf=request_started_perf,
                 recall_policy=recall_policy,
                 max_retrieval_seconds=retrieval_config.max_retrieval_seconds,
+                prepare_handler=prepare_long_term_memory_tool,
             )
             metadata["long_term_memory_tool"] = memory_tool
             retrieval_diagnostics = {
@@ -704,6 +772,22 @@ async def process_single_conversation(
                 "recall_policy": recall_policy.value,
             }
 
+        flash_recall = RecallDecision("skipped", "disabled")
+        if retrieval_config.enabled and getattr(
+            retrieval_config, "flash_recall_enabled", False
+        ):
+            flash_recall = await asyncio.to_thread(
+                recall_for_turn,
+                history_root,
+                context.character_config,
+                metadata,
+                input_text,
+                request_received_at,
+                history_uid=context.history_uid,
+            )
+            if flash_recall.prompt is not None:
+                metadata["flash_recall_card"] = flash_recall.prompt
+
         batch_input = create_batch_input(
             input_text=input_text,
             images=images,
@@ -724,7 +808,7 @@ async def process_single_conversation(
         if skip_history:
             logger.debug("Skipping storing user input to history (proactive speak)")
 
-        logger.info("User input: {}", text_log_fields(input_text))
+        logger.info("User input: {}", input_text)
         if images:
             logger.info(f"With {len(images)} images")
 
@@ -822,9 +906,17 @@ async def process_single_conversation(
             client_uid=client_uid,
         )
 
-        if card_store is not None and not metadata.get("proactive_speak") and metadata.get("_scene_card_new"):
-            await asyncio.to_thread(card_store.save, metadata["_scene_card_new"], datetime.now().astimezone(), str(metadata.get("source_channel", "desktop")))
-            logger.info("[场景卡片] 已写下本轮卡片：status={}", metadata.get("_scene_card_status"))
+        if (
+            card_store is not None
+            and not metadata.get("proactive_speak")
+            and metadata.get("_scene_card_new")
+        ):
+            await asyncio.to_thread(
+                card_store.save,
+                metadata["_scene_card_new"],
+                datetime.now().astimezone(),
+                str(metadata.get("source_channel", "desktop")),
+            )
 
         scene_deltas = metadata.get("_scene_deltas")
         if (
@@ -845,7 +937,11 @@ async def process_single_conversation(
                 except Exception as exc:
                     logger.warning(f"[当前场景] 保存凛祢场景更新失败：{exc}")
 
-        if context.history_uid and full_response and not metadata.get("official_route_command"):
+        if (
+            context.history_uid
+            and full_response
+            and not metadata.get("official_route_command")
+        ):
             store_message(
                 conf_uid=context.character_config.conf_uid,
                 history_uid=context.history_uid,
@@ -858,19 +954,27 @@ async def process_single_conversation(
             try:
                 request_today_summary(history_root, context.character_config)
             except Exception as exc:
-                logger.warning("[今日摘要] 后台调度失败：{}；不影响本轮回复", type(exc).__name__)
+                logger.warning(
+                    "[今日摘要] 后台调度失败：{}；不影响本轮回复", type(exc).__name__
+                )
         if (
             metadata.get("source_channel") == "qq"
             and output_mode is ConversationOutputMode.TEXT_ONLY
             and full_response.strip()
             and not metadata.get("official_route_command")
         ):
-            await monitored_websocket_send(json.dumps({
-                "type": "private-reply-route",
-                "route": metadata.get("route", "relay"),
-                "reason": metadata.get("route_reason", "unknown"),
-                "completed_at": datetime.now().astimezone().isoformat(timespec="seconds"),
-            }))
+            await monitored_websocket_send(
+                json.dumps(
+                    {
+                        "type": "private-reply-route",
+                        "route": metadata.get("route", "relay"),
+                        "reason": metadata.get("route_reason", "unknown"),
+                        "completed_at": datetime.now()
+                        .astimezone()
+                        .isoformat(timespec="seconds"),
+                    }
+                )
+            )
         return full_response
 
     except asyncio.CancelledError:
@@ -916,11 +1020,16 @@ async def process_single_conversation(
                     "status": "not_requested",
                     "cloud_tool": memory_tool_snapshot,
                 }
-        if trial_log_enabled and not metadata.get("proactive_speak") and not metadata.get("official_route_command"):
+        if (
+            trial_log_enabled
+            and not metadata.get("proactive_speak")
+            and not metadata.get("official_route_command")
+        ):
             trial_record = {
                 "trial_record_version": 2,
                 "turn_id": str(uuid.uuid4()),
                 "request_received_at": request_received_at,
+                "flash_recall": flash_recall.trial_fields(),
                 "completed_at": datetime.now().astimezone().isoformat(),
                 "user_input": input_text,
                 "timing": {
@@ -982,8 +1091,23 @@ async def process_single_conversation(
                     metadata.get("qq_reply_format") or {},
                     saved_line_breaks=full_response.count("\n"),
                 )
-            trial_record.update({key: metadata.get(key) for key in (
-                "route", "route_reason", "provider", "fallback_from", "fallback_reason", "official_usd", "gate_lines", "official_request_sha256", "official_check_seconds")})
+            trial_record.update(
+                {
+                    key: metadata.get(key)
+                    for key in (
+                        "route",
+                        "route_reason",
+                        "provider",
+                        "fallback_from",
+                        "fallback_reason",
+                        "official_usd",
+                        "gate_lines",
+                        "official_request_sha256",
+                        "official_check_seconds",
+                        "budget_decisions",
+                    )
+                }
+            )
             try:
                 path = await asyncio.to_thread(
                     write_memory_trial_record, history_root, trial_record

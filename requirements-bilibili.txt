@@ -8,6 +8,7 @@ edge-tts==7.2.3
 fastapi==0.118.0
 groq==0.32.0
 httpx==0.28.1
+jieba==0.42.1
 langdetect==1.0.9
 letta-client==0.1.324
 loguru==0.7.3

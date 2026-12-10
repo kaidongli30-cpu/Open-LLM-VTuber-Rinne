@@ -3,9 +3,10 @@
 from ruamel.yaml import YAML
 from src.open_llm_vtuber.config_manager.utils import load_text_file_with_guess_encoding
 import os
+from src.open_llm_vtuber.data_paths import config_path, data_path
 
-USER_CONF = "conf.yaml"
-BACKUP_CONF = "conf.yaml.backup"
+USER_CONF = str(config_path())
+BACKUP_CONF = str(data_path("conf.yaml.backup"))
 
 ZH_DEFAULT_CONF = "config_templates/conf.ZH.default.yaml"
 EN_DEFAULT_CONF = "config_templates/conf.default.yaml"

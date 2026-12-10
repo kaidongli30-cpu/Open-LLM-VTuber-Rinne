@@ -25,6 +25,7 @@ from .content_check import fingerprint
 from .checks_deadline import is_pending, check_deadline, check_scope
 from .gate import OfficialContentBlocked
 from .program_text import schema_texts
+from .images import native_image
 
 
 class OfficialRouteFailure(RuntimeError):
@@ -135,6 +136,41 @@ class GuardedOfficialClient(OfficialAsyncLLM):
         self._safe_prefix = deepcopy(messages)
         self._initial_request_pending = True
 
+    def budget_payload(self, payload):
+        return deepcopy(payload)
+
+    async def count_budget_tokens(self, payload):
+        # Routing calls this only after its complete cached final gate passed.
+        fields = {
+            key: payload[key]
+            for key in (
+                "model",
+                "messages",
+                "system",
+                "tools",
+                "tool_choice",
+                "thinking",
+            )
+            if key in payload
+        }
+        extra = {key: payload[key] for key in ("output_config",) if key in payload}
+        if not fields.get("messages"):
+            # The real endpoint rejects an empty messages list. Subtract the
+            # same minimal message's baseline to count tools+system alone.
+            fields["messages"] = [dict(role="user", content=".")]
+            baseline = {
+                key: value
+                for key, value in fields.items()
+                if key in {"model", "messages", "thinking"}
+            }
+            combined, empty = await asyncio.gather(
+                self.client.messages.count_tokens(**fields, extra_body=extra),
+                self.client.messages.count_tokens(**baseline, extra_body=extra),
+            )
+            return max(0, combined.input_tokens - empty.input_tokens)
+        result = await self.client.messages.count_tokens(**fields, extra_body=extra)
+        return result.input_tokens
+
     def checked_tool_continuation(self):
         """Reuse only the final-gate-approved tool tail across providers."""
         if self._bound_view is None:
@@ -153,6 +189,22 @@ class GuardedOfficialClient(OfficialAsyncLLM):
                 ]
         return [message for message in tail if message.get("content")]
 
+    def _set_tool_result_kinds(self, messages):
+        memory_names = getattr(self, "memory_tool_names", None)
+        self._external_result_ids = {
+            block["id"]
+            for message in messages
+            for block in (
+                message.get("content")
+                if isinstance(message.get("content"), list)
+                else []
+            )
+            if isinstance(block, dict)
+            and block.get("type") == "tool_use"
+            and memory_names is not None
+            and block.get("name") not in memory_names
+        }
+
     async def _prepare_bound(self, messages, system, tools):
         _, fixed_system, fixed_tools = self._bound_view
         allowed = {t["name"]: t for t in fixed_tools or []}
@@ -167,6 +219,7 @@ class GuardedOfficialClient(OfficialAsyncLLM):
         ):
             raise OfficialRouteFailure("gate_blocked")
         additions = deepcopy(messages[len(self._raw_prefix) :])
+        self._set_tool_result_kinds(messages)
         if self._uses_tool_projection():
             await self._prepare_tool_additions(additions)
         else:
@@ -290,8 +343,11 @@ class GuardedOfficialClient(OfficialAsyncLLM):
         content = owner.get(field, "")
         if isinstance(content, str):
             if tool_result:
-                texts.append(content)
-                slots.append((owner, field))
+                if tool_result == "external":
+                    structures.append(content)
+                else:
+                    texts.append(content)
+                    slots.append((owner, field))
             return
         if not isinstance(content, list):
             raise OfficialRouteFailure("content_blocked")
@@ -304,21 +360,39 @@ class GuardedOfficialClient(OfficialAsyncLLM):
                 continue
             if kind == "tool_result":
                 self._collect_tool_content(
-                    block, "content", texts, slots, structures, tool_result=True
+                    block,
+                    "content",
+                    texts,
+                    slots,
+                    structures,
+                    tool_result="external"
+                    if block.get("tool_use_id")
+                    in getattr(self, "_external_result_ids", set())
+                    else True,
                 )
                 structures.append(self.gate._block_metadata(block, kind))
             elif kind == "text":
                 if not isinstance(block.get("text", ""), str):
                     raise OfficialRouteFailure("content_blocked")
                 if tool_result:
-                    texts.append(block.get("text", ""))
-                    slots.append((block, "text"))
+                    if tool_result == "external":
+                        structures.append(block.get("text", ""))
+                    else:
+                        texts.append(block.get("text", ""))
+                        slots.append((block, "text"))
                 structures.append(self.gate._block_metadata(block, kind))
             elif kind == "tool_use":
                 structures.extend(
                     value if key.startswith("argument:") else {key: value}
                     for key, value in self.gate._block_metadata(block, kind).items()
                 )
+            elif kind in {"image", "image_url"}:
+                try:
+                    image = native_image(block)
+                except (ValueError, TypeError):
+                    raise OfficialRouteFailure("content_blocked") from None
+                block.clear()
+                block.update(image)
             else:
                 raise OfficialRouteFailure("content_blocked")
 
@@ -351,6 +425,11 @@ class GuardedOfficialClient(OfficialAsyncLLM):
         structure_texts = list(
             dict.fromkeys(text for text in schema_texts(structures) if text.strip())
         )
+        if getattr(self, "_external_result_ids", set()) and not texts:
+            # External evidence, filenames and tool arguments must remain exact.
+            # They are checked, never rewritten as autobiographical memories.
+            await self._check_structure(structures)
+            return
         if not texts and not structure_texts:
             return
         # One Opus batch covers all new retrieved text AND immutable arguments/
@@ -383,6 +462,9 @@ class GuardedOfficialClient(OfficialAsyncLLM):
             # Only retrieved memory content may be substituted. User/assistant
             # speech stays intact and the final gate can reject it wholesale.
             if tool_result:
+                if tool_result == "external":
+                    await self._check_structure(content)
+                    return content
                 with check_scope("tool_results"):
                     return await self._clean_text(content)
             return content
@@ -402,7 +484,12 @@ class GuardedOfficialClient(OfficialAsyncLLM):
                 continue
             if kind == "tool_result":
                 block["content"] = await self._clean_content(
-                    block.get("content", ""), tool_result=True, structures=pending
+                    block.get("content", ""),
+                    structures=pending,
+                    tool_result="external"
+                    if block.get("tool_use_id")
+                    in getattr(self, "_external_result_ids", set())
+                    else True,
                 )
                 pending.append(self.gate._block_metadata(block, kind))
             elif kind == "text":
@@ -410,8 +497,11 @@ class GuardedOfficialClient(OfficialAsyncLLM):
                 if not isinstance(text, str):
                     raise OfficialRouteFailure("content_blocked")
                 if tool_result:
-                    with check_scope("tool_results"):
-                        block["text"] = await self._clean_text(text)
+                    if tool_result == "external":
+                        await self._check_structure(text)
+                    else:
+                        with check_scope("tool_results"):
+                            block["text"] = await self._clean_text(text)
                 # This branch has validated the exact protocol tag. Only
                 # extra/variable metadata need classification; the final
                 # RequestGate independently validates the complete block.
@@ -421,6 +511,11 @@ class GuardedOfficialClient(OfficialAsyncLLM):
                     value if key.startswith("argument:") else {key: value}
                     for key, value in self.gate._block_metadata(block, kind).items()
                 )
+            elif kind in {"image", "image_url"}:
+                try:
+                    block = native_image(block)
+                except (ValueError, TypeError):
+                    raise OfficialRouteFailure("content_blocked") from None
             else:
                 # Unknown structures/media are not assumed to be safe JSON.
                 raise OfficialRouteFailure("content_blocked")
@@ -430,6 +525,7 @@ class GuardedOfficialClient(OfficialAsyncLLM):
         return result
 
     async def _prepare(self, messages, system, tools):
+        self._set_tool_result_kinds(messages)
         clean_system = await self._clean_system(
             system if system is not None else (self.system or "")
         )
@@ -491,8 +587,11 @@ class GuardedOfficialClient(OfficialAsyncLLM):
         self.usage_rows.append(deepcopy(row))
         super()._write_ledger(row)
 
-    async def chat_completion(self, messages, system=None, tools=None):
+    async def chat_completion(
+        self, messages, system=None, tools=None, *, cache_ttl=None
+    ):
         started = monotonic()
+        cache_kwargs = {} if cache_ttl is None else {"cache_ttl": cache_ttl}
         context = {
             "failure": "",
             "check_seconds": 0.0,
@@ -539,16 +638,19 @@ class GuardedOfficialClient(OfficialAsyncLLM):
                     )
                     result = await self._checking(
                         lambda: self.gate.check(
-                            self.build_wire_request(*prepared), cached_only=True
+                            self.build_wire_request(*prepared, **cache_kwargs),
+                            cached_only=True,
                         )
                         if getattr(self.checker, "single_safety_pass", False)
-                        else self.gate.check(self.build_wire_request(*prepared))
+                        else self.gate.check(
+                            self.build_wire_request(*prepared, **cache_kwargs)
+                        )
                     )
                     if not result.allowed:
                         raise OfficialRouteFailure(
                             "check_failed" if result.pending else "gate_blocked"
                         )
-            stream = super().chat_completion(*prepared).__aiter__()
+            stream = super().chat_completion(*prepared, **cache_kwargs).__aiter__()
             # Gate checking is still before dispatch. Start the official wait
             # clock after its budgeted work, not at foreground routing start.
             while True:
@@ -563,19 +665,8 @@ class GuardedOfficialClient(OfficialAsyncLLM):
                             gate_wait.cancel()
                             with suppress(asyncio.CancelledError):
                                 await gate_wait
-                    remaining = (
-                        self.first_text_timeout_seconds
-                        - (monotonic() - context["gate_finished"])
-                        if context["gate_finished"] is not None
-                        else self.first_text_timeout_seconds
-                    )
-                    done, _ = await asyncio.wait({task}, timeout=max(0.0, remaining))
-                    if not done:
-                        context["failure"] = "timeout"
-                        task.cancel()
-                        with suppress(asyncio.CancelledError, Exception):
-                            await task
-                        raise OfficialRouteFailure("timeout")
+                    # Keep waiting on this original task; never retry on a local timer.
+                    await asyncio.wait({task})
                     try:
                         event = task.result()
                     except StopAsyncIteration:

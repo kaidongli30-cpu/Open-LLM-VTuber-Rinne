@@ -49,10 +49,13 @@ class ModelProfile:
             raise ValueError("unsupported_effort")
 
     def usage_cost(self, usage: Mapping[str, Any]) -> float:
+        write = usage.get("cache_creation_input_tokens", 0) or 0
+        write_1h = usage.get("cache_creation_1h_input_tokens", 0) or 0
         return (
             (usage.get("input_tokens", 0) or 0) * self.input_usd
             + (usage.get("output_tokens", 0) or 0) * self.output_usd
-            + (usage.get("cache_creation_input_tokens", 0) or 0) * self.cache_write_usd
+            + (write - write_1h) * self.cache_write_usd
+            + write_1h * self.input_usd * 2
             + (usage.get("cache_read_input_tokens", 0) or 0) * self.cache_read_usd
         ) / 1_000_000
 

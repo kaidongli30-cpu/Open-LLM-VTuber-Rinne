@@ -152,6 +152,7 @@ class AsyncLLM(StatelessLLMInterface):
         upstream_max_attempts: int = 2,
         proxy_url: str | None = None,
         empty_stream_recovery: bool = True,
+        thinking: bool | None = None,
     ):
         """
         Initializes an instance of the `AsyncLLM` class.
@@ -167,6 +168,7 @@ class AsyncLLM(StatelessLLMInterface):
         self.base_url = base_url
         self.model = model
         self.temperature = temperature
+        self.thinking = thinking
         self.max_concurrent_requests = max(1, int(max_concurrent_requests))
         self.min_request_interval_seconds = max(
             0.0, float(min_request_interval_seconds)
@@ -236,6 +238,16 @@ class AsyncLLM(StatelessLLMInterface):
             f"upstream_max_attempts={self.upstream_max_attempts}, "
             f"proxy_enabled={bool(proxy_url)}"
         )
+
+    def _thinking_request_kwargs(self) -> dict[str, Any]:
+        thinking = getattr(self, "thinking", None)
+        if thinking is None:
+            return {}
+        return {
+            "extra_body": {
+                "thinking": {"type": "enabled" if thinking else "disabled"}
+            }
+        }
 
     def set_trace_sink(
         self,
@@ -494,6 +506,12 @@ class AsyncLLM(StatelessLLMInterface):
                         "elapsed_seconds": elapsed,
                     }
                 )
+                self._emit_trace({
+                    "event": "upstream_failed_attempt",
+                    "trace_request_id": trace_request_id,
+                    "attempt": attempt,
+                    "will_retry": attempt < max_attempts,
+                })
                 await self._close_stream_after_failed_attempt(stream)
                 if attempt < max_attempts:
                     logger.error(
@@ -525,6 +543,12 @@ class AsyncLLM(StatelessLLMInterface):
                     isinstance(exc, APIConnectionError)
                     or status_code in retryable_statuses
                 )
+                self._emit_trace({
+                    "event": "upstream_failed_attempt",
+                    "trace_request_id": trace_request_id,
+                    "attempt": attempt,
+                    "will_retry": attempt < max_attempts and retryable_error,
+                })
                 if attempt < max_attempts and retryable_error:
                     logger.warning(
                         "[LLM upstream] retryable status {} before response data; "
@@ -707,6 +731,7 @@ class AsyncLLM(StatelessLLMInterface):
                             "temperature": self.temperature,
                             "tools": available_tools,
                             "tool_choice": tool_choice,
+                            **self._thinking_request_kwargs(),
                         },
                         trace_request_id=trace_request_id,
                     )
@@ -901,6 +926,7 @@ class AsyncLLM(StatelessLLMInterface):
                             temperature=self.temperature,
                             tools=NOT_GIVEN,
                             tool_choice=NOT_GIVEN,
+                            **self._thinking_request_kwargs(),
                         )
                         forced_usage = getattr(forced_response, "usage", None)
                         if forced_usage is not None:
@@ -1031,6 +1057,11 @@ class AsyncLLM(StatelessLLMInterface):
                                     "Timed out after 5 seconds while closing an empty provider stream."
                                 )
                             stream = None
+                        self._emit_trace({
+                            "event": "empty_response_recovery",
+                            "trace_request_id": trace_request_id,
+                            "request_index": trace_request_index,
+                        })
                         fallback_response = await self.client.chat.completions.create(
                             messages=messages_with_system,
                             model=self.model,
@@ -1038,6 +1069,7 @@ class AsyncLLM(StatelessLLMInterface):
                             temperature=self.temperature,
                             tools=available_tools,
                             tool_choice=tool_choice,
+                            **self._thinking_request_kwargs(),
                         )
                         fallback_usage = getattr(fallback_response, "usage", None)
                         if fallback_usage is not None:

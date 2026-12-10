@@ -13,6 +13,28 @@ from .server_registry import ServerRegistry
 from ..privacy_logging import text_log_fields
 
 DEFAULT_TIMEOUT = timedelta(seconds=30)
+LIBRARY_STARTUP_TIMEOUT = timedelta(seconds=120)
+
+
+class _StartupClientSession(ClientSession):
+    """Give cold native imports time without lengthening normal tool requests."""
+
+    def __init__(self, *args, startup_timeout, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._startup_timeout = startup_timeout
+        self._initializing = False
+
+    async def initialize(self):
+        self._initializing = True
+        try:
+            return await super().initialize()
+        finally:
+            self._initializing = False
+
+    async def send_request(self, *args, **kwargs):
+        if self._initializing:
+            kwargs.setdefault("request_read_timeout_seconds", self._startup_timeout)
+        return await super().send_request(*args, **kwargs)
 
 
 class MCPClient:
@@ -45,6 +67,7 @@ class MCPClient:
         self, server_name: str
     ) -> ClientSession:
         """Gets the existing session or creates a new one."""
+        server_name = self.server_registery.resolve_server_name(server_name)
         if server_name in self.active_sessions:
             return self.active_sessions[server_name]
 
@@ -56,33 +79,57 @@ class MCPClient:
             )
 
         timeout = server.timeout if server.timeout else DEFAULT_TIMEOUT
+        startup_timeout = (
+            max(timeout, LIBRARY_STARTUP_TIMEOUT)
+            if server_name == "rinne-library"
+            else timeout
+        )
 
         server_params = StdioServerParameters(
             command=server.command, args=server.args, env=server.env, cwd=server.cwd
         )
 
+        # A failed handshake must release its subprocess before another server
+        # starts. Keep successful stacks in LIFO order for anyio cancel scopes.
+        connection_stack = AsyncExitStack()
         try:
-            stdio_transport = await self.exit_stack.enter_async_context(
+            stdio_transport = await connection_stack.enter_async_context(
                 stdio_client(server_params)
             )
             read, write = stdio_transport
 
-            session = await self.exit_stack.enter_async_context(
-                ClientSession(read, write, read_timeout_seconds=timeout)
+            session = await connection_stack.enter_async_context(
+                _StartupClientSession(
+                    read,
+                    write,
+                    read_timeout_seconds=timeout,
+                    startup_timeout=startup_timeout,
+                )
             )
             await session.initialize()
 
+            self.exit_stack.push_async_exit(connection_stack)
             self.active_sessions[server_name] = session
             logger.info(f"MCPC: Successfully connected to server '{server_name}'.")
             return session
         except Exception as e:
-            logger.exception(f"MCPC: Failed to connect to server '{server_name}': {e}")
+            await connection_stack.aclose()
+            logger.warning(
+                "[工具连接] {} 启动或握手失败（{}，限时 {}）；本次跳过。",
+                server_name,
+                type(e).__name__,
+                startup_timeout,
+            )
             raise RuntimeError(
                 f"MCPC: Failed to connect to server '{server_name}'."
             ) from e
+        except BaseException:
+            await connection_stack.aclose()
+            raise
 
     async def list_tools(self, server_name: str) -> List[Tool]:
         """List all available tools on the specified server."""
+        server_name = self.server_registery.resolve_server_name(server_name)
         # Check cache first
         if server_name in self._list_tools_cache:
             logger.debug(f"MCPC: Cache hit for list_tools on server '{server_name}'.")

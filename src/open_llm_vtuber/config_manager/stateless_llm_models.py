@@ -264,9 +264,14 @@ class DeepseekConfig(OpenAICompatibleConfig):
 
     base_url: str = Field("https://api.deepseek.com/v1", alias="base_url")
     proxy_url: str | None = Field(None, alias="proxy_url")
+    thinking: bool | None = Field(None, alias="thinking")
 
     DESCRIPTIONS: ClassVar[dict[str, Description]] = {
         **OpenAICompatibleConfig.DESCRIPTIONS,
+        "thinking": Description(
+            en="Chat thinking for DeepSeek: false turns it off (faster, cheaper), true turns it on, empty keeps DeepSeek's default.",
+            zh="聊天时 DeepSeek 要不要思考：false 关掉（更快、更省钱），true 打开，不填就照 DeepSeek 默认。",
+        ),
         "proxy_url": Description(
             en="Optional HTTP proxy used only for DeepSeek requests.",
             zh="仅用于 DeepSeek 请求的可选 HTTP 代理。",

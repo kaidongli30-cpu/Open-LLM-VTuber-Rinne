@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, Dict
 
 import httpx
 from openai import AsyncOpenAI
@@ -23,6 +24,7 @@ from ..agent.stateless_llm.request_limiter import build_backend_key
 from . import model_profiles
 from .content_check import normalized_lines
 from .record_storage import append_row
+from .images import native_image, input_image, image_identity
 from .runtime_client import (
     GuardedOfficialClient,
     OfficialRouteFailure,
@@ -33,13 +35,14 @@ from .runtime_client import (
 OPENAI_URL = "https://api.openai.com/v1"
 EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
 _HTTP_BODY = ContextVar("official_openai_http_body", default=None)
+_HTTP_COUNT_BODY = ContextVar("official_openai_count_body", default=None)
 
 
 def _canonical(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
-def request_keyword_hit(value, checker, *, field_name=False):
+def request_keyword_hit(value, checker, *, field_name=False, path=()):
     """Scan every key/value, preserving exact reviewed memory-line identities.
 
     Serializing the whole request first destroys those identities (JSON wraps
@@ -56,13 +59,22 @@ def request_keyword_hit(value, checker, *, field_name=False):
             return raw.keyword_hit(value)
         return any(checker.keyword_hit(line) for line in normalized_lines(value))
     if isinstance(value, dict):
+        if (len(path) == 4 and path[0] == "input" and path[2] in {"content", "output"}
+                and value.get("type") == "input_image"):
+            if set(value) != {"type", "detail", "image_url"} or value["detail"] != "auto":
+                return True
+            try:
+                native_image(dict(type="image_url", image_url={"url": value["image_url"]}))
+            except (ValueError, TypeError):
+                return True
+            return False
         return any(
             request_keyword_hit(key, checker, field_name=True)
-            or request_keyword_hit(child, checker)
+            or request_keyword_hit(child, checker, path=(*path, key))
             for key, child in value.items()
         )
     if isinstance(value, (list, tuple)):
-        return any(request_keyword_hit(child, checker) for child in value)
+        return any(request_keyword_hit(child, checker, path=(*path, index)) for index, child in enumerate(value))
     return False
 
 
@@ -85,8 +97,9 @@ def read_openai_api_key():
 
 
 def make_openai_sdk(api_key, *, http_client=None):
+    timeout = httpx.Timeout(connect=30.0, read=None, write=300.0, pool=300.0)
     http = http_client or httpx.AsyncClient(
-        trust_env=False, timeout=300, follow_redirects=False
+        trust_env=False, timeout=timeout, follow_redirects=False
     )
     # Empty values suppress SDK 2.15.0's environment lookups. None afterward
     # suppresses organization/project headers entirely.
@@ -97,17 +110,18 @@ def make_openai_sdk(api_key, *, http_client=None):
         project="",
         webhook_secret="",
         max_retries=0,
-        timeout=300,
+        timeout=timeout,
         http_client=http,
     )
     sdk.organization = sdk.project = sdk.webhook_secret = None
 
     async def inspect(request):
-        expected = _HTTP_BODY.get()
+        counting = str(request.url) == OPENAI_URL + "/responses/input_tokens"
+        expected = _HTTP_COUNT_BODY.get() if counting else _HTTP_BODY.get()
         if (
             expected is None
             or request.method != "POST"
-            or str(request.url) != OPENAI_URL + "/responses"
+            or str(request.url) != OPENAI_URL + ("/responses/input_tokens" if counting else "/responses")
             or json.loads(request.content) != expected
             or "openai-organization" in request.headers
             or "openai-project" in request.headers
@@ -210,6 +224,8 @@ def convert_request(claude, *, model, effort, replays):
             kind = block["type"]
             if kind == "text" and isinstance(block["text"], str):
                 result["input"].append(dict(role=role, content=block["text"]))
+            elif kind == "image" and role == "user":
+                result["input"].append(dict(role="user", content=[input_image(block)]))
             elif kind == "tool_use" and role == "assistant":
                 result["input"].append(
                     dict(
@@ -222,16 +238,18 @@ def convert_request(claude, *, model, effort, replays):
             elif kind == "tool_result" and role == "user":
                 output = block.get("content", "")
                 if isinstance(output, list):
+                    has_images = any(isinstance(b, dict) and b.get("type") == "image" for b in output)
                     if any(
                         not isinstance(b, dict)
-                        or b.get("type") != "text"
-                        or set(b) - {"type", "text", "cache_control"}
-                        or not isinstance(b.get("text"), str)
+                        or b.get("type") not in {"text", "image"}
+                        or (b.get("type") == "text" and (set(b) - {"type", "text", "cache_control"}
+                            or not isinstance(b.get("text"), str)))
                         for b in output
                     ):
                         raise ValueError("unsupported_tool_result")
-                    output = "\n".join(b["text"] for b in output)
-                if not isinstance(output, str):
+                    output = [input_image(b) if b["type"] == "image" else dict(type="input_text", text=b["text"])
+                              for b in output] if has_images else "\n".join(b["text"] for b in output)
+                if not isinstance(output, (str, list)):
                     raise ValueError("unsupported_tool_result")
                 result["input"].append(
                     dict(
@@ -341,6 +359,30 @@ def _lines(value, path=(), *, responses=False, model=None, authorized=()):
 
 def subset_check(claude, responses, replays, *, model="gpt-6.1-sol"):
     authorized = set()
+    source_images, sent_images = [], []
+    for message in claude.get("messages", []):
+        for block in message.get("content", []) if isinstance(message.get("content"), list) else []:
+            if block.get("type") == "image":
+                source_images.append(("", image_identity(block)))
+            elif block.get("type") == "tool_result" and isinstance(block.get("content"), list):
+                source_images.extend((block["tool_use_id"], image_identity(child))
+                                     for child in block["content"] if child.get("type") == "image")
+    for index, item in enumerate(responses.get("input", [])):
+        field = "output" if item.get("type") == "function_call_output" else "content"
+        blocks = item.get(field, [])
+        for number, block in enumerate(blocks if isinstance(blocks, list) else []):
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "input_image":
+                if set(block) != {"type", "image_url", "detail"} or block["detail"] != "auto":
+                    raise ValueError("invalid_image")
+                identity = image_identity(dict(type="image_url", image_url={"url": block["image_url"]}))
+                sent_images.append((item.get("call_id", ""), identity))
+                authorized.update(("input", index, field, number, key) for key in block)
+            elif field == "output" and block.get("type") == "input_text":
+                authorized.add(("input", index, field, number, "type"))
+    if source_images != sent_images:
+        raise ValueError("image_subset_mismatch")
     known = [item for output in replays.outputs.values() for item in output]
     for i, item in enumerate(responses.get("input", [])):
         if item in known:
@@ -367,6 +409,28 @@ class _PinnedGate(_BudgetedGate):
 
 
 class GuardedOpenAIClient(GuardedOfficialClient):
+    def budget_payload(self, payload):
+        body = convert_request(payload, model=self.provider_model,
+                               effort=self.openai_effort, replays=self.replays)
+        if not subset_check(payload, body, self.replays, model=self.provider_model)["passed"]:
+            raise OfficialRouteFailure("gate_blocked")
+        if request_keyword_hit(body, self.checker):
+            raise OfficialRouteFailure("gate_blocked")
+        return body
+
+    async def count_budget_tokens(self, payload):
+        fields = {key: payload[key] for key in
+                  ("model", "input", "instructions", "tools", "tool_choice", "reasoning", "text")
+                  if key in payload}
+        token = _HTTP_COUNT_BODY.set(deepcopy(fields))
+        try:
+            # SDK 2.15 predates the typed counting resource. Its authenticated
+            # post uses the same guarded HTTP client and no automatic retries.
+            result = await self.sdk.post("/responses/input_tokens", body=fields, cast_to=Dict[str, Any])
+            return result["input_tokens"]
+        finally:
+            _HTTP_COUNT_BODY.reset(token)
+
     def __init__(
         self,
         *,

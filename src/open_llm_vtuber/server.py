@@ -11,8 +11,12 @@ import hashlib
 import json
 import os
 import shutil
-from datetime import datetime, timezone
+import time
+from concurrent.futures import Future
+from datetime import date, datetime, timezone
 from pathlib import Path
+from queue import Empty
+from threading import Lock
 
 from fastapi import FastAPI
 from loguru import logger
@@ -31,9 +35,18 @@ from .service_context import ServiceContext
 from .config_manager.utils import Config
 from .background_catalog import load_background_catalog
 from .websocket_handler import WebSocketHandler
-from .memory.daily_child_events import ChildEventWorkerLaunch
+from .usage_today import get_usage_meter
+from .settings_api import SettingsAPI
+from .client_files_api import ClientFilesAPI
+from .memory import memory_status_report as memory_report
+from .memory.daily_child_event_providers import load_daily_child_event_settings
+from .memory.daily_child_events import ChildEventWorkerLaunch, default_work_root
+from .memory.idle_child_events import IdleChildEventWorker, stop_child_event_worker
 from .memory.layer2_runtime import Layer2WorkerLaunch
-from .data_paths import character_history_root
+from .memory.periodic_memory_worker import PeriodicMemoryWorker
+from .memory.recent_diary_worker import RecentDiaryWorkerLaunch
+from .data_paths import character_history_root, config_path
+from .watch_together.settings import WatchSettings
 from .rinne_renderer_profile import RinneRuntimeOutfitController
 from .memory.live_retrieval import (
     LiveMemoryRetrievalService,
@@ -111,6 +124,67 @@ class AvatarStaticFiles(CORSStaticFiles):
         return response
 
 
+class _BackgroundRetrievalService:
+    """Clone immediately; wait for shared models only inside retrieval threads."""
+
+    def __init__(self, factory, shared=None):
+        self._factory = factory
+        self._shared = shared or self
+        self._session_service = None
+        self._session_lock = Lock()
+        if shared is None:
+            self.future = Future()
+            self._retry_lock = Lock()
+            self._retry_service = None
+
+    def clone_for_session(self):
+        return type(self)(self._factory, self._shared)
+
+    async def wait_ready(self):
+        """Wait outside the retrieval budget; callers cannot cancel shared work."""
+        await asyncio.shield(asyncio.wrap_future(self._shared.future))
+        # Also complete any on-demand constructor retry outside that budget.
+        await asyncio.to_thread(self._get_session_service)
+
+    @property
+    def is_ready(self) -> bool:
+        """Allow health snapshots to distinguish a pending proxy without waiting."""
+        shared = self._shared
+        return shared._retry_service is not None or (
+            shared.future.done()
+            and not shared.future.cancelled()
+            and shared.future.result() is not None
+        )
+
+    def initialize_and_warm(self):
+        service = self._factory()
+        if self.future.cancelled():
+            return None
+        service.warm_runtime()
+        return service
+
+    def _get_session_service(self):
+        with self._session_lock:
+            if self._session_service is None:
+                shared = self._shared
+                service = shared.future.result()
+                if service is None:
+                    # Preserve the existing on-demand retry after warmup failure,
+                    # while concurrent sessions share one successful factory.
+                    with shared._retry_lock:
+                        if shared._retry_service is None:
+                            shared._retry_service = shared._factory()
+                        service = shared._retry_service
+                self._session_service = service.clone_for_session()
+            return self._session_service
+
+    def retrieve_from_cloud_request(self, *args, **kwargs):
+        return self._get_session_service().retrieve_from_cloud_request(*args, **kwargs)
+
+    def retrieve_detail_from_seed(self, *args, **kwargs):
+        return self._get_session_service().retrieve_detail_from_seed(*args, **kwargs)
+
+
 class WebSocketServer:
     """
     API server for Open-LLM-VTuber. This contains the websocket endpoint for the client, hosts the web tool, and serves static files.
@@ -137,16 +211,37 @@ class WebSocketServer:
     ):
         self.app = FastAPI(title="Open-LLM-VTuber Server")  # Added title for clarity
         self.config = config
+        self._settings_api = SettingsAPI.at_startup(
+            enable_proxy=bool(config.system_config.enable_proxy)
+        )
+        # Desktop and headless QQ both construct this server after loading conf.
+        self._usage_meter = get_usage_meter()
+        self._usage_meter.configure(config)
         self.default_context_cache = (
             default_context_cache or ServiceContext()
         )  # Use provided context or initialize a new empty one waiting to be loaded
+        self._client_files_api = ClientFilesAPI(
+            running_jobs=self._running_memory_jobs,
+            enable_proxy=bool(config.system_config.enable_proxy),
+        )
         self.ws_handler = WebSocketHandler(
             self.default_context_cache,
             rinne_outfit_controller=rinne_outfit_controller,
+            settings_api=self._settings_api,
+            client_files_api=self._client_files_api,
         )
         self._child_event_worker_launches: list[ChildEventWorkerLaunch] = []
+        self._idle_child_events: IdleChildEventWorker | None = None
+        self._idle_child_event_task: asyncio.Task | None = None
+        self._stopping_child_events = False
         self._layer2_worker_launches: list[Layer2WorkerLaunch] = []
+        self._recent_diary_worker_launches: list[RecentDiaryWorkerLaunch] = []
         self._background_tasks: set[asyncio.Task] = set()
+        self._retrieval_warmup_task: asyncio.Task | None = None
+        self._retrieval_warmup_context: ServiceContext | None = None
+        self._retrieval_warmup_config = None
+        self._retrieval_warmup_proxy: _BackgroundRetrievalService | None = None
+        self._media_naming_task: asyncio.Task | None = None
         self._channel_turn_coordinator = ConversationTurnCoordinator()
         self._private_bridge: PrivateChannelBridge | None = None
         self._qq_adapter: QQChannelAdapter | None = None
@@ -161,9 +256,7 @@ class WebSocketServer:
         try:
             private_bridge_config = PrivateBridgeConfig.from_environment()
         except PrivateBridgeConfigurationError as exc:
-            logger.error(
-                "[私人QQ桥接] 配置无效，桥接保持关闭：{}", type(exc).__name__
-            )
+            logger.error("[私人QQ桥接] 配置无效，桥接保持关闭：{}", type(exc).__name__)
         else:
             if private_bridge_config.enabled:
                 self._private_bridge = PrivateChannelBridge(
@@ -175,13 +268,18 @@ class WebSocketServer:
                 self.app.include_router(
                     init_private_bridge_routes(self._private_bridge)
                 )
+        self.app.add_event_handler("startup", self._start_usage_today)
+        self.app.add_event_handler("shutdown", self._stop_child_event_workers)
+        self.app.add_event_handler("startup", self._start_retrieval_warmup)
+        self.app.add_event_handler("shutdown", self._stop_retrieval_warmup)
+        self.app.add_event_handler("startup", self._start_media_naming)
+        self.app.add_event_handler("shutdown", self._stop_media_naming)
         self.app.add_event_handler("startup", self._start_private_bridge)
         self.app.add_event_handler("startup", self._start_qq_channel)
-        self.app.add_event_handler(
-            "startup", self._start_child_event_worker_monitors
-        )
+        self.app.add_event_handler("startup", self._start_child_event_worker_monitors)
         self.app.add_event_handler("shutdown", self._stop_qq_channel)
         self.app.add_event_handler("shutdown", self._stop_private_bridge)
+        self.app.add_event_handler("shutdown", self._stop_usage_today)
         # It will be populated during the initialize method call
 
         # Add global CORS middleware
@@ -219,11 +317,13 @@ class WebSocketServer:
             )
 
         # Mount cache directory first (to ensure audio file access)
-        if not os.path.exists("cache"):
-            os.makedirs("cache")
+        from .data_paths import cache_root
+
+        cache_directory = cache_root()
+        cache_directory.mkdir(parents=True, exist_ok=True)
         self.app.mount(
             "/cache",
-            CORSStaticFiles(directory="cache"),
+            CORSStaticFiles(directory=str(cache_directory)),
             name="cache",
         )
 
@@ -258,26 +358,115 @@ class WebSocketServer:
             name="frontend",
         )
 
+    async def _start_usage_today(self) -> None:
+        await self._usage_meter.start()
+
+    async def _start_media_naming(self) -> None:
+        if os.name != "nt" or not self.config.media_naming.enabled:
+            return
+        from .file_library import get_library_root
+        from .media_naming.worker import NamingWorker, translation_settings
+
+        worker = NamingWorker(
+            get_library_root(),
+            [character_history_root(self.config.character_config.conf_uid)],
+            self.config.media_naming,
+            translator=translation_settings(self.config),
+        )
+        self._media_naming_task = asyncio.create_task(worker.run())
+
+    async def _stop_media_naming(self) -> None:
+        task = self._media_naming_task
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            self._media_naming_task = None
+
+    async def _stop_usage_today(self) -> None:
+        await self._usage_meter.stop()
+
     def watch_child_event_worker(self, launch: ChildEventWorkerLaunch) -> None:
         """Arrange for one launched daily worker to notify the desktop UI."""
 
         self._child_event_worker_launches.append(launch)
+
+    def watch_idle_child_events(
+        self,
+        days: tuple[date, ...],
+        history: Path,
+        config: Path,
+        *,
+        hint_day: date | None = None,
+    ) -> None:
+        agent_config = self.config.character_config.agent_config
+        watch = WatchSettings.from_config(getattr(agent_config, "watch_together", None))
+        self._idle_child_events = IdleChildEventWorker(
+            days,
+            history,
+            default_work_root(),
+            config,
+            load_daily_child_event_settings(config),
+            self._announce_child_event_start,
+            self._monitor_child_event_worker,
+            self._report_child_event_launch_error,
+            watch_enabled=watch.enabled,
+            hint_day=hint_day,
+            event_writer_busy=lambda: any(
+                launch.process.poll() is None
+                for launch in self._child_event_worker_launches
+            ),
+            on_backfill_progress=(
+                self._record_hint_backfill_progress if hint_day is not None else None
+            ),
+        )
+
+    def _record_hint_backfill_progress(self, text: str) -> None:
+        memory_report.record_hint_backfill_progress(
+            getattr(self, "_memory_status_report", None), text
+        )
+
+    def _announce_child_event_start(self, launch: ChildEventWorkerLaunch) -> None:
+        day = date.fromisoformat(launch.memory_day)
+        task = asyncio.create_task(
+            self.ws_handler.publish_system_notification(
+                {
+                    "type": "memory-notification",
+                    "level": "info",
+                    "memory_day": launch.memory_day,
+                    "message": f"开始整理{day.month}月{day.day}日的事件",
+                }
+            )
+        )
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+
+    async def _report_child_event_launch_error(self, day: date) -> None:
+        await self._report_memory_outcome(
+            day.isoformat(),
+            "events",
+            {"status": "failed", "result": {"error": "worker_launch_failed"}},
+        )
 
     def watch_layer2_worker(self, launch: Layer2WorkerLaunch) -> None:
         """Arrange for one Layer-2 worker to notify the desktop UI."""
 
         self._layer2_worker_launches.append(launch)
 
+    def watch_recent_diary_worker(self, launch: RecentDiaryWorkerLaunch) -> None:
+        """Track compaction without refreshing an in-flight conversation."""
+        self._recent_diary_worker_launches.append(launch)
+
     def queue_system_notification(self, notification: dict) -> None:
         self.ws_handler.queue_system_notification(notification)
         if notification.get("type") == "memory-notification":
             task_id = self._notification_task_id("startup", notification)
-            self._pending_qq_task_notifications.append(
-                (task_id, dict(notification))
-            )
+            self._pending_qq_task_notifications.append((task_id, dict(notification)))
             del self._pending_qq_task_notifications[:-32]
 
     async def _start_child_event_worker_monitors(self) -> None:
+        idle_worker = getattr(self, "_idle_child_events", None)
+        if idle_worker is not None:
+            self._idle_child_event_task = asyncio.create_task(idle_worker.run())
         for launch in self._child_event_worker_launches:
             task = asyncio.create_task(self._monitor_child_event_worker(launch))
             self._background_tasks.add(task)
@@ -286,6 +475,54 @@ class WebSocketServer:
             task = asyncio.create_task(self._monitor_layer2_worker(launch))
             self._background_tasks.add(task)
             task.add_done_callback(self._background_tasks.discard)
+
+        for launch in getattr(self, "_recent_diary_worker_launches", []):
+            task = asyncio.create_task(self._monitor_recent_diary_worker(launch))
+            self._background_tasks.add(task)
+            task.add_done_callback(self._background_tasks.discard)
+
+        periodic_worker = getattr(self, "_periodic_memory_worker", None)
+        if periodic_worker is not None:
+            task = asyncio.create_task(
+                self._monitor_periodic_memory_worker(periodic_worker)
+            )
+            self._background_tasks.add(task)
+            task.add_done_callback(self._background_tasks.discard)
+
+    async def _monitor_periodic_memory_worker(
+        self, worker: PeriodicMemoryWorker
+    ) -> None:
+        while True:
+            running = worker.is_alive()
+            while True:
+                try:
+                    notification = worker.notifications.get_nowait()
+                except Empty:
+                    break
+                if running or notification["level"] != "info":
+                    await self.ws_handler.publish_system_notification(notification)
+            if not running:
+                return
+            await asyncio.sleep(0.2)
+
+    async def _stop_child_event_workers(self) -> None:
+        self._stopping_child_events = True
+        if self._idle_child_event_task is not None:
+            self._idle_child_events.request_stop()
+            try:
+                await self._idle_child_event_task
+            except Exception as exc:
+                logger.warning("[每日子事件] 等待后台任务停止时出错：{}", type(exc).__name__)
+        for launch in self._child_event_worker_launches:
+            if launch.process.poll() is None:
+                await stop_child_event_worker(
+                    launch,
+                    character_history_root(),
+                    default_work_root(),
+                    load_daily_child_event_settings(config_path()),
+                )
+            if launch.publication_gate is not None:
+                launch.publication_gate.unlink(missing_ok=True)
 
     async def _start_qq_channel(self) -> None:
         """Start the optional official QQ channel without risking desktop boot."""
@@ -357,13 +594,9 @@ class WebSocketServer:
                     await qq_context.close()
                 except Exception as cleanup_exc:
                     logger.warning(
-                        "[QQ] 会话启动失败后的清理也失败："
-                        f"{type(cleanup_exc).__name__}"
+                        f"[QQ] 会话启动失败后的清理也失败：{type(cleanup_exc).__name__}"
                     )
-            logger.error(
-                "[QQ] 通道启动失败，桌面端继续运行："
-                f"{type(exc).__name__}"
-            )
+            logger.error(f"[QQ] 通道启动失败，桌面端继续运行：{type(exc).__name__}")
             return
 
         self._qq_context = qq_context
@@ -392,9 +625,7 @@ class WebSocketServer:
         try:
             await bridge.stop()
         except Exception as exc:
-            logger.warning(
-                "[私人QQ桥接] 关闭隔离会话失败：{}", type(exc).__name__
-            )
+            logger.warning("[私人QQ桥接] 关闭隔离会话失败：{}", type(exc).__name__)
 
     async def _stop_qq_channel(self) -> None:
         """Stop QQ transport and its isolated conversation context."""
@@ -596,78 +827,193 @@ class WebSocketServer:
             notification=notification,
         )
 
-    async def _monitor_layer2_worker(self, launch: Layer2WorkerLaunch) -> None:
-        exit_code = await asyncio.to_thread(launch.process.wait)
-        result = self._read_child_event_worker_result(launch.result_path)
-        status = result.get("status") if result else None
-        if exit_code == 0 and status == "published":
-            notification = {
-                "type": "memory-notification",
-                "level": "success",
-                "message": "个人背景已更新",
-            }
-            await self._publish_task_notification(
-                task_id=f"layer2:{launch.memory_day}:published",
-                notification=notification,
+    def _running_memory_jobs(self) -> set[tuple[str, str]]:
+        """Memory workers this server launched that are still running."""
+
+        running: set[tuple[str, str]] = set()
+        idle_worker = getattr(self, "_idle_child_events", None)
+        if idle_worker is not None and idle_worker.launch is not None:
+            if idle_worker.launch.process.poll() is None:
+                running.add(("events", idle_worker.launch.memory_day))
+        for kind, launches in (
+            ("events", getattr(self, "_child_event_worker_launches", [])),
+            ("layer2", getattr(self, "_layer2_worker_launches", [])),
+            ("diary", getattr(self, "_recent_diary_worker_launches", [])),
+        ):
+            for launch in launches:
+                try:
+                    alive = launch.process.poll() is None
+                except Exception:
+                    alive = False
+                if alive:
+                    running.add((kind, launch.memory_day))
+        return running
+
+    def _expected_memory_kinds(self, memory_day: str) -> set[str]:
+        kinds = set()
+        for kind, launches in (
+            ("events", getattr(self, "_child_event_worker_launches", [])),
+            ("layer2", getattr(self, "_layer2_worker_launches", [])),
+            ("diary", getattr(self, "_recent_diary_worker_launches", [])),
+        ):
+            if any(launch.memory_day == memory_day for launch in launches):
+                kinds.add(kind)
+        return kinds
+
+    async def _report_memory_outcome(
+        self, memory_day: str, kind: str, outcome: dict
+    ) -> None:
+        """Wait for every worker of one memory day, then notify exactly once."""
+
+        report = getattr(self, "_memory_status_report", None)
+        if outcome["status"] == "failed":
+            outcome["description"] = memory_report.report_failure(
+                report, kind, outcome.get("result"), memory_day=memory_day
             )
+        else:
+            memory_report.record_worker_result(report, kind, memory_day, outcome)
+
+        outcomes = self.__dict__.setdefault("_memory_outcomes", {})
+        day_outcomes = outcomes.setdefault(memory_day, {})
+        day_outcomes[kind] = outcome
+        expected = self._expected_memory_kinds(memory_day) | {kind}
+        if not expected.issubset(day_outcomes):
             return
-        if exit_code == 0 and status in {
-            "already_current",
-            "already_running",
-            "disabled",
-        }:
+        outcomes.pop(memory_day, None)
+        notification = self._combined_memory_notification(memory_day, day_outcomes)
+        if notification is None:
             return
-        notification = {
-            "type": "memory-notification",
-            "level": "error",
-            "message": "个人背景更新失败",
-            "description": "继续使用上一份有效背景，请查看后端日志",
-        }
+        status = "+".join(
+            f"{name}:{day_outcomes[name]['status']}" for name in sorted(day_outcomes)
+        )
         await self._publish_task_notification(
-            task_id=(
-                f"layer2:{launch.memory_day}:"
-                f"{status or 'worker_failed'}"
-            ),
+            task_id=f"memory:{memory_day}:{status}",
             notification=notification,
         )
 
-    async def _monitor_child_event_worker(
-        self, launch: ChildEventWorkerLaunch
+    @staticmethod
+    def _combined_memory_notification(memory_day: str, outcomes: dict) -> dict | None:
+        statuses = {outcome["status"] for outcome in outcomes.values()}
+        if statuses <= {"skipped"}:
+            return None
+        day = date.fromisoformat(memory_day)
+        label = f"{day.month}月{day.day}日"
+        failures = sorted(
+            (kind, outcome)
+            for kind, outcome in outcomes.items()
+            if outcome["status"] == "failed"
+        )
+        published = "published" in statuses
+        if not failures:
+            notice = {
+                "type": "memory-notification",
+                "level": "success",
+                "message": f"{label}的记忆整理好了",
+                "action": "open-memory",
+                "memory_day": memory_day,
+            }
+            if outcomes.get("layer2", {}).get("v1_transition") == "published":
+                notice["description"] = memory_report.transition_success_text()
+            return notice
+        description = "\n".join(
+            outcome.get("description")
+            or memory_report.translate_failure(
+                kind, outcome.get("result")
+            ).description()
+            for kind, outcome in failures
+        )
+        notification = {
+            "type": "memory-notification",
+            "level": "error",
+            "message": (
+                f"{label}的记忆整理好了一部分"
+                if published
+                else f"{label}的记忆没有整理好"
+            ),
+            "description": description,
+            "memory_day": memory_day,
+        }
+        if published:
+            notification["action"] = "open-memory"
+        return notification
+
+    async def _monitor_recent_diary_worker(
+        self, launch: RecentDiaryWorkerLaunch
     ) -> None:
         exit_code = await asyncio.to_thread(launch.process.wait)
         result = self._read_child_event_worker_result(launch.result_path)
         status = result.get("status") if result else None
         if exit_code == 0 and status == "published":
-            notification = {
-                "type": "memory-notification",
-                "level": "success",
-                "message": "昨日事件已整理完成",
+            outcome = {"status": "published"}
+        elif exit_code == 0 and status in {
+            "already_current",
+            "already_running",
+            "disabled",
+            "not_approved",
+            "missing",
+            "existing",
+            "skipped",
+        }:
+            outcome = {"status": "skipped", "worker_status": status}
+        else:
+            outcome = {
+                "status": "failed",
+                "result": result,
             }
-            await self._publish_task_notification(
-                task_id=f"child-events:{launch.memory_day}:published",
-                notification=notification,
-            )
-            return
-        if exit_code == 0 and status in {
+        # Do not reload active agents from this callback. The next turn owns
+        # its snapshot independently of the other workers' completion times.
+        await self._report_memory_outcome(launch.memory_day, "diary", outcome)
+
+    async def _monitor_layer2_worker(self, launch: Layer2WorkerLaunch) -> None:
+        exit_code = await asyncio.to_thread(launch.process.wait)
+        result = self._read_child_event_worker_result(launch.result_path)
+        status = result.get("status") if result else None
+        if exit_code == 0 and status == "published":
+            if result.get("degraded_items"):
+                from .memory.layer2_degradation import warning_summary
+
+                if summary := warning_summary(result["degraded_items"]):
+                    logger.warning("[第二层记忆] {} {}", launch.memory_day, summary)
+            outcome = {"status": "published"}
+            if result.get("v1_transition") == "published":
+                outcome["v1_transition"] = "published"
+        elif exit_code == 0 and status in {
+            "already_current",
+            "already_running",
+            "disabled",
+            "no_publishable_content",
+        }:
+            outcome = {"status": "skipped", "worker_status": status}
+        else:
+            outcome = {
+                "status": "failed",
+                "result": result,
+            }
+        await self._report_memory_outcome(launch.memory_day, "layer2", outcome)
+
+    async def _monitor_child_event_worker(self, launch: ChildEventWorkerLaunch) -> None:
+        exit_code = await asyncio.to_thread(launch.process.wait)
+        gate = launch.publication_gate
+        if gate is not None and not getattr(self, "_stopping_child_events", False):
+            gate.unlink(missing_ok=True)
+        result = self._read_child_event_worker_result(launch.result_path)
+        status = result.get("status") if result else None
+        if exit_code == 0 and status == "published":
+            outcome = {"status": "published"}
+        elif status == "interrupted" or getattr(self, "_stopping_child_events", False):
+            outcome = {"status": "skipped", "worker_status": "interrupted"}
+        elif exit_code == 0 and status in {
             "already_published",
             "already_running",
             "disabled",
         }:
-            return
-        description = self._brief_child_event_error(result)
-        notification = {
-            "type": "memory-notification",
-            "level": "error",
-            "message": "昨日事件整理失败",
-            "description": description,
-        }
-        await self._publish_task_notification(
-            task_id=(
-                f"child-events:{launch.memory_day}:"
-                f"{status or 'worker_failed'}"
-            ),
-            notification=notification,
-        )
+            outcome = {"status": "skipped", "worker_status": status}
+        else:
+            outcome = {
+                "status": "failed",
+                "result": result,
+            }
+        await self._report_memory_outcome(launch.memory_day, "events", outcome)
 
     @staticmethod
     def _read_child_event_worker_result(path: Path) -> dict | None:
@@ -677,65 +1023,114 @@ class WebSocketServer:
             return None
         return value if isinstance(value, dict) else None
 
-    @staticmethod
-    def _brief_child_event_error(result: dict | None) -> str:
-        if not result:
-            return "后台任务未返回有效结果，请查看后端日志"
-        error_type = str(result.get("error_type", ""))
-        error = str(result.get("error", ""))
-        if error_type == "ValidationError":
-            return "24B输出未通过格式校验"
-        if error_type == "PublicationConflict":
-            return "事件目录状态冲突，未覆盖现有文件"
-        if "diary_missing_or_empty" in error:
-            return "待整理日记不存在或内容为空"
-        if "provider_connection_error" in error or "urlopen" in error.lower():
-            return "无法连接事件生成服务"
-        if "provider_http_error" in error:
-            return "事件生成接口返回错误"
-        return "请查看后端日志中的详细原因"
-
     async def initialize(self):
         """Asynchronously load the service context from config.
         Calling this function is needed if default_context_cache was not provided to the constructor."""
         await self.default_context_cache.load_from_config(self.config)
-        retrieval_config = (
-            self.default_context_cache.character_config.agent_config.agent_settings
-            .basic_memory_agent.long_term_memory_retrieval
-        )
+        retrieval_config = self.default_context_cache.character_config.agent_config.agent_settings.basic_memory_agent.long_term_memory_retrieval
         llm = getattr(self.default_context_cache.agent_engine, "_llm", None)
         llm_base_url = str(getattr(llm, "base_url", ""))
         is_local_ollama = (
-            "localhost:11434" in llm_base_url
-            or "127.0.0.1:11434" in llm_base_url
+            "localhost:11434" in llm_base_url or "127.0.0.1:11434" in llm_base_url
         )
         if retrieval_config.enabled and not is_local_ollama:
-            try:
-                history_root = character_history_root(
-                    self.default_context_cache.character_config.conf_uid
-                )
-                logger.info("[长期记忆] 正在预热本地检索模型……")
-                service = await asyncio.to_thread(
-                    LiveMemoryRetrievalService,
-                    history_root,
-                    settings=live_retrieval_settings_from_config(retrieval_config),
-                )
-                warmup = await asyncio.to_thread(service.warm_runtime)
-                self.default_context_cache.live_memory_retrieval_service = service
+            # initialize() may run under asyncio.run() before Uvicorn creates
+            # its own loop. Only the application's startup loop owns this task.
+            self._retrieval_warmup_context = self.default_context_cache
+            self._retrieval_warmup_config = retrieval_config
+
+    async def _start_retrieval_warmup(self) -> None:
+        """Install the shared proxy before client/channel contexts are cloned."""
+        context = self._retrieval_warmup_context
+        if context is None or self._retrieval_warmup_task is not None:
+            return
+        character_config = context.character_config
+        conf_uid = character_config.conf_uid
+        retrieval_config = self._retrieval_warmup_config
+        proxy = _BackgroundRetrievalService(
+            lambda: LiveMemoryRetrievalService(
+                character_history_root(conf_uid),
+                settings=live_retrieval_settings_from_config(retrieval_config),
+            )
+        )
+        self._retrieval_warmup_proxy = proxy
+        # Existing websocket and memory-tool consumers already clone/call this
+        # interface. Early connections inherit the same pending result.
+        context.live_memory_retrieval_service = proxy
+        task = asyncio.create_task(
+            self._warm_retrieval_runtime(context, proxy, character_config, conf_uid),
+            name="live-memory-retrieval-warmup",
+        )
+        self._retrieval_warmup_task = task
+
+    async def _warm_retrieval_runtime(self, context, proxy, character_config, conf_uid):
+        started = time.perf_counter()
+        try:
+            logger.info("[长期记忆] 后台初始化并预热本地检索模型；客户端可正常连接。")
+            # Keep construction and warming in one worker: waiting retrievals
+            # must not fill the executor between two separately queued stages.
+            service = await asyncio.to_thread(proxy.initialize_and_warm)
+            # A reload/replacement while the worker runs must never install an
+            # old character's indexes into a new context.
+            if (
+                self.default_context_cache is not context
+                or context.character_config is not character_config
+                or context.character_config.conf_uid != conf_uid
+            ):
                 logger.info(
-                    "[长期记忆] 本地检索模型预热完成："
-                    f"{warmup['total_seconds']}秒；等待云端按需调用"
+                    "[长期记忆] 后台初始化+预热完成：总墙钟耗时{:.3f}秒；"
+                    "上下文已变更，未绑定旧服务。",
+                    time.perf_counter() - started,
                 )
-            except Exception as exc:
-                logger.warning(
-                    "[长期记忆] 预热失败，将在云端实际请求记忆时重试："
-                    f"{type(exc).__name__}: {exc}"
-                )
+                proxy.future.cancel()
+                return None
+            proxy.future.set_result(service)
+            context.live_memory_retrieval_service = service
+            logger.info(
+                "[长期记忆] 本地检索后台初始化+预热完成：总墙钟耗时{:.3f}秒；"
+                "等待云端按需调用。",
+                time.perf_counter() - started,
+            )
+            return service
+        except asyncio.CancelledError:
+            proxy.future.cancel()
+            # to_thread cannot stop native model loading already in progress.
+            # Cancelling this coroutine prevents subsequent stages/publication.
+            logger.info(
+                "[长期记忆] 后台初始化+预热任务已取消：总墙钟耗时{:.3f}秒。",
+                time.perf_counter() - started,
+            )
+            raise
+        except Exception as exc:
+            if not proxy.future.done():
+                proxy.future.set_result(None)
+            logger.warning(
+                "[长期记忆] 后台初始化+预热失败：总墙钟耗时{:.3f}秒；"
+                "将在云端实际请求记忆时重试：{}",
+                time.perf_counter() - started,
+                type(exc).__name__,
+            )
+            return None
+
+    async def _stop_retrieval_warmup(self) -> None:
+        """Cancel/consume the owned task without waiting for native model work."""
+        task = self._retrieval_warmup_task
+        if task is None:
+            return
+        self._retrieval_warmup_proxy.future.cancel()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        self._retrieval_warmup_task = None
+        self._retrieval_warmup_context = None
+        self._retrieval_warmup_config = None
+        self._retrieval_warmup_proxy = None
 
     @staticmethod
     def clean_cache():
         """Clean the cache directory by removing and recreating it."""
-        cache_dir = "cache"
+        from .data_paths import cache_root
+
+        cache_dir = str(cache_root())
         if os.path.exists(cache_dir):
             shutil.rmtree(cache_dir)
             os.makedirs(cache_dir)

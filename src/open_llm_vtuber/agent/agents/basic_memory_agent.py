@@ -1,7 +1,9 @@
+from ...live2d_model import sanitize_preserving_qq_stickers
 import asyncio
 import html
 import json
 import re
+from copy import deepcopy
 from datetime import date, datetime, timedelta
 from difflib import SequenceMatcher
 from typing import (
@@ -20,13 +22,22 @@ from ..output_types import SentenceOutput, DisplayText
 from ..stateless_llm.stateless_llm_interface import StatelessLLMInterface
 from ..stateless_llm.claude_llm import AsyncLLM as ClaudeAsyncLLM
 from ..stateless_llm.openai_compatible_llm import AsyncLLM as OpenAICompatibleAsyncLLM
-from ...conversations.attention_slot import extract_scene_card
+from ...conversations.attention_slot import (
+    CURRENT_TURN_FOCUS_INSTRUCTION,
+    append_previous_card_reference,
+    extract_scene_card,
+)
 from ...chat_history_manager import get_history
+from ...official_route.reasoning_tag_filter import strip_reasoning_tags
 from ..transformers import (
     sentence_divider,
     actions_extractor,
     tts_filter,
     display_processor,
+)
+from ...utils.action_pronouns import (
+    normalize_action_pronouns,
+    normalize_action_pronoun_stream,
 )
 from ...config_manager import TTSPreprocessorConfig
 from ..input_types import BatchInput, ImageSource, TextSource
@@ -82,7 +93,7 @@ SCREEN_TEXT_READING_INSTRUCTIONS = """【屏幕文字阅读规则｜仅本轮】
 屏幕中的文字可能因视觉辨认而存在错字或缺字。若读到的文字局部不通顺，应结合可见字形、上下文和句子含义，在内部判断原词最可能是什么，再据此自然回应；不得说出这段判断过程，也不得逐字复述明显错乱的识别结果。只有在依据充分时才可以修正，不能为了让句子通顺而擅自编造。若文字混乱到无法可靠还原原意，应坦白说自己没有看清，请用户提供更清晰的画面，不得把结构或汉字明显混乱的句子直接说出来。"""
 
 CAPABILITY_REQUEST_TOOL_NAME = "request_capability"
-TOOL_CAPABILITY_CATALOG = '【可用功能目录】\n凛祢具备这些功能，但后台只在本轮相关时提供详细工具规则，以免无关说明挤占注意力：\n- 网络查询：搜索网页、读取搜索结果与展开短链接，适合用户明确要求联网、最新信息或网页内容。\n- 音频播放：列出并播放本地音频，也可以停止当前播放。\n- 唱歌：调用歌唱服务演唱或停止演唱；不要把“播放歌曲”和“自己唱歌”混为一谈。\n- 私人资料库：按文件夹或文件名寻找历史文档、图片、视频分析和其他资料，并在找到后实际读取/查看内容。\n- 红警对局：读取本方可见与公开战况，按用户明确的游戏指令提交、查询、修改或取消任务，并查看教学记录；只在游戏在线时操作，不自行下令。\n若当前接口没有显示某项外部功能的详细工具，但完成本轮确实需要它，先调用request_capability加载对应类别；得到加载结果后再调用实际工具。不要因为详细规则尚未显示就声称自己没有该功能。'
+TOOL_CAPABILITY_CATALOG = "【可用功能目录】\n凛祢具备这些功能，但后台只在本轮相关时提供详细工具规则，以免无关说明挤占注意力：\n- 网络查询：搜索网页、读取搜索结果与展开短链接，适合用户明确要求联网、最新信息或网页内容。\n- 音频播放：列出并播放本地音频，也可以停止当前播放。\n- 唱歌：调用歌唱服务演唱或停止演唱；不要把“播放歌曲”和“自己唱歌”混为一谈。\n- 私人资料库：按文件夹或文件名寻找历史文档、图片、视频分析和其他资料，并在找到后实际读取/查看内容。\n- 红警对局：读取本方可见与公开战况，按用户明确的游戏指令提交、查询、修改或取消任务，并查看教学记录；只在游戏在线时操作，不自行下令。\n若当前接口没有显示某项外部功能的详细工具，但完成本轮确实需要它，先调用request_capability加载对应类别；得到加载结果后再调用实际工具。不要因为详细规则尚未显示就声称自己没有该功能。"
 
 _CAPABILITY_TOOL_NAMES = {
     "web": {"search", "fetch_content", "expand_link"},
@@ -97,8 +108,12 @@ _CAPABILITY_TOOL_NAMES = {
         "library_read_video_analysis",
     },
     "ra3": {
-        "ra3_current_state", "ra3_submit_task", "ra3_task_status",
-        "ra3_cancel_task", "ra3_revise_task", "ra3_teaching_records",
+        "ra3_current_state",
+        "ra3_submit_task",
+        "ra3_task_status",
+        "ra3_cancel_task",
+        "ra3_revise_task",
+        "ra3_teaching_records",
     },
 }
 _CAPABILITY_LABELS = {
@@ -219,6 +234,8 @@ def _unusable_rewrite_reason(draft: str, rewritten: str) -> str | None:
     ):
         return "language_switch"
     return None
+
+
 FINAL_REPLY_ONLY_INSTRUCTION = (
     "内部核对已经结束。下一步只输出直接说给用户听的自然最终回答；"
     "不得复述用户问题、题号、日记、上下文、检索结果、工具调用、证据判断或思考过程。"
@@ -233,7 +250,7 @@ FACTUAL_PRIORITY_INSTRUCTIONS = """【事实与记忆优先级】
 5. 历史assistant消息只保留对话连续性、语气和关系感，不能把其中未经核验的猜测当作事实。
 如果不同层级发生冲突，采用更高层级；不要替较低层级的错误找理由，也不要编造缺失信息。"""
 
-TEMPORAL_SOURCE_INSTRUCTIONS = '【聊天时间】\n当前记忆日以本地凌晨03:00为分界。聊天消息前的“消息时间/记忆日”标签只表示这句话是什么时候说的，不表示句中事件发生在那天；它是内部标记，绝不能在回复中复述、引用或模仿它的格式。\n消息里说的“昨天、昨晚、前天、明天、后天”，以那条消息自己的记忆日为基准。\n系统提供的当前时间只用来知道现在大概是哪天几点；除非用户问时间或要你准时提醒，回复里不要提时间，也不要刻意表现自己在忽略它。'
+TEMPORAL_SOURCE_INSTRUCTIONS = "【聊天时间】\n当前记忆日以本地凌晨03:00为分界。聊天消息前的“消息时间/记忆日”标签只表示这句话是什么时候说的，不表示句中事件发生在那天；它是内部标记，绝不能在回复中复述、引用或模仿它的格式。\n消息里说的“昨天、昨晚、前天、明天、后天”，以那条消息自己的记忆日为基准。\n系统提供的当前时间只用来知道现在大概是哪天几点；除非用户问时间或要你准时提醒，回复里不要提时间，也不要刻意表现自己在忽略它。"
 
 
 SCENE_RESPONSE_INSTRUCTIONS = f"""【当前场景记忆协议】
@@ -436,11 +453,7 @@ def _find_repeated_response_passage(
                 ).size
                 ratio = similarity.ratio()
                 if response_offset < 5:
-                    repeated = (
-                        contained
-                        or ratio >= 0.82
-                        or longest_match >= 7
-                    )
+                    repeated = contained or ratio >= 0.82 or longest_match >= 7
                 else:
                     repeated = contained or longest_match >= 7 or ratio >= 0.92
                 if repeated:
@@ -516,9 +529,9 @@ def _strip_repeated_rewrite_versions(text: str) -> tuple[str, int]:
         raw_start = _include_leading_rewrite_tag(stripped, raw_start)
         earlier = stripped[:raw_start].strip()
         latest = stripped[raw_start:].strip()
-        if not _rewrite_version_looks_complete(latest) and _rewrite_version_looks_complete(
-            earlier
-        ):
+        if not _rewrite_version_looks_complete(
+            latest
+        ) and _rewrite_version_looks_complete(earlier):
             kept, earlier_removed = _strip_repeated_rewrite_versions(earlier)
             return kept, earlier_removed + 1
         return latest, copies - 1
@@ -566,9 +579,9 @@ def _strip_repeated_rewrite_versions(text: str) -> tuple[str, int]:
         strongly_similar_contiguous = similarity >= 0.88 and match_coverage >= 0.72
         if not (strongly_similar_overall or strongly_similar_contiguous):
             continue
-        if not _rewrite_version_looks_complete(latest) and _rewrite_version_looks_complete(
-            earlier
-        ):
+        if not _rewrite_version_looks_complete(
+            latest
+        ) and _rewrite_version_looks_complete(earlier):
             continue
 
         score = (similarity, match_coverage, length_balance)
@@ -680,11 +693,14 @@ class BasicMemoryAgent(AgentInterface):
         mcp_prompt_string: str = "",
         question_judge_llm: StatelessLLMInterface | None = None,
         official_route_runtime=None,
+        relay_companion_tone_enabled: bool = False,
     ):
         """Initialize agent with LLM and configuration."""
         super().__init__()
         self._question_judge_llm = question_judge_llm
         self._official_route_runtime = official_route_runtime
+        self._relay_companion_tone_enabled = relay_companion_tone_enabled
+        self._relay_request_system_base = ""
         self._memory = []
         self._repetition_history_start = 0
         self._recent_memory_context = ""
@@ -816,6 +832,75 @@ class BasicMemoryAgent(AgentInterface):
                 reasons.append(f"{capability}:延续上一轮")
         return active, reasons
 
+    @staticmethod
+    def _capability_input_text(input_data: BatchInput) -> str:
+        """Match user words, never our generated attachment instructions."""
+        return "\n".join(
+            text.content
+            for text in input_data.texts
+            if text.source in {TextSource.INPUT, TextSource.CLIPBOARD}
+        )
+
+    def _official_turn_tools(self, internal_memory_tool=None, recent_diary_tool=None):
+        """One stable schema set, independent of per-turn activation/TTL."""
+        tools = (
+            list(getattr(self, "_formatted_tools_claude", []) or [])
+            if self._use_mcpp
+            else []
+        )
+        tools += [
+            helper.claude_schema
+            for helper in (internal_memory_tool, recent_diary_tool)
+            if helper is not None
+        ]
+        return [
+            tool for _, tool in sorted({tool["name"]: tool for tool in tools}.items())
+        ]
+
+    def _official_tool_instructions(self):
+        return self._rinne_library_prompt(self._official_turn_tools())
+
+    @staticmethod
+    def _tool_receipt_key(name, arguments):
+        return json.dumps([name, arguments], ensure_ascii=False, sort_keys=True)
+
+    def _official_receipt_messages(self):
+        """Carry actual execution evidence to relay fallback, without redoing it."""
+        receipts = getattr(self, "_official_external_receipts", {})
+        if not receipts:
+            return []
+        rows, images = [], []
+        for receipt in receipts.values():
+            content = receipt["content"]
+            if isinstance(content, list):
+                for block in content:
+                    if block.get("type") == "image":
+                        source = block["source"]
+                        images.append(
+                            dict(
+                                type="image_url",
+                                image_url={
+                                    "url": f"data:{source['media_type']};base64,{source['data']}"
+                                },
+                            )
+                        )
+                content = "\n".join(
+                    b.get("text", "") for b in content if b.get("type") == "text"
+                )
+            rows.append(
+                dict(
+                    name=receipt["name"],
+                    arguments=receipt["arguments"],
+                    result=content,
+                    is_error=receipt["is_error"],
+                )
+            )
+        text = (
+            "[系统工具回执：以下操作在本轮切换前已经执行；请使用实际结果，勿重复执行。]\n"
+            + json.dumps(rows, ensure_ascii=False)
+        )
+        return [dict(role="user", content=[dict(type="text", text=text), *images])]
+
     @classmethod
     def _tools_for_capabilities(
         cls,
@@ -863,6 +948,7 @@ class BasicMemoryAgent(AgentInterface):
         runtime = getattr(self, "_official_route_runtime", None)
         if runtime is not None and runtime.enabled:
             from ...official_route.prewarm import schedule_prewarm
+
             schedule_prewarm(runtime, self)
 
     def _recent_memory_tool_block_reason(
@@ -921,11 +1007,15 @@ class BasicMemoryAgent(AgentInterface):
         self,
         input_data: BatchInput,
         legacy_system_messages: list[str],
+        *,
+        relay_tone_instruction: str = "",
     ) -> str:
         """Build the single system prompt for the current provider request."""
 
         metadata = input_data.metadata or {}
         parts = [getattr(self, "_system", "")]
+        if relay_tone_instruction:
+            parts.append(relay_tone_instruction)
         has_screen_image = any(
             image.source is ImageSource.SCREEN for image in (input_data.images or [])
         )
@@ -978,6 +1068,13 @@ class BasicMemoryAgent(AgentInterface):
             parts.append(scene_context.strip())
 
         parts.append(TEMPORAL_SOURCE_INSTRUCTIONS)
+        previous_card = metadata.get("scene_card_previous_text")
+        if (
+            not metadata.get("_scene_card_in_history")
+            and isinstance(previous_card, str)
+            and previous_card.strip()
+        ):
+            parts.append(previous_card.strip())
         if has_screen_image:
             parts.append(SCREEN_TEXT_READING_INSTRUCTIONS)
 
@@ -990,6 +1087,36 @@ class BasicMemoryAgent(AgentInterface):
             self, "_system", ""
         )
         return self._library_evidence_prompt(prompt)
+
+    def _relay_request_system_prompt(self) -> str:
+        """Keep relay-only raw dialogue out of official preparation/prewarm."""
+        prompt = getattr(self, "_relay_request_system_base", "")
+        return (
+            self._library_evidence_prompt(prompt)
+            if prompt
+            else self._current_request_system_prompt()
+        )
+
+    def _prepare_relay_history(
+        self, messages: List[Dict[str, Any]], input_data: BatchInput
+    ) -> List[Dict[str, Any]]:
+        """Keep every relay message verbatim; optionally add companion tone."""
+        if not getattr(self, "_relay_companion_tone_enabled", False) or (
+            input_data.metadata or {}
+        ).get("proactive_speak"):
+            return messages
+        from ...memory.relay_raw_history import RELAY_COMPANION_TONE
+
+        # Official preparation and prewarm retain the provider-neutral prompt.
+        self._relay_request_system_base = (
+            BasicMemoryAgent._compose_request_system_prompt(
+                self,
+                input_data,
+                getattr(self, "_request_legacy_system_messages", []),
+                relay_tone_instruction=RELAY_COMPANION_TONE,
+            )
+        )
+        return messages
 
     def _library_evidence_prompt(self, prompt: str) -> str:
         evidence = getattr(self, "_library_turn_evidence", None)
@@ -1085,7 +1212,7 @@ class BasicMemoryAgent(AgentInterface):
             # validated delta to the shared turn metadata without ever storing
             # the envelope in the agent's conversation memory.
             visible_text, scene_deltas = strip_scene_envelopes(text_content)
-            text_content = visible_text
+            text_content = normalize_action_pronouns(visible_text)
             active_metadata = getattr(self, "_active_scene_metadata", None)
             if scene_deltas and isinstance(active_metadata, dict):
                 existing = active_metadata.setdefault("_scene_deltas", [])
@@ -1099,7 +1226,9 @@ class BasicMemoryAgent(AgentInterface):
                 None,
             )
             if callable(sanitize):
-                text_content = sanitize(text_content)
+                text_content = (sanitize_preserving_qq_stickers(text_content, sanitize)
+                                if isinstance(active_metadata, dict) and active_metadata.get("source_channel") == "qq"
+                                else sanitize(text_content))
 
         if not text_content and role == "assistant":
             return
@@ -1161,10 +1290,15 @@ class BasicMemoryAgent(AgentInterface):
     def _attention_texts_to_exclude(self) -> tuple[str, ...]:
         """Keep temporary attention blocks out of the user's actual words."""
         metadata = getattr(self, "_active_scene_metadata", None) or {}
-        return tuple(
+        return (CURRENT_TURN_FOCUS_INSTRUCTION,) + tuple(
             value
             for key in (
-                "scene_card_previous_text", "response_reminder", "scene_card_instruction"
+                "scene_card_previous_text",
+                "response_reminder",
+                "scene_card_instruction",
+                "qq_sticker_pick",
+                "qq_waited_reminder",
+                "flash_recall_card",
             )
             if isinstance(value := metadata.get(key), str) and value
         )
@@ -1175,10 +1309,15 @@ class BasicMemoryAgent(AgentInterface):
         messages: List[Dict[str, Any]],
         system_prompt: str,
         instruction: str,
+        *,
+        cache_ttl: str | None = None,
     ) -> str | None:
         """Make one bounded rewrite request, rejecting unusable model output."""
         response_parts: list[str] = []
         stream = None
+        metadata = getattr(self, "_active_scene_metadata", None) or {}
+        choice = metadata.get("_official_route_choice")
+        official_rewrite = metadata.get("route") == "official" and choice is not None
 
         async def collect_rewrite() -> None:
             async for event in stream:
@@ -1193,23 +1332,50 @@ class BasicMemoryAgent(AgentInterface):
 
         try:
             counters = getattr(self, "_relay_calls_this_reply", None)
-            if counters is not None:
+            if counters is not None and not official_rewrite:
                 counters["rewrite"] += 1
-            stream = self._llm.chat_completion(
-                messages,
-                self._library_evidence_prompt(f"{system_prompt}\n\n{instruction}"),
-            )
-            await asyncio.wait_for(
-                collect_rewrite(),
-                timeout=REPETITION_REWRITE_TIMEOUT_SECONDS,
-            )
+            if official_rewrite:
+                # Keep the bound system, tool schemas and all prior messages.
+                # Rewrites append an instruction to the same checked provider;
+                # they must not silently generate a new answer on the relay.
+                messages.append(
+                    dict(
+                        role="user", content=self._library_evidence_prompt(instruction)
+                    )
+                )
+                stream = choice.client.chat_completion(
+                    messages,
+                    system_prompt,
+                    tools=getattr(self, "_official_rewrite_tools", []),
+                    **({"cache_ttl": cache_ttl} if cache_ttl is not None else {}),
+                )
+            else:
+                stream = self._llm.chat_completion(
+                    messages,
+                    self._library_evidence_prompt(f"{system_prompt}\n\n{instruction}"),
+                )
+            if official_rewrite:
+                # Keep waiting on the original official stream, including when
+                # thinking takes longer than the relay rewrite deadline.
+                await collect_rewrite()
+            else:
+                await asyncio.wait_for(
+                    collect_rewrite(),
+                    timeout=REPETITION_REWRITE_TIMEOUT_SECONDS,
+                )
         except asyncio.TimeoutError:
+            if official_rewrite:
+                from ...official_route.runtime_client import OfficialRouteFailure
+
+                raise OfficialRouteFailure("timeout") from None
             logger.warning(
                 "重复回复重写等待超过{:.0f}秒",
                 REPETITION_REWRITE_TIMEOUT_SECONDS,
             )
             return None
         except Exception as exc:
+            if official_rewrite:
+                raise
             logger.warning(
                 "重复回复重写失败: {}",
                 type(exc).__name__,
@@ -1221,7 +1387,9 @@ class BasicMemoryAgent(AgentInterface):
 
         rewritten = "".join(response_parts)
         metadata = getattr(self, "_active_scene_metadata", None) or {}
-        if metadata.get("scene_card_instruction") and not metadata.get("proactive_speak"):
+        if metadata.get("scene_card_instruction") and not metadata.get(
+            "proactive_speak"
+        ):
             rewritten, _, _ = extract_scene_card(rewritten)
             if not rewritten.strip():
                 logger.warning("重复回复重写只有卡片、没有正文，按重写失败处理")
@@ -1262,7 +1430,9 @@ class BasicMemoryAgent(AgentInterface):
                 rejection_reason,
             )
             return None
-        logger.info("重复内容已整段重写一次（草稿{}字，重写{}字）", len(draft), len(rewritten))
+        logger.info(
+            "重复内容已整段重写一次（草稿{}字，重写{}字）", len(draft), len(rewritten)
+        )
         return self._guard_library_reply(rewritten)
 
     async def _rewrite_repetitive_final_response(
@@ -1270,12 +1440,17 @@ class BasicMemoryAgent(AgentInterface):
         draft: str,
         messages: List[Dict[str, Any]],
         system_prompt: str,
+        *,
+        cache_ttl: str | None = None,
     ) -> str:
         """Remove confirmed repeated questions; preserve ordinary reply passages."""
         self._question_checks_this_reply = []
         self._relay_calls_this_reply = dict(
-            question_skipped=0, rewrite=0, removed_questions=0,
-            removed_passages=0, kept_original=0,
+            question_skipped=0,
+            rewrite=0,
+            removed_questions=0,
+            removed_passages=0,
+            kept_original=0,
         )
         # Transport errors are not Opus drafts. Keep diagnostics in the backend
         # logs and deliver a fixed reply without another model request.
@@ -1286,7 +1461,10 @@ class BasicMemoryAgent(AgentInterface):
         judge = getattr(self, "_question_judge_llm", None)
         if judge is None:
             return await self._rewrite_repetitive_final_response_legacy(
-                draft, messages, system_prompt
+                draft,
+                messages,
+                system_prompt,
+                **({"cache_ttl": cache_ttl} if cache_ttl is not None else {}),
             )
         guarded = self._guard_library_reply(draft)
         draft = guarded
@@ -1301,7 +1479,9 @@ class BasicMemoryAgent(AgentInterface):
                 judge,
                 text,
                 history,
-                current_user_text=self._latest_user_text(messages, self._attention_texts_to_exclude()),
+                current_user_text=self._latest_user_text(
+                    messages, self._attention_texts_to_exclude()
+                ),
                 timeout_seconds=check_budget,
             )
             check_budget = max(0.0, check_budget - result.elapsed)
@@ -1318,13 +1498,19 @@ class BasicMemoryAgent(AgentInterface):
         if "？" in draft or "?" in draft:
             checked = await inspect(draft)
             if not checked.ok:
-                logger.warning("信息问句检查未完成，不重试，保留Opus原回复：{}", checked.error)
+                logger.warning(
+                    "信息问句检查未完成，不重试，保留Opus原回复：{}", checked.error
+                )
                 return draft
             questions = checked.repeated
         else:
             self._relay_calls_this_reply["question_skipped"] = 1
             questions = ()
-        candidate = remove_question_spans(draft, [item.span for item in questions]) if questions else draft
+        candidate = (
+            remove_question_spans(draft, [item.span for item in questions])
+            if questions
+            else draft
+        )
         self._relay_calls_this_reply["removed_questions"] = len(questions)
         if has_visible_reply(candidate):
             return candidate
@@ -1349,13 +1535,17 @@ class BasicMemoryAgent(AgentInterface):
         draft: str,
         messages: List[Dict[str, Any]],
         system_prompt: str,
+        *,
+        cache_ttl: str | None = None,
     ) -> str:
         """Legacy question guard only; ordinary passages never trigger a rewrite."""
         guarded = self._guard_library_reply(draft)
         draft = guarded
         if not draft.strip() or getattr(self, "_request_is_proactive", False):
             return draft
-        if _EXPLICIT_REPEAT_REQUEST.search(self._latest_user_text(messages, self._attention_texts_to_exclude())):
+        if _EXPLICIT_REPEAT_REQUEST.search(
+            self._latest_user_text(messages, self._attention_texts_to_exclude())
+        ):
             return draft
         history = self._repetition_history()
         questions = find_repeated_questions(draft, history)
@@ -1381,7 +1571,11 @@ class BasicMemoryAgent(AgentInterface):
             )
         instruction += "\n".join(details) + f"\n整段草稿：{draft}"
         rewritten = await self._request_repetition_rewrite(
-            draft, messages, system_prompt, instruction
+            draft,
+            messages,
+            system_prompt,
+            instruction,
+            **({"cache_ttl": cache_ttl} if cache_ttl is not None else {}),
         )
         candidate = rewritten if rewritten is not None else draft
         remaining = find_repeated_questions(candidate, history)
@@ -1405,6 +1599,7 @@ class BasicMemoryAgent(AgentInterface):
             instruction
             + "\n重复问句已移除，回复没有剩余正文。请只回应用户本轮说的话，"
             "生成一份简短、完全不带问题的完整回复，不要索取更多信息，也不要解释重写。",
+            **({"cache_ttl": cache_ttl} if cache_ttl is not None else {}),
         )
         if extra is not None:
             extra = remove_question_spans(
@@ -1415,7 +1610,10 @@ class BasicMemoryAgent(AgentInterface):
         logger.warning(
             "重复内容处理后仍无可朗读正文，使用固定兜底：路径=legacy，"
             "问句命中={}，草稿字数={}，候选字数={}，补写字数={}",
-            len(questions), len(draft), len(candidate), len(extra or ""),
+            len(questions),
+            len(draft),
+            len(candidate),
+            len(extra or ""),
         )
         return "[gentle]我在听，用户。"
 
@@ -1533,6 +1731,10 @@ class BasicMemoryAgent(AgentInterface):
         for msg in messages:
             role = "user" if msg["role"] == "human" else "assistant"
             content = msg["content"]
+            if role == "assistant":
+                # Old records may start with a leaked effort marker; clean it in
+                # memory only (the history file is never rewritten).
+                content = strip_reasoning_tags(content)
             attachments = msg.get("attachments")
             if attachments:
                 attachment_references = []
@@ -1629,7 +1831,12 @@ class BasicMemoryAgent(AgentInterface):
 
     def _to_messages(self, input_data: BatchInput) -> List[Dict[str, Any]]:
         """Prepare messages for LLM API call."""
+        self._relay_request_system_base = ""
         self._library_turn_evidence = LibraryTurnEvidence()
+        self._official_external_receipts = {}
+        self._record_official_tools = False
+        self._replaying_official_tools = False
+        self._official_tool_budget = {}
         # ``system`` is supplied separately to every supported provider.  Keep
         # conversation turns in ``messages`` and fold any legacy system entries
         # into the one request-level system prompt below; OpenAI-compatible
@@ -1655,6 +1862,14 @@ class BasicMemoryAgent(AgentInterface):
                 )
             messages.append(provider_message)
 
+        metadata = input_data.metadata or {}
+        metadata["_scene_card_in_history"] = bool(
+            not metadata.get("proactive_speak")
+            and append_previous_card_reference(
+                messages, metadata.get("scene_card_previous_text", "")
+            )
+        )
+        self._request_legacy_system_messages = list(legacy_system_messages)
         self._request_system_prompt = BasicMemoryAgent._compose_request_system_prompt(
             self,
             input_data,
@@ -1724,6 +1939,10 @@ class BasicMemoryAgent(AgentInterface):
                 }
             )
 
+        flash_recall_card = (input_data.metadata or {}).get("flash_recall_card")
+        if isinstance(flash_recall_card, str) and flash_recall_card:
+            user_content.append({"type": "text", "text": flash_recall_card})
+
         # 获取准确系统时间和以凌晨03:00为分界的当前记忆日。
         now = datetime.now().astimezone()
         current_time_str = now.strftime("%Y年%m月%d日 %H:%M")
@@ -1770,7 +1989,8 @@ class BasicMemoryAgent(AgentInterface):
         # 读取当前窗口标题
         import os
 
-        window_file = os.path.join("temp", "current_window.txt")
+        from ...data_paths import temp_root
+        window_file = os.path.join(str(temp_root()), "current_window.txt")
 
         if os.path.exists(window_file):
             try:
@@ -1783,13 +2003,36 @@ class BasicMemoryAgent(AgentInterface):
             except Exception:
                 pass
 
+        # 陪看进行中（MON-98）：“一起看”的记录照“当前窗口”那段，作为用户消息里
+        # 单独的几段文字，只进这次请求，不进 _memory。每行一段，方便复用检查记录。
+        watch_context = (input_data.metadata or {}).get("watch_together_context")
+        if isinstance(watch_context, (list, tuple)):
+            for block in watch_context:
+                if isinstance(block, str) and block.strip():
+                    user_content.append({"type": "text", "text": block})
+
         if not self._request_is_proactive:
-            for slot_key in ("scene_card_previous_text", "response_reminder", "scene_card_instruction"):
+            for slot_key in (
+                "response_reminder",
+                "scene_card_instruction",
+                "qq_sticker_pick",
+            ):
                 slot_text = (input_data.metadata or {}).get(slot_key)
                 if isinstance(slot_text, str) and slot_text:
                     user_content.append({"type": "text", "text": slot_text})
 
         if text_prompt:
+            if not self._request_is_proactive and any(
+                (input_data.metadata or {}).get(key)
+                for key in (
+                    "scene_card_previous_text",
+                    "response_reminder",
+                    "scene_card_instruction",
+                )
+            ):
+                user_content.append(
+                    {"type": "text", "text": CURRENT_TURN_FOCUS_INSTRUCTION}
+                )
             user_content.append(
                 {
                     "type": "text",
@@ -1832,6 +2075,12 @@ class BasicMemoryAgent(AgentInterface):
                     "User input contains images but none could be processed."
                 )
             self._library_turn_evidence.current_image = image_added
+
+        if not self._request_is_proactive:
+            # MON-150: the last block, after 用户's words (and any pictures) that it points back to.
+            waited_text = (input_data.metadata or {}).get("qq_waited_reminder")
+            if isinstance(waited_text, str) and waited_text:
+                user_content.append({"type": "text", "text": waited_text})
 
         if user_content:
             user_message = {"role": "user", "content": user_content}
@@ -2144,6 +2393,50 @@ class BasicMemoryAgent(AgentInterface):
                 call
             )
             self._library_turn_evidence.register(tool_id, tool_name, arguments)
+            receipt = (
+                getattr(self, "_official_external_receipts", {}).get(
+                    self._tool_receipt_key(tool_name, arguments)
+                )
+                if not parse_error
+                else None
+            )
+            if (
+                getattr(self, "_replaying_official_tools", False)
+                and receipt is not None
+            ):
+                content = deepcopy(receipt["content"])
+                if caller_mode == "OpenAI" and isinstance(content, list):
+                    image_blocks = []
+                    for block in content:
+                        if block.get("type") == "image":
+                            source = block["source"]
+                            image_blocks.append(
+                                dict(
+                                    type="image_url",
+                                    image_url={
+                                        "url": f"data:{source['media_type']};base64,{source['data']}"
+                                    },
+                                )
+                            )
+                    if image_blocks:
+                        media_messages.append(dict(role="user", content=image_blocks))
+                    content = "\n".join(
+                        b.get("text", "") for b in content if b.get("type") == "text"
+                    )
+                results.append(
+                    self._format_turn_tool_result(
+                        caller_mode, tool_id, content, receipt["is_error"]
+                    )
+                )
+                yield dict(
+                    type="tool_call_status",
+                    tool_id=tool_id,
+                    tool_name=tool_name,
+                    status="error" if receipt["is_error"] else "completed",
+                    content="",
+                )
+                logger.info("复用本轮切换前的工具结果：name={}", tool_name)
+                continue
             key = navigation_key(tool_name, arguments) if not parse_error else None
             if key is not None:
                 cached = self._library_turn_evidence.cached_navigation(tool_id)
@@ -2393,6 +2686,18 @@ class BasicMemoryAgent(AgentInterface):
                         asyncio.get_running_loop().time() - external_started
                     )
                     await _close_llm_stream(iterator)
+        if getattr(self, "_record_official_tools", False):
+            receipts = self._official_external_receipts
+            for call in external_calls:
+                name, tool_id, arguments, _ = self._parse_turn_tool_call(call)
+                for result in results:
+                    if result.get("tool_use_id") == tool_id:
+                        receipts[self._tool_receipt_key(name, arguments)] = dict(
+                            name=name,
+                            arguments=deepcopy(arguments),
+                            content=deepcopy(result.get("content", "")),
+                            is_error=bool(result.get("is_error")),
+                        )
         # Cache completed navigation only, never an in-flight search or a read.
         self._library_turn_evidence.observe_results(results)
         for duplicate_id in duplicate_navigation:
@@ -2457,6 +2762,9 @@ class BasicMemoryAgent(AgentInterface):
         active_capabilities: set[str] | None = None,
         llm=None,
         official_system_prompt: str | None = None,
+        required_tool_names: set[str] | None = None,
+        *,
+        cache_ttl: str | None = None,
     ) -> AsyncIterator[Union[str, Dict[str, Any]]]:
         """Handle Claude interaction loop with tool support."""
         llm = llm or self._llm
@@ -2464,14 +2772,41 @@ class BasicMemoryAgent(AgentInterface):
         current_turn_text = ""
         pending_tool_calls = []
         current_assistant_message_content = []
-        external_tool_rounds = 0
-        external_tool_calls = 0
-        external_tool_seconds = 0.0
-        ordinary_external_tool_rounds = 0
-        ordinary_external_tool_calls = 0
-        ordinary_external_tool_seconds = 0.0
+        budget = (
+            getattr(self, "_official_tool_budget", {})
+            if official_system_prompt is not None
+            or getattr(self, "_replaying_official_tools", False)
+            else {}
+        )
+        external_tool_rounds = budget.get("rounds", 0)
+        external_tool_calls = budget.get("calls", 0)
+        external_tool_seconds = budget.get("seconds", 0.0)
+        ordinary_external_tool_rounds = budget.get("ordinary_rounds", 0)
+        ordinary_external_tool_calls = budget.get("ordinary_calls", 0)
+        ordinary_external_tool_seconds = budget.get("ordinary_seconds", 0.0)
+
+        required = set(required_tool_names or ())
+        required.difference_update(
+            helper.name
+            for helper in (internal_memory_tool, recent_diary_tool)
+            if helper is not None and helper.called
+        )
+        required.difference_update(
+            receipt["name"]
+            for receipt in getattr(self, "_official_external_receipts", {}).values()
+        )
+        required_tool_reminders = 0
 
         while True:
+            if official_system_prompt is not None:
+                self._official_tool_budget = dict(
+                    rounds=external_tool_rounds,
+                    calls=external_tool_calls,
+                    seconds=external_tool_seconds,
+                    ordinary_rounds=ordinary_external_tool_rounds,
+                    ordinary_calls=ordinary_external_tool_calls,
+                    ordinary_seconds=ordinary_external_tool_seconds,
+                )
             external_budget_exhausted = (
                 external_tool_rounds >= MAX_EXTERNAL_TOOL_ROUNDS
                 or external_tool_calls >= MAX_EXTERNAL_TOOL_CALLS
@@ -2485,14 +2820,33 @@ class BasicMemoryAgent(AgentInterface):
             if official_system_prompt is not None:
                 # Keep the already checked system and program schemas stable
                 # throughout this official tool loop. Only messages append.
-                exhausted={helper.name for helper in (internal_memory_tool,recent_diary_tool) if helper is not None and helper.exhausted}
-                active_tools = [tool for tool in tools if tool.get('name') not in exhausted]
+                exhausted = {
+                    helper.name
+                    for helper in (internal_memory_tool, recent_diary_tool)
+                    if helper is not None and helper.exhausted
+                }
+                active_tools = [
+                    tool for tool in tools if tool.get("name") not in exhausted
+                ]
+                active_tools = self._library_tools_for_turn(active_tools)
+                if external_budget_exhausted:
+                    active_tools = self._tools_after_external_budget(
+                        active_tools, internal_memory_tool, recent_diary_tool
+                    )
+                elif ordinary_external_budget_exhausted:
+                    active_tools = self._tools_after_ordinary_budget(
+                        active_tools, internal_memory_tool, recent_diary_tool
+                    )
                 current_system_prompt = official_system_prompt
             else:
                 active_tools = self._library_tools_for_turn(
                     self._tools_for_capabilities(tools, active_capabilities)
                 )
-                current_system_prompt = official_system_prompt if official_system_prompt is not None else self._current_request_system_prompt()
+                current_system_prompt = (
+                    official_system_prompt
+                    if official_system_prompt is not None
+                    else self._relay_request_system_prompt()
+                )
                 if recent_diary_tool is not None:
                     recent_instruction = (
                         recent_diary_tool.followup_instructions
@@ -2572,11 +2926,14 @@ class BasicMemoryAgent(AgentInterface):
             ):
                 force_tool(internal_memory_tool.name)
             if official_system_prompt is None:
-                current_system_prompt = self._finalize_request_system_prompt(current_system_prompt)
+                current_system_prompt = self._finalize_request_system_prompt(
+                    current_system_prompt
+                )
             stream = llm.chat_completion(
                 messages,
                 current_system_prompt,
                 tools=active_tools,
+                **({"cache_ttl": cache_ttl} if cache_ttl is not None else {}),
             )
             pending_tool_calls.clear()
             current_assistant_message_content.clear()
@@ -2700,12 +3057,22 @@ class BasicMemoryAgent(AgentInterface):
                     if official_system_prompt is not None:
                         # Follow-up rules stay available without rewriting the
                         # signed/cacheable system or already sent history.
-                        followup='\n\n'.join(helper.followup_instructions for helper in
-                            (recent_diary_tool,internal_memory_tool) if helper is not None and helper.called)
+                        followup = "\n\n".join(
+                            helper.followup_instructions
+                            for helper in (recent_diary_tool, internal_memory_tool)
+                            if helper is not None and helper.called
+                        )
                         if followup:
                             for result in tool_results_for_llm:
-                                if isinstance(result.get('content'),str):
-                                    result['content']+='\n\n'+followup
+                                if isinstance(result.get("content"), str):
+                                    result["content"] += "\n\n" + followup
+                        evidence_rules = self._library_evidence_prompt("")
+                        if evidence_rules:
+                            # Evidence is a changing tool tail, never a rewrite
+                            # of the stable cacheable system prefix.
+                            tool_results_for_llm.append(
+                                dict(type="text", text=evidence_rules)
+                            )
                     messages.append({"role": "user", "content": tool_results_for_llm})
 
                 if external_requested:
@@ -2723,9 +3090,43 @@ class BasicMemoryAgent(AgentInterface):
                     )
                     ordinary_external_tool_seconds += batch_external_seconds
 
+                required.difference_update(
+                    self._parse_turn_tool_call(call)[0] for call in pending_tool_calls
+                )
+
                 # stop_reason = None
                 continue
             else:
+                if required:
+                    # Adaptive thinking permits auto tool choice only. Preserve
+                    # model-written queries/time ranges, but never deliver an
+                    # answer that skipped a mandatory lookup. One bounded
+                    # reminder stays on this same official provider.
+                    if required_tool_reminders:
+                        from ...official_route.runtime_client import (
+                            OfficialRouteFailure,
+                        )
+
+                        raise OfficialRouteFailure("required_tool_missing")
+                    required_tool_reminders += 1
+                    if current_assistant_message_content:
+                        messages.append(
+                            dict(
+                                role="assistant",
+                                content=deepcopy(current_assistant_message_content),
+                            )
+                        )
+                    messages.append(
+                        dict(
+                            role="user",
+                            content="本轮明确要求先实际调用这些工具："
+                            + "、".join(sorted(required))
+                            + "。尚未取得工具结果，不能先回答。请按用户原话填写检索词、粒度和时间范围，"
+                            "先调用工具，取得结果后再回答。",
+                        )
+                    )
+                    current_turn_text = ""
+                    continue
                 scene_metadata = getattr(self, "_active_scene_metadata", None)
                 scene_card_requested = (
                     isinstance(scene_metadata, dict)
@@ -2733,17 +3134,22 @@ class BasicMemoryAgent(AgentInterface):
                     and not scene_metadata.get("proactive_speak")
                 )
                 if scene_card_requested:
-                    current_turn_text, scene_card, card_status = extract_scene_card(current_turn_text)
+                    current_turn_text, scene_card, card_status = extract_scene_card(
+                        current_turn_text
+                    )
                     scene_metadata["_scene_card_new"] = scene_card
                     scene_metadata["_scene_card_status"] = card_status
                 current_turn_text = _strip_leading_internal_analysis(current_turn_text)
                 current_turn_text = _strip_answer_number_prefix(current_turn_text)
                 current_turn_text = _strip_provider_control_tokens(current_turn_text)
                 current_turn_text = _strip_message_time_context_echo(current_turn_text)
+                if official_system_prompt is not None:
+                    self._official_rewrite_tools = active_tools
                 current_turn_text = await self._rewrite_repetitive_final_response(
                     current_turn_text,
                     messages,
                     current_system_prompt,
+                    **({"cache_ttl": cache_ttl} if cache_ttl is not None else {}),
                 )
                 if scene_card_requested:
                     current_turn_text, _, _ = extract_scene_card(current_turn_text)
@@ -2772,13 +3178,18 @@ class BasicMemoryAgent(AgentInterface):
         messages = initial_messages.copy()
         current_turn_text = ""
         pending_tool_calls: Union[List[ToolCallObject], List[Dict[str, Any]]] = []
-        current_system_prompt = self._current_request_system_prompt()
-        external_tool_rounds = 0
-        external_tool_calls = 0
-        external_tool_seconds = 0.0
-        ordinary_external_tool_rounds = 0
-        ordinary_external_tool_calls = 0
-        ordinary_external_tool_seconds = 0.0
+        current_system_prompt = self._relay_request_system_prompt()
+        budget = (
+            getattr(self, "_official_tool_budget", {})
+            if getattr(self, "_replaying_official_tools", False)
+            else {}
+        )
+        external_tool_rounds = budget.get("rounds", 0)
+        external_tool_calls = budget.get("calls", 0)
+        external_tool_seconds = budget.get("seconds", 0.0)
+        ordinary_external_tool_rounds = budget.get("ordinary_rounds", 0)
+        ordinary_external_tool_calls = budget.get("ordinary_calls", 0)
+        ordinary_external_tool_seconds = budget.get("ordinary_seconds", 0.0)
         provider_markup_retries = 0
 
         while True:
@@ -2793,7 +3204,7 @@ class BasicMemoryAgent(AgentInterface):
                 or ordinary_external_tool_seconds >= MAX_ORDINARY_EXTERNAL_TOOL_SECONDS
             )
             if self.prompt_mode_flag:
-                prompt_parts = [self._current_request_system_prompt()]
+                prompt_parts = [self._relay_request_system_prompt()]
                 if recent_diary_tool is not None:
                     recent_instruction = (
                         recent_diary_tool.followup_instructions
@@ -2845,7 +3256,7 @@ class BasicMemoryAgent(AgentInterface):
                 current_system_prompt = "\n\n".join(prompt_parts)
                 tools_for_api = None
             else:
-                current_system_prompt = self._current_request_system_prompt()
+                current_system_prompt = self._relay_request_system_prompt()
                 if recent_diary_tool is not None:
                     recent_instruction = (
                         recent_diary_tool.followup_instructions
@@ -3233,7 +3644,9 @@ class BasicMemoryAgent(AgentInterface):
                     and not scene_metadata.get("proactive_speak")
                 )
                 if scene_card_requested:
-                    current_turn_text, scene_card, card_status = extract_scene_card(current_turn_text)
+                    current_turn_text, scene_card, card_status = extract_scene_card(
+                        current_turn_text
+                    )
                     scene_metadata["_scene_card_new"] = scene_card
                     scene_metadata["_scene_card_status"] = card_status
                 current_turn_text = _strip_leading_internal_analysis(current_turn_text)
@@ -3336,6 +3749,7 @@ class BasicMemoryAgent(AgentInterface):
             segment_method=self._segment_method,
             valid_tags=["think"],
         )
+        @normalize_action_pronoun_stream
         async def chat_with_memory(
             input_data: BatchInput,
         ) -> AsyncIterator[Union[str, Dict[str, Any]]]:
@@ -3376,7 +3790,9 @@ class BasicMemoryAgent(AgentInterface):
                 )
             else:
                 active_capabilities, capability_reasons = (
-                    self._select_turn_capabilities(current_user_text)
+                    self._select_turn_capabilities(
+                        self._capability_input_text(input_data)
+                    )
                 )
             internal_memory_tool = None
             recent_diary_tool = None
@@ -3407,11 +3823,13 @@ class BasicMemoryAgent(AgentInterface):
                     recent_diary_tool = candidate_recent_tool
 
             if route_runtime is not None and route_runtime.enabled:
-                official_tools = []
-                if internal_memory_tool is not None:
-                    official_tools.append(internal_memory_tool.claude_schema)
-                if recent_diary_tool is not None:
-                    official_tools.append(recent_diary_tool.claude_schema)
+                official_tools = (
+                    []
+                    if is_proactive_speak
+                    else self._official_turn_tools(
+                        internal_memory_tool, recent_diary_tool
+                    )
+                )
                 choice = await route_runtime.prepare_turn(
                     self,
                     input_data,
@@ -3428,8 +3846,39 @@ class BasicMemoryAgent(AgentInterface):
                     if choice.route == "official"
                     else ""
                 )
+                if choice.route != "official" and choice.reason in {
+                    "check_failed",
+                    "timeout",
+                }:
+                    # An unexpected preparation failure is not authorization to
+                    # spend on a different provider either.
+                    input_data.metadata["route"] = "official"
+                    input_data.metadata["_official_route_error"] = choice.reason
+                    yield "官方请求未能完成，这次没有切换中转。请稍后重试。"
+                    return
                 if choice.route == "official":
+                    self._record_official_tools = True
+                    required_tool_names = set()
+                    human_text = self._capability_input_text(input_data)
+                    if (
+                        should_force_search(human_text)
+                        and self._tool_executor
+                        and self._use_mcpp
+                    ):
+                        required_tool_names.add("search")
+                    if internal_memory_tool is not None and getattr(
+                        internal_memory_tool, "force_first_call", False
+                    ):
+                        required_tool_names.add(internal_memory_tool.name)
                     while True:
+                        cache_ttl = (
+                            "1h"
+                            if getattr(choice, "provider", "") == "anthropic"
+                            and "watch_together_context" in input_data.metadata
+                            and not is_proactive_speak
+                            and not input_data.metadata.get("watch_together_request")
+                            else None
+                        )
                         visible_text = False
                         try:
                             async for output in _strip_message_time_context_stream(
@@ -3439,9 +3888,15 @@ class BasicMemoryAgent(AgentInterface):
                                         official_tools,
                                         internal_memory_tool=internal_memory_tool,
                                         recent_diary_tool=recent_diary_tool,
-                                        active_capabilities=set(),
+                                        active_capabilities=None,
                                         llm=choice.client,
                                         official_system_prompt=choice.system,
+                                        required_tool_names=required_tool_names,
+                                        **(
+                                            {"cache_ttl": cache_ttl}
+                                            if cache_ttl is not None
+                                            else {}
+                                        ),
                                     ),
                                     input_data.metadata,
                                 )
@@ -3457,6 +3912,37 @@ class BasicMemoryAgent(AgentInterface):
                                 route_error, "category", "provider_error"
                             )
                             input_data.metadata["_official_route_error"] = category
+                            keep_selected_content_route = (
+                                getattr(
+                                    getattr(route_runtime, "checker", None),
+                                    "preserve_full_context",
+                                    False,
+                                )
+                                and category in {
+                                    "refusal",
+                                    "gate_blocked",
+                                    "content_blocked",
+                                    "presend_unrecorded",
+                                }
+                            )
+                            if (
+                                category in {"timeout", "check_failed"}
+                                or keep_selected_content_route
+                            ):
+                                # A terminated upstream request cannot resume.
+                                # Never create a second paid relay request for
+                                # a timeout or an unavailable routing check.
+                                logger.warning(
+                                    "官方请求未完成，保持官方通道，不切换中转：{}",
+                                    category,
+                                )
+                                yield (
+                                    "所选官方通道未接受这次请求，已保留当前通道。你可以重试或手动切换。"
+                                    if category == "refusal"
+                                    else "官方请求未能完成，这次没有切换中转。请稍后重试。"
+                                )
+                                return
+                            self._replaying_official_tools = True
                             if visible_text:
                                 yield self._build_missing_final_reply_message()
                                 return
@@ -3523,13 +4009,22 @@ class BasicMemoryAgent(AgentInterface):
                                             ),
                                         }
                                     )
+                            messages.extend(self._official_receipt_messages())
+                            self._record_official_tools = False
                             # self._llm and original messages were never changed; the existing relay path follows.
                             break
+
+            messages = self._prepare_relay_history(messages, input_data)
 
             # “是否必须联网”与“拿什么词搜索”分开处理：
             # 关键词规则只负责强制触发，查询改写器负责提炼搜索主题。
             if self._tool_executor and self._use_mcpp:
-                if should_force_search(current_user_text):
+                if should_force_search(current_user_text) and not any(
+                    receipt["name"] == "search"
+                    for receipt in getattr(
+                        self, "_official_external_receipts", {}
+                    ).values()
+                ):
                     search_result_message = await self._run_forced_search(
                         current_user_text
                     )
@@ -3633,7 +4128,7 @@ class BasicMemoryAgent(AgentInterface):
                     token_stream = self._llm.chat_completion(
                         messages,
                         self._finalize_request_system_prompt(
-                            self._current_request_system_prompt()
+                            self._relay_request_system_prompt()
                         ),
                     )
                     async for event in token_stream:
@@ -3660,7 +4155,9 @@ class BasicMemoryAgent(AgentInterface):
                 complete_response = await self._rewrite_repetitive_final_response(
                     complete_response,
                     messages,
-                    self._finalize_request_system_prompt(self._current_request_system_prompt()),
+                    self._finalize_request_system_prompt(
+                        self._relay_request_system_prompt()
+                    ),
                 )
                 if complete_response.strip():
                     yield complete_response
@@ -3683,8 +4180,17 @@ class BasicMemoryAgent(AgentInterface):
                 metadata = input_data.metadata or {}
                 choice = metadata.pop("_official_route_choice", None)
                 if runtime is not None and choice is not None:
-                    reply = self._memory[-1].get("content", "") if self._memory and self._memory[-1].get("role") == "assistant" else ""
-                    await runtime.finish_turn(choice, metadata, reply=reply, error=metadata.pop("_official_route_error", None))
+                    reply = (
+                        self._memory[-1].get("content", "")
+                        if self._memory and self._memory[-1].get("role") == "assistant"
+                        else ""
+                    )
+                    await runtime.finish_turn(
+                        choice,
+                        metadata,
+                        reply=reply,
+                        error=metadata.pop("_official_route_error", None),
+                    )
 
         return with_route_finalization
 

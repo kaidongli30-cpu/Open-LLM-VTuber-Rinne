@@ -1,9 +1,12 @@
 import pygetwindow as gw
 import time
 import os
+from src.open_llm_vtuber.data_paths import configured_data_root
 
-REPORT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "temp", "current_window.txt")
-CHANGE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "temp", "window_changed.txt")
+_data_root = configured_data_root()
+_root = str(_data_root) if _data_root is not None else os.path.dirname(os.path.abspath(__file__))
+REPORT_FILE = os.path.join(_root, "temp", "current_window.txt")
+CHANGE_FILE = os.path.join(_root, "temp", "window_changed.txt")
 
 print(f"窗口报告员已启动，正在向 {REPORT_FILE} 写入数据...")
 last_title = ""

@@ -22,6 +22,9 @@ from .read_only_config import (
     ReadOnlyComputerConfigurationError,
 )
 from .text_turn import RinneTextTurnProcessor
+from ..memory.child_event_activity import note_child_event_activity
+from ..usage_today import get_usage_meter
+from ..mcpp.server_names import canonical_server_name, normalize_server_names
 
 
 PRIVATE_BRIDGE_ENABLED_ENV = "RINNE_PRIVATE_BRIDGE_ENABLED"
@@ -268,6 +271,7 @@ class PrivateChannelBridge:
         self._context: Any | None = None
         self._history: PrivateHistorySessionManager | None = None
         self._last_qq_reply: dict[str, str] | None = None
+        self._proactive_drafts = None
 
     @property
     def started(self) -> bool:
@@ -292,8 +296,32 @@ class PrivateChannelBridge:
         self._context = None
         self._history = None
         self._last_qq_reply = None
+        self._proactive_drafts = None
         if context is not None:
             await context.close()
+
+    def _proactive_transactions(self, sender_id):
+        if self._context is None or self._history is None:
+            raise PrivateBridgeNotStarted("private bridge context is not ready")
+        self.require_sender(sender_id)
+        if self._proactive_drafts is None:
+            from integrations.astrbot_plugin_rinne_private.companion_store import CompanionStore
+            from .qq_proactive_drafts import QqProactiveDrafts
+            from .text_turn import private_qq_companion_root
+            root = self.config.inbox_root.parent if self.config.inbox_root else private_qq_companion_root()
+            self._proactive_drafts = QqProactiveDrafts(self, store=CompanionStore(root))
+        return self._proactive_drafts
+
+    async def proactive_draft(self, *, sender_id, kind, minutes=0, hours=0, now_text=""):
+        return await self._proactive_transactions(sender_id).draft(
+            sender_id=sender_id, kind=kind, minutes=minutes, hours=hours, now_text=now_text,
+        )
+
+    async def proactive_commit(self, *, sender_id, draft_id):
+        return await self._proactive_transactions(sender_id).commit(sender_id=sender_id, draft_id=draft_id)
+
+    async def proactive_discard(self, *, sender_id, draft_id):
+        return await self._proactive_transactions(sender_id).discard(sender_id=sender_id, draft_id=draft_id)
 
     def require_sender(self, sender_id: str) -> None:
         self._identity_policy.require_allowed(AgentChannel.QQ, sender_id)
@@ -311,13 +339,16 @@ class PrivateChannelBridge:
         asr_ready = bool(
             asr_engine and callable(getattr(asr_engine, "async_transcribe_np", None))
         )
-        memory_ready = getattr(context, "live_memory_retrieval_service", None) is not None
+        memory_service = getattr(context, "live_memory_retrieval_service", None)
+        memory_ready = bool(
+            memory_service is not None and getattr(memory_service, "is_ready", True)
+        )
 
         tool_manager = getattr(context, "tool_manager", None)
         raw_tools = getattr(tool_manager, "tools", {}) if tool_manager else {}
         loaded_servers = sorted(
             {
-                str(getattr(tool, "related_server", "")).strip()
+                canonical_server_name(str(getattr(tool, "related_server", "")).strip())
                 for tool in raw_tools.values()
                 if str(getattr(tool, "related_server", "")).strip()
             }
@@ -328,8 +359,8 @@ class PrivateChannelBridge:
         agent_config = _nested_value(character_config, "agent_config")
         agent_settings = _nested_value(agent_config, "agent_settings")
         basic_settings = _nested_value(agent_settings, "basic_memory_agent")
-        configured_servers = list(
-            dict.fromkeys(_nested_value(basic_settings, "mcp_enabled_servers", ()) or ())
+        configured_servers = normalize_server_names(
+            _nested_value(basic_settings, "mcp_enabled_servers", ()) or ()
         )
 
         try:
@@ -367,6 +398,7 @@ class PrivateChannelBridge:
             "optional_mcp_unavailable": unavailable_optional,
             "checked_at": datetime.now().astimezone().isoformat(timespec="seconds"),
             "last_qq_reply": dict(self._last_qq_reply) if self._last_qq_reply else None,
+            "usage_today_lines": get_usage_meter().status_lines(),
         }
 
     async def transcribe_audio(
@@ -415,6 +447,13 @@ class PrivateChannelBridge:
 
         return await self._coordinator.run(close_serialized)
 
+    def note_media_activity(self, sender_id: str) -> None:
+        context = self._context
+        if context is None:
+            raise PrivateBridgeNotStarted("private bridge context is not ready")
+        self.require_sender(sender_id)
+        note_child_event_activity(context.character_config.conf_uid, has_media=True)
+
     async def run_text_turn(
         self,
         *,
@@ -422,17 +461,28 @@ class PrivateChannelBridge:
         message_id: str,
         text: str,
         media: tuple[Mapping[str, Any], ...] = (),
+        waited: bool = False,
         event_observer: PrivateBridgeEventObserver,
     ) -> str:
+        meter = get_usage_meter()
+        meter.note_turn("qq")
         context = self._context
         if context is None:
             raise PrivateBridgeNotStarted("private bridge context is not ready")
         self.require_sender(sender_id)
+        note_child_event_activity(
+            context.character_config.conf_uid, text, has_media=bool(media)
+        )
         runtime = getattr(getattr(context, "agent_engine", None), "_official_route_runtime", None)
         if not media and runtime is not None and runtime.parse_command(text) is not None:
             confirmation = await runtime.handle_command(text)
             if confirmation is not None:
                 await event_observer({"type": "system", "text": confirmation})
+                if confirmation.strip():
+                    reminder = meter.take_qq_reminder()
+                    if reminder:
+                        await event_observer({"type": "system", "text": reminder})
+                meter.request_refresh()
                 return confirmation
         images: list[dict[str, Any]] = []
         attachments: list[dict[str, Any]] = []
@@ -448,6 +498,9 @@ class PrivateChannelBridge:
                 library_root=self.config.library_root,
             )
             text = _reconcile_media_labels(text, media, attachments)
+        message_metadata: dict[str, Any] = {"images": images, "attachments": attachments}
+        if waited:
+            message_metadata["waited"] = True
         message = InboundChannelMessage(
             channel=AgentChannel.QQ,
             message_id=message_id,
@@ -455,7 +508,7 @@ class PrivateChannelBridge:
             conversation_id=f"private:{sender_id}",
             text=text,
             received_at=datetime.now(timezone.utc),
-            metadata={"images": images, "attachments": attachments},
+            metadata=message_metadata,
         )
 
         async def process_serialized() -> str:
@@ -485,6 +538,12 @@ class PrivateChannelBridge:
             reply = await processor(message)
             if reply.strip() and reply_route is not None:
                 self._last_qq_reply = reply_route
+            if reply.strip():
+                reminder = meter.take_qq_reminder()
+                if reminder:
+                    await event_observer({"type": "system", "text": reminder})
+            # Keep network reads off the QQ reply path; use the current reading.
+            meter.request_refresh()
             return reply
 
         return await self._coordinator.run(process_serialized)

@@ -7,20 +7,27 @@ import json
 import math
 import re
 import time
+from contextlib import nullcontext
 from collections import Counter
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Any
 
+from loguru import logger
+
 from .agent_types import MemoryCandidate
+from .cpu_embeddings import cpu_embedding_model
 from .read_only_tools import _compact, _features
+from .recall_gpu import ON_DEMAND, RecallGpuRuntime
+from .semantic_index import semantic_index_ready, semantic_scores
 
 
 _DATE_DIRECTORY = re.compile(r"^20\d{2}-\d{2}-\d{2}$")
 _EVENT_NAME = re.compile(r"^事件名称：(.+?)\s*$", re.MULTILINE)
 _EVENT_TIME = re.compile(r"^时间：(20\d{2}年\d{1,2}月\d{1,2}日)\s*$", re.MULTILINE)
 _SOURCE_DIARY = re.compile(r"^日记：(.+?)\s*$", re.MULTILINE)
+_EVENT_SCENE = re.compile(r"^景：(.+?)\s*$", re.MULTILINE)
 
 
 @dataclass(frozen=True)
@@ -32,18 +39,25 @@ class ChildEventRecord:
     summary: str
     source_diary: str
     path: Path
+    # The text after "景：" on a v25 card (places and things of the event); "" for a card
+    # without that line.
+    scene: str = ""
 
     @property
     def search_text(self) -> str:
-        return f"{self.filename}\n{self.title}\n{self.summary}"
+        text = f"{self.filename}\n{self.title}\n{self.summary}"
+        # A card without a scene keeps exactly the text it always had (the semantic index's
+        # fingerprint is made from it).
+        return f"{text}\n{self.scene}" if self.scene else text
 
     def to_candidate(self, score: float) -> MemoryCandidate:
+        scene = f"景：{self.scene}\n" if self.scene else ""
         return MemoryCandidate(
             candidate_id=self.candidate_id,
             source_kind="child_event",
             source_file=self.filename,
             period=self.date,
-            snippet=f"事件名称：{self.title}\n时间：{self.date}\n{self.summary}",
+            snippet=f"事件名称：{self.title}\n时间：{self.date}\n{scene}{self.summary}",
             score=max(0.0, min(1.0, score)),
             chunk_index=0,
             source_refs=(self.source_diary,),
@@ -63,6 +77,8 @@ def _parse_event(path: Path, date_value: str, root: Path) -> ChildEventRecord:
     summary = paragraphs[1] if len(paragraphs) >= 2 else ""
     if not summary or summary.startswith("来源："):
         raise ValueError(f"missing child event summary: {path}")
+    # The scene line sits in the header paragraph, right under the time (no blank line).
+    scene_match = _EVENT_SCENE.search(paragraphs[0])
     relative = resolved.relative_to(root).as_posix()
     return ChildEventRecord(
         candidate_id=f"child_event:{relative}",
@@ -72,6 +88,7 @@ def _parse_event(path: Path, date_value: str, root: Path) -> ChildEventRecord:
         summary=summary,
         source_diary=source_match.group(1).strip(),
         path=resolved,
+        scene=scene_match.group(1).strip() if scene_match else "",
     )
 
 
@@ -84,10 +101,12 @@ class ChildEventSearchTools:
         *,
         model_cache_dir: str | Path,
         index_cache_dir: str | Path,
+        gpu_runtime: RecallGpuRuntime | None = None,
     ) -> None:
         self.root = Path(child_event_root).resolve(strict=True)
         self.model_cache_dir = Path(model_cache_dir).expanduser().resolve()
         self.index_cache_dir = Path(index_cache_dir).expanduser().resolve()
+        self._gpu_runtime = gpu_runtime
         self.records: dict[str, ChildEventRecord] = {}
         self.scan_warnings: list[str] = []
         self._feature_cache: dict[str, Counter[str]] = {}
@@ -221,12 +240,21 @@ class ChildEventSearchTools:
         metadata_path = self.index_cache_dir / f"child_events_{safe_model}.json"
         ids = tuple(sorted(self.records))
         started = time.perf_counter()
-        model = SentenceTransformer(
-            model_name,
-            cache_folder=str(self.model_cache_dir),
-            device=device,
-            local_files_only=True,
-        )
+        def load_model() -> Any:
+            if device in ("cpu", ON_DEMAND):
+                return cpu_embedding_model(model_name, self.model_cache_dir, local_only=True)
+            return SentenceTransformer(
+                model_name,
+                cache_folder=str(self.model_cache_dir),
+                device=device,
+                local_files_only=True,
+            )
+
+        runtime = self._gpu_runtime if device == ON_DEMAND else None
+        if runtime is not None:
+            model = runtime.model("embedding", model_name, load_model)
+        else:
+            model = load_model()
         model_seconds = time.perf_counter() - started
         embeddings = None
         cache_hit = False
@@ -246,16 +274,17 @@ class ChildEventSearchTools:
                 "为这个句子生成表示以用于检索相关文章：" + self.records[item].search_text
                 for item in ids
             ]
-            embeddings = np.asarray(
-                model.encode(
-                    texts,
-                    show_progress_bar=False,
-                    convert_to_numpy=True,
-                    normalize_embeddings=True,
-                    device=device,
-                ),
-                dtype=np.float32,
-            )
+            with runtime.cpu_only() if runtime is not None else nullcontext():
+                embeddings = np.asarray(
+                    model.encode(
+                        texts,
+                        show_progress_bar=False,
+                        convert_to_numpy=True,
+                        normalize_embeddings=True,
+                        device="cpu" if device == ON_DEMAND else device,
+                    ),
+                    dtype=np.float32,
+                )
             np.savez_compressed(index_path, embeddings=embeddings)
             metadata_path.write_text(
                 json.dumps(
@@ -291,22 +320,25 @@ class ChildEventSearchTools:
         if not query.strip():
             raise ValueError("query must not be empty")
         start, end = self._date_bounds(start_date, end_date)
+        if not self.records:
+            logger.info("每日事件检索：还没有记忆，返回空结果")
+            return []
         self.warm_semantic_index(model_name, device)
+        if not semantic_index_ready(self._semantic_embeddings, len(self._semantic_ids)):
+            return []
         if self._semantic_model is None or self._semantic_embeddings is None:
             raise RuntimeError("semantic index is unavailable")
-        import numpy as np
 
         query_embedding = self._semantic_model.encode(
             "为这个句子生成表示以用于检索相关文章：" + query.strip(),
             show_progress_bar=False,
             convert_to_numpy=True,
             normalize_embeddings=True,
-            device=device,
+            device="cpu" if device == ON_DEMAND else device,
         )
-        scores = self._semantic_embeddings @ np.asarray(
-            query_embedding,
-            dtype=np.float32,
-        )
+        scores = semantic_scores(self._semantic_embeddings, query_embedding)
+        if scores is None:
+            return []
         ranked = sorted(
             (
                 (float(scores[index]), self.records[candidate_id])

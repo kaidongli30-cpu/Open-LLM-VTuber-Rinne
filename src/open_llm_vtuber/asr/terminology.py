@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 
 from loguru import logger
+from ..data_paths import configured_data_root
 
 
 class ASRTerminology:
@@ -33,7 +34,7 @@ class ASRTerminology:
     def _resolve_path(value: str) -> Path:
         path = Path(value).expanduser()
         if not path.is_absolute():
-            path = Path.cwd() / path
+            path = (configured_data_root() or Path.cwd()) / path
         return path.resolve()
 
     def _load(self) -> tuple[list[str], dict[str, str]]:

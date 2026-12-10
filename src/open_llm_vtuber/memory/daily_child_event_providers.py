@@ -7,17 +7,31 @@ path.
 
 from __future__ import annotations
 
+import contextlib
 import http.client
 import json
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from ..config_manager.utils import read_yaml
+from ..data_paths import config_path as default_config_path
 from ..config_manager.daily_child_event import DailyChildEventGenerationConfig
+from .memory_llm_fallback import (
+    DEEPSEEK_HOST,
+    OFFICIAL_ANTHROPIC_HOST,
+    MemoryModelOverride,
+    deepseek_request_fields,
+    is_usable_api_key,
+    load_deepseek_llm_settings,
+    load_memory_model_override,
+    official_request_fields,
+)
 
 
 DEFAULT_CONFIG_PATH = Path("conf.yaml")
@@ -25,6 +39,112 @@ DEFAULT_CONFIG_PATH = Path("conf.yaml")
 
 class DailyChildEventProviderError(RuntimeError):
     """A provider request failed before event validation or publication."""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_local_ollama = ContextVar("daily_local_ollama", default=None)
+_online_writer = ContextVar("daily_online_writer", default=False)
+
+
+@contextlib.contextmanager
+def online_writer_only(required: bool = True):
+    token = _online_writer.set(required)
+    try:
+        yield
+    finally:
+        _online_writer.reset(token)
+
+
+def allows_ollama_fallback() -> bool:
+    return not _online_writer.get()
+
+
+def check_writer_route(settings: DailyChildEventGenerationConfig) -> None:
+    if _online_writer.get() and settings.llm_provider == "ollama_llm":
+        raise DailyChildEventProviderError("online_event_writer_unavailable")
+
+
+@contextlib.contextmanager
+def local_ollama_only(should_stop):
+    """Isolate a local trial from proxies, redirects and provider fallback."""
+    token = _local_ollama.set(should_stop)
+    try:
+        yield
+    finally:
+        _local_ollama.reset(token)
+
+
+def _open_ollama(request, *, timeout):
+    if _local_ollama.get() is None:
+        return urllib.request.urlopen(request, timeout=timeout)
+    url = urllib.parse.urlsplit(request.full_url)
+    if url.scheme != "http" or url.hostname not in {"127.0.0.1", "::1"}:
+        raise DailyChildEventProviderError("ollama_loopback_required")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+    return opener.open(request, timeout=timeout)
+
+
+def _check_ollama_stop() -> None:
+    callback = _local_ollama.get()
+    if callback is not None and callback():
+        raise DailyChildEventProviderError("local_ollama_interrupted")
+
+
+DEADLINE_ERROR = "run_deadline_reached"
+_stream_deadline: float | None = None
+
+
+@contextlib.contextmanager
+def stream_deadline(epoch_seconds: float | None):
+    """Stop talking to the local model once the wall clock passes ``epoch_seconds``.
+
+    Only an explicit trial run sets this (nothing in the live worker does): a call is
+    not started after the deadline, and a stream that is still coming is cut at its
+    next piece, which closes the connection so Ollama stops generating.
+    """
+    global _stream_deadline
+    earlier = _stream_deadline
+    _stream_deadline = epoch_seconds
+    try:
+        yield
+    finally:
+        _stream_deadline = earlier
+
+
+def _deadline_passed() -> bool:
+    return _stream_deadline is not None and time.time() >= _stream_deadline
+
+
+# A thinking model can fall into a loop and write the same few characters over and over
+# (MON-169, 2026-11-21: a character count that went "+1+1+1..." for eleven minutes and left
+# no answer). A stream whose end is one unit of 1 to ``LOOP_MAX_UNIT`` characters repeated
+# ``LOOP_MIN_REPEATS`` times in a row is cut like a stop time is: the connection closes and
+# Ollama stops generating. The thinking and the answer are looked at on their own.
+LOOP_ERROR = "thinking_loop"
+LOOP_MIN_REPEATS = 40
+LOOP_MAX_UNIT = 8
+_LOOP_WINDOW = LOOP_MIN_REPEATS * LOOP_MAX_UNIT
+
+
+def repeating_tail(text: str) -> str | None:
+    """The unit the end of ``text`` repeats ``LOOP_MIN_REPEATS`` times in a row, or None.
+
+    The unit has 1 to ``LOOP_MAX_UNIT`` characters (the shortest that fits is returned).
+    Only the end of the text counts: a repeat earlier in the text that was followed by
+    something else is not a loop. It does not matter where in the unit the text stops.
+    """
+    for size in range(1, LOOP_MAX_UNIT + 1):
+        need = size * LOOP_MIN_REPEATS
+        if len(text) < need:
+            return None
+        tail = text[-need:]
+        if tail[size:] == tail[:-size]:
+            return text[-size:]
+    return None
 
 
 @dataclass(frozen=True)
@@ -42,7 +162,7 @@ def default_daily_child_event_settings() -> DailyChildEventGenerationConfig:
 
 
 def load_daily_child_event_settings(
-    config_path: str | Path = DEFAULT_CONFIG_PATH,
+    config_path: str | Path | None = None,
 ) -> DailyChildEventGenerationConfig:
     """Load only the daily-event section without logging the full config.
 
@@ -51,7 +171,7 @@ def load_daily_child_event_settings(
     default, which keeps older user configurations runnable.
     """
 
-    path = Path(config_path)
+    path = default_config_path() if config_path is None else Path(config_path)
     if not path.is_file():
         return default_daily_child_event_settings()
     try:
@@ -61,11 +181,60 @@ def load_daily_child_event_settings(
         )
         if not isinstance(section, dict):
             raise ValueError("daily_child_event_generation must be a mapping")
-        return DailyChildEventGenerationConfig.model_validate(section)
+        settings = DailyChildEventGenerationConfig.model_validate(section)
     except Exception as exc:
         raise DailyChildEventProviderError(
             f"invalid_daily_child_event_config:{type(exc).__name__}"
         ) from exc
+    # Keep the loader's existing contract for the local-only backfill tool.
+    # Live writers resolve overrides and provider order in writer_settings.
+    if settings.writer_order == "deepseek_first":
+        return settings
+    return apply_events_memory_model(settings, path)
+
+
+def memory_model_endpoint_base(override: MemoryModelOverride) -> str:
+    """A base URL that ``_append_endpoint`` turns into the endpoint as typed.
+
+    A base ending in ``/v1`` already works. Any other typed path (for example
+    ``/api/paas/v4``) is passed as the full chat endpoint, which
+    ``_append_endpoint`` keeps unchanged.
+    """
+
+    if override.base_url.endswith("/v1"):
+        return override.base_url
+    return override.chat_url
+
+
+def apply_events_memory_model(
+    settings: DailyChildEventGenerationConfig, config_path: str | Path | None
+) -> DailyChildEventGenerationConfig:
+    """Swap in the events job's own model; other event settings stay as configured."""
+
+    override = load_memory_model_override("events", config_path)
+    if override is None:
+        return settings
+    if override.host == OFFICIAL_ANTHROPIC_HOST:
+        # Native Messages API: the compatible API rejects the JSON response format.
+        provider, base_url = "claude_llm", override.base_url
+    elif override.host == DEEPSEEK_HOST:
+        provider, base_url = "deepseek_llm", memory_model_endpoint_base(override)
+    else:
+        provider, base_url = (
+            "openai_compatible_llm",
+            memory_model_endpoint_base(override),
+        )
+    return settings.model_copy(
+        update={
+            "llm_provider": provider,
+            "base_url": base_url,
+            "llm_api_key": override.api_key,
+            "model": override.model,
+            "proxy_url": None,
+            "organization_id": None,
+            "project_id": None,
+        }
+    )
 
 
 def _safe_base_url(value: str) -> str:
@@ -81,6 +250,9 @@ def _append_endpoint(base_url: str, suffix: str) -> str:
     base = str(base_url or "").strip().rstrip("/")
     if not base:
         raise DailyChildEventProviderError("provider_base_url_is_empty")
+    if base.endswith(suffix):
+        # Already the full endpoint (a memory model typed with another path).
+        return base
     if base.endswith("/v1"):
         return f"{base}{suffix}"
     return f"{base}/v1{suffix}"
@@ -159,6 +331,8 @@ def _post_json(
     response_path: Path,
     proxy_url: str | None = None,
 ) -> dict[str, Any]:
+    # Same object for every host except the official Anthropic and OpenAI APIs.
+    payload = official_request_fields(payload, url)
     request = urllib.request.Request(
         url,
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -250,7 +424,15 @@ def _generate_with_ollama(
     run_dir: Path,
     settings: DailyChildEventGenerationConfig,
     schema: dict[str, Any],
+    *,
+    think: bool | str = False,
 ) -> DailyChildEventGenerationResult:
+    """One streamed ``/api/generate`` call.
+
+    ``think`` goes into the request as given. With thinking on, Ollama sends its
+    thinking in a separate ``thinking`` field in the stream, which is kept in ``response.stream.jsonl`` but never becomes
+    part of the answer text (only the ``response`` pieces do).
+    """
     options = {
         "temperature": settings.temperature,
         "top_p": settings.top_p,
@@ -264,7 +446,7 @@ def _generate_with_ollama(
         "system": system_prompt,
         "prompt": task_prompt,
         "stream": True,
-        "think": False,
+        "think": think,
         "keep_alive": _ollama_keep_alive(settings.keep_alive),
         "format": schema,
         "options": options,
@@ -279,27 +461,65 @@ def _generate_with_ollama(
     fragments: list[str] = []
     final_chunk: dict[str, Any] | None = None
     stream_path = run_dir / "response.stream.jsonl"
+    # The last ``_LOOP_WINDOW`` characters and the running total of each channel (loop brake).
+    tails = {"thinking": "", "response": ""}
+    totals = {"thinking": 0, "response": 0}
+    pieces = 0
+    if _deadline_passed():
+        raise DailyChildEventProviderError(DEADLINE_ERROR)
+    _check_ollama_stop()
     try:
         with (
-            urllib.request.urlopen(
+            _open_ollama(
                 request, timeout=settings.timeout_seconds
             ) as response,
             stream_path.open("w", encoding="utf-8", newline="") as stream,
         ):
             for raw_line in response:
+                _check_ollama_stop()
+                if _deadline_passed():
+                    raise DailyChildEventProviderError(DEADLINE_ERROR)
                 line = raw_line.decode("utf-8", errors="strict").strip()
                 if not line:
                     continue
                 stream.write(line + "\n")
                 stream.flush()
+                pieces += 1
                 chunk = json.loads(line)
                 if "error" in chunk:
                     raise DailyChildEventProviderError(
                         "ollama_stream_error:provider_returned_error"
                     )
+                thought = chunk.get("thinking")
+                if think is False and isinstance(thought, str) and thought.strip():
+                    # The request says think=false.  A model that thinks anyway would
+                    # burn the whole timeout at local speed: stop at the first word
+                    # (the chunk is already in response.stream.jsonl as evidence).
+                    raise DailyChildEventProviderError("ollama_thinking_not_disabled")
                 fragment = chunk.get("response")
                 if isinstance(fragment, str):
                     fragments.append(fragment)
+                for channel, piece in (("thinking", thought), ("response", fragment)):
+                    if not isinstance(piece, str) or not piece:
+                        continue
+                    totals[channel] += len(piece)
+                    tails[channel] = (tails[channel] + piece)[-_LOOP_WINDOW:]
+                    unit = repeating_tail(tails[channel])
+                    if unit is not None:
+                        # What the stream file holds up to here is the evidence; the call
+                        # fails like any other call that gave no usable answer.
+                        _write_json(
+                            run_dir / "loop_brake.json",
+                            {
+                                "error": LOOP_ERROR,
+                                "channel": channel,
+                                "unit": unit,
+                                "min_repeats": LOOP_MIN_REPEATS,
+                                "stream_pieces": pieces,
+                                "characters_so_far": dict(totals),
+                            },
+                        )
+                        raise DailyChildEventProviderError(LOOP_ERROR)
                 if chunk.get("done") is True:
                     final_chunk = chunk
     except urllib.error.HTTPError as exc:
@@ -337,7 +557,7 @@ def _try_unload_ollama(settings: DailyChildEventGenerationConfig) -> None:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=min(settings.timeout_seconds, 10)):
+        with _open_ollama(request, timeout=min(settings.timeout_seconds, 10)):
             pass
     except Exception:
         # Unloading is cleanup only.  It must never replace a generation
@@ -352,6 +572,8 @@ def _generate_with_openai_compatible(
     run_dir: Path,
     settings: DailyChildEventGenerationConfig,
     schema: dict[str, Any],
+    *,
+    think: bool = False,
 ) -> DailyChildEventGenerationResult:
     del memory_day
     payload = {
@@ -364,6 +586,9 @@ def _generate_with_openai_compatible(
         "max_tokens": settings.max_output_tokens,
         "response_format": {"type": "json_object"},
     }
+    payload.update(deepseek_request_fields(settings.model, settings.base_url))
+    if think and "thinking" in payload:
+        payload["thinking"] = {"type": "enabled"}
     _write_request_metadata(run_dir, settings, schema, payload)
     headers = {
         "Content-Type": "application/json",
@@ -432,30 +657,53 @@ def generate_with_provider(
     run_dir: Path,
     settings: DailyChildEventGenerationConfig,
     schema: dict[str, Any],
+    *,
+    think: bool = False,
 ) -> DailyChildEventGenerationResult:
     """Call the selected provider exactly once and return untrusted text."""
 
-    if settings.llm_provider == "ollama_llm":
-        return _generate_with_ollama(
-            memory_day, system_prompt, task_prompt, run_dir, settings, schema
-        )
-    if settings.llm_provider == "claude_llm":
-        return _generate_with_claude(
-            memory_day, system_prompt, task_prompt, run_dir, settings, schema
-        )
-    if settings.llm_provider in {
-        "lmstudio_llm",
-        "openai_compatible_llm",
-        "openai_llm",
-        "gemini_llm",
-        "zhipu_llm",
-        "deepseek_llm",
-        "groq_llm",
-        "mistral_llm",
-    }:
-        return _generate_with_openai_compatible(
-            memory_day, system_prompt, task_prompt, run_dir, settings, schema
-        )
+    check_writer_route(settings)
+    if _local_ollama.get() is not None and settings.llm_provider != "ollama_llm":
+        raise DailyChildEventProviderError("local_ollama_provider_required")
+    if settings.llm_provider == "deepseek_llm":
+        deepseek = load_deepseek_llm_settings()
+        if deepseek is not None:
+            updates = {}
+            settings_key = deepseek.get("llm_api_key")
+            if not is_usable_api_key(settings.llm_api_key) and is_usable_api_key(
+                settings_key
+            ):
+                updates["llm_api_key"] = settings_key
+            for name in ("proxy_url", "base_url", "model"):
+                if not str(getattr(settings, name) or "").strip() and deepseek.get(name):
+                    updates[name] = deepseek[name]
+            settings = settings.model_copy(update=updates)
+
+    try:
+        if settings.llm_provider == "ollama_llm":
+            return _generate_with_ollama(
+                memory_day, system_prompt, task_prompt, run_dir, settings, schema, think=think
+            )
+        if settings.llm_provider == "claude_llm":
+            return _generate_with_claude(
+                memory_day, system_prompt, task_prompt, run_dir, settings, schema
+            )
+        if settings.llm_provider in {
+            "lmstudio_llm",
+            "openai_compatible_llm",
+            "openai_llm",
+            "gemini_llm",
+            "zhipu_llm",
+            "deepseek_llm",
+            "groq_llm",
+            "mistral_llm",
+        }:
+            return _generate_with_openai_compatible(
+                memory_day, system_prompt, task_prompt, run_dir, settings, schema, think=think
+            )
+    except DailyChildEventProviderError as exc:
+        exc.memory_provider = settings.llm_provider
+        raise
     raise DailyChildEventProviderError(
         f"unsupported_daily_child_event_provider:{settings.llm_provider}"
     )

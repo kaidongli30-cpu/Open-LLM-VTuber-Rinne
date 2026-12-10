@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ..official_route.reasoning_tag_filter import strip_reasoning_tags_from_history
 from .recent_memory_context import load_recent_memory_context
 from .today_history_loader import TodayHistoryLoader
 
@@ -27,6 +28,7 @@ def load_cloud_session_memory(
     *,
     recent_memory_days: int,
     include_recent_context: bool,
+    recent_diary_compaction_enabled: bool = True,
 ) -> CloudSessionMemory:
     """Prepare recent reviewed context alongside current memory-day chat.
 
@@ -39,6 +41,7 @@ def load_cloud_session_memory(
     recent_result = load_recent_memory_context(
         history_dir,
         days=recent_memory_days,
+        recent_diary_compaction_enabled=recent_diary_compaction_enabled,
     )
     messages: list[dict[str, str]] = []
 
@@ -52,6 +55,9 @@ def load_cloud_session_memory(
         }
         for turn in today_result.turns
     )
+    # Old assistant turns may start with a leaked effort marker: clean it in memory
+    # only (the history files are never rewritten).
+    messages = strip_reasoning_tags_from_history(messages)
     diagnostics = {
         "memory_day": recent_result.memory_day.isoformat(),
         "window_start": recent_result.window_start.isoformat(),

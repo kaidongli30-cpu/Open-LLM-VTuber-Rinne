@@ -1,6 +1,6 @@
 [project]
 name = "open-llm-vtuber"
-version = "2.2.0"
+version = "3.0.0"
 description = "Talk to any LLM with hands-free voice interaction, voice interruption, and Live2D taking face running locally across platforms"
 readme = "README.md"
 requires-python = ">=3.10,<3.13"
@@ -14,6 +14,7 @@ dependencies = [
     "fastapi[standard]>=0.115.8",
     "groq>=0.13.0",
     "httpx>=0.28.1",
+    "jieba==0.42.1",
     "langdetect>=1.0.9",
     "loguru>=0.7.2",
     "mcp[cli]>=1.6.0",

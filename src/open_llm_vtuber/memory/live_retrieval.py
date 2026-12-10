@@ -9,10 +9,15 @@ from __future__ import annotations
 import json
 import re
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Iterable, Sequence
+
+from loguru import logger
+
+from ..runtime_paths import default_model_cache
 
 from .agent_types import MemoryCandidate
 from .child_event_search import ChildEventSearchTools
@@ -22,10 +27,13 @@ from .final_memory_evidence import (
     FinalRankBlendConfig,
     blend_fusion_and_reranker,
     build_cloud_memory_payload,
+    extract_explicit_query_anchors,
+    filter_low_relevance_candidates,
     occurrence_range,
 )
 from .ranking_fusion import RankFusionConfig, fuse_rankings
 from .read_only_tools import ReadOnlyMemoryTools
+from .recall_gpu import ON_DEMAND, RecallGpuRuntime, trace_recall_gpu
 from .secondary_diary_recall import SecondaryDiaryRecallEngine
 from .time_range import ValidatedTimeRange, normalize_time_range
 
@@ -47,6 +55,11 @@ RERANKER_SCORE_FLOOR = 0.001
 DETAIL_FINAL_OPTION_LIMIT = 10
 DETAIL_TARGET_OPTION_LIMIT = 10
 DETAIL_DATE_OPTION_LIMIT = 10
+NEIGHBOR_EVENT_RADIUS = timedelta(days=2)
+_NEAR_EVENT_TIME = re.compile(
+    r"(?:那|当时(?:的)?)(?:[几两三]天|一两天|阵子|段时间)|"
+    r"前后(?:[一二两三几]天|那(?:几天|阵子|段时间))?"
+)
 _DETAIL_FOLLOWUP_CUE = re.compile(
     r"哪(?:一)?天|什么时候|什么样|哪一句|原话|说到哪里|具体|"
     r"怎么(?:做|说|惩罚)|做了什么|发生了什么|为什么|"
@@ -296,6 +309,9 @@ class LiveRetrievalSettings:
     embedding_device: str = "cpu"
     reranker_device: str = "cpu"
     reranker_batch_size: int = 8
+    gpu_min_free_mib: int = 2500
+    gpu_idle_minutes: float = 3.0
+    gpu_half_precision: bool = False
 
 
 def live_retrieval_settings_from_config(config: Any) -> LiveRetrievalSettings:
@@ -309,6 +325,15 @@ def live_retrieval_settings_from_config(config: Any) -> LiveRetrievalSettings:
         embedding_device=config.embedding_device,
         reranker_device=config.reranker_device,
         reranker_batch_size=config.reranker_batch_size,
+        gpu_min_free_mib=getattr(
+            config, "gpu_min_free_mib", LiveRetrievalSettings.gpu_min_free_mib
+        ),
+        gpu_idle_minutes=getattr(
+            config, "gpu_idle_minutes", LiveRetrievalSettings.gpu_idle_minutes
+        ),
+        gpu_half_precision=getattr(
+            config, "gpu_half_precision", LiveRetrievalSettings.gpu_half_precision
+        ),
     )
 
 
@@ -489,22 +514,31 @@ class LiveMemoryRetrievalService:
     ) -> None:
         self.history_root = Path(history_root).resolve()
         self.settings = settings
+        self._gpu_runtime = None
+        if ON_DEMAND in (settings.embedding_device, settings.reranker_device):
+            self._gpu_runtime = RecallGpuRuntime(
+                min_free_mib=settings.gpu_min_free_mib,
+                idle_minutes=settings.gpu_idle_minutes,
+                half_precision=settings.gpu_half_precision,
+            )
         cache_root = self.history_root / ".memory_runtime_cache"
         model_cache = (
             Path(settings.model_cache_dir).expanduser().resolve()
             if settings.model_cache_dir
-            else cache_root / "models"
+            else default_model_cache(cache_root / "models")
         )
         child_root = self.history_root / "events" / "child_events"
         self.event_tools = ChildEventSearchTools(
             child_root,
             model_cache_dir=model_cache,
             index_cache_dir=cache_root / "child_events",
+            gpu_runtime=self._gpu_runtime,
         )
         self.archive_tools = ReadOnlyMemoryTools(
             self.history_root,
             model_cache_dir=model_cache,
             index_cache_dir=cache_root / "archive",
+            gpu_runtime=self._gpu_runtime,
         )
         self.event_candidates = {
             candidate_id: record.to_candidate(0.0)
@@ -527,6 +561,7 @@ class LiveMemoryRetrievalService:
         clone = self.__class__.__new__(self.__class__)
         clone.history_root = self.history_root
         clone.settings = self.settings
+        clone._gpu_runtime = getattr(self, "_gpu_runtime", None)
         clone.event_tools = self.event_tools
         clone.archive_tools = self.archive_tools
         clone.event_candidates = self.event_candidates
@@ -545,6 +580,11 @@ class LiveMemoryRetrievalService:
     def warm_runtime(self) -> dict[str, Any]:
         """Load local search models before the first user recall turn."""
 
+        runtime = self._gpu_runtime
+        with runtime.cpu_only() if runtime is not None else nullcontext():
+            return self._warm_runtime()
+
+    def _warm_runtime(self) -> dict[str, Any]:
         started = time.perf_counter()
         event_started = time.perf_counter()
         if self.event_candidates:
@@ -953,10 +993,6 @@ class LiveMemoryRetrievalService:
             raw_chat = self._raw_chat_ranking(
                 search_question, time_range, seed_events=events
             )
-        evidence_search_seconds = round(
-            time.perf_counter() - evidence_started,
-            3,
-        )
         limits = CloudEvidenceLimits(
             specific_event_limit=6,
             overview_event_limit=max(1, len(events)),
@@ -967,6 +1003,18 @@ class LiveMemoryRetrievalService:
             strong_reranker_score=RERANKER_SCORE_FLOOR,
             min_weak_fusion_score=0.0,
         )
+        nearby: list[MemoryCandidate] = []
+        nearby_started = time.perf_counter()
+        if granularity != "overview" and _NEAR_EVENT_TIME.search(search_question):
+            supported = filter_low_relevance_candidates(
+                events, relevance_gate, required_anchors=extract_explicit_query_anchors(search_question)
+            )
+            if supported:
+                nearby = self._neighboring_events(target, supported[0], time_range, target_reranked)
+        explicit_count = _explicit_small_count(search_question)
+        nearby = nearby[:limits.specific_event_limit - max(2, explicit_count or 0)]
+        nearby_event_seconds = time.perf_counter() - nearby_started
+        evidence_search_seconds = round(time.perf_counter() - evidence_started, 3)
         cloud = build_cloud_memory_payload(
             question=search_question,
             question_granularity=granularity,
@@ -974,6 +1022,7 @@ class LiveMemoryRetrievalService:
             summary_candidates=summaries,
             diary_candidates=diaries,
             raw_chat_candidates=raw_chat,
+            neighboring_events=nearby,
             limits=limits,
             relevance_gate=relevance_gate,
         )
@@ -988,7 +1037,6 @@ class LiveMemoryRetrievalService:
                 else "本轮没有可靠的日期范围，按语义在全部可用记忆中检索。"
             )
         )
-        explicit_count = _explicit_small_count(search_question)
         if explicit_count is not None:
             evidence_items = [
                 {
@@ -996,7 +1044,7 @@ class LiveMemoryRetrievalService:
                     "source_file": item.get("source_file"),
                 }
                 for item in cloud.get("evidence", [])
-                if item.get("memory_type") == "child_event"
+                if item.get("retrieval_line") == "child_events"
             ][:explicit_count]
             cloud["answer_requirements"] = {
                 "explicit_distinct_item_count": explicit_count,
@@ -1086,6 +1134,8 @@ class LiveMemoryRetrievalService:
                 "event_time_range_filtered_count": event_time_range_filtered_count,
                 "summary_count": len(summaries),
                 "raw_chat_count": len(raw_chat),
+                "neighboring_event_count": len(nearby),
+                "neighboring_event_seconds": round(nearby_event_seconds, 4),
                 "diary": diary_trace,
                 "time_range": time_range.to_dict(),
                 "event_rerank_seconds": event_rerank_seconds,
@@ -1102,6 +1152,50 @@ class LiveMemoryRetrievalService:
             cloud,
             diagnostics,
         )
+
+    def _neighboring_events(
+        self,
+        target: str,
+        anchor: MemoryCandidate,
+        time_range: ValidatedTimeRange,
+        scored: Sequence[MemoryCandidate] = (),
+    ) -> list[MemoryCandidate]:
+        """Find at most one published card on each of the four surrounding days."""
+        try:
+            anchor_day = date.fromisoformat(anchor.period)
+            start = anchor_day - NEIGHBOR_EVENT_RADIUS
+            end = anchor_day + NEIGHBOR_EVENT_RADIUS
+        except (TypeError, ValueError, OverflowError):
+            return []
+        if time_range.mode == "hard" and time_range.is_bounded:
+            start = max(start, date.fromisoformat(time_range.start_date))
+            end = min(end, date.fromisoformat(time_range.end_date))
+        if start >= end:
+            return []
+        start_date, end_date = start.isoformat(), end.isoformat()
+        eligible = {
+            item.candidate_id: item for item in self.event_candidates.values()
+            if item.period != anchor.period and start_date <= item.period <= end_date
+        }
+        matches = [item for item in scored if item.candidate_id in eligible]
+        already_scored = {item.candidate_id for item in matches}
+        missing = [item for key, item in eligible.items() if key not in already_scored]
+        if missing:
+            try:
+                matches.extend(self.archive_tools.rerank_candidates(
+                    target,
+                    missing,
+                    top_k=len(missing),
+                    model_name=self.settings.reranker_model,
+                    device=self.settings.reranker_device,
+                    batch_size=self.settings.reranker_batch_size,
+                ))
+            except Exception as exc:
+                logger.warning("[长期记忆] 相邻事件检索不可用：{}", type(exc).__name__)
+        best_by_day = {}
+        for item in sorted(matches, key=lambda item: (-(item.reranker_score or 0), item.candidate_id)):
+            best_by_day.setdefault(item.period, item)
+        return list(best_by_day.values())
 
     def _recorded_time_range(
         self,
@@ -1172,6 +1266,7 @@ class LiveMemoryRetrievalService:
             hidden_context=format_hidden_memory_context(cloud),
         )
 
+    @trace_recall_gpu
     def retrieve_detail_from_seed(
         self,
         user_input: str,
@@ -1223,12 +1318,19 @@ class LiveMemoryRetrievalService:
             if question_granularity in {"specific_event", "exact_detail"}
             else "exact_detail"
         )
+        nearby_started = time.perf_counter()
+        nearby = (
+            self._neighboring_events(search_question, supported_seed, time_range)
+            if _NEAR_EVENT_TIME.search(search_question) else []
+        )
+        nearby_event_seconds = time.perf_counter() - nearby_started
         cloud = build_cloud_memory_payload(
             question=search_question,
             question_granularity=granularity,
             event_candidates=[supported_seed],
             diary_candidates=diaries,
             raw_chat_candidates=raw_chat,
+            neighboring_events=nearby,
             limits=CloudEvidenceLimits(specific_event_limit=6),
             relevance_gate=EvidenceRelevanceGateConfig(
                 min_reranker_score=RERANKER_SCORE_FLOOR,
@@ -1254,6 +1356,8 @@ class LiveMemoryRetrievalService:
             "diary_ranking": _candidate_trace(diaries),
             "raw_chat_ranking": _candidate_trace(raw_chat),
             "raw_chat_count": len(raw_chat),
+            "neighboring_event_count": len(nearby),
+            "neighboring_event_seconds": round(nearby_event_seconds, 4),
             "time_range": time_range.to_dict(),
             "cloud_status": cloud["retrieval_status"],
             "cloud_evidence_count": cloud["evidence_count"],
@@ -1268,6 +1372,7 @@ class LiveMemoryRetrievalService:
             time_range,
         )
 
+    @trace_recall_gpu
     def retrieve_from_cloud_request(
         self,
         user_input: str,

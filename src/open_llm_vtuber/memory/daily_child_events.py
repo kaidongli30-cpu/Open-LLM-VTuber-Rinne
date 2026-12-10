@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -24,13 +25,21 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from loguru import logger
+
 from ..config_manager.daily_child_event import DailyChildEventGenerationConfig
-from ..data_paths import resolve_character_history_root
+from ..data_paths import (
+    config_path as default_config_path,
+    resolve_character_history_root,
+)
 from .daily_child_event_providers import (
     DailyChildEventGenerationResult,
+    _try_unload_ollama,
+    check_writer_route,
     default_daily_child_event_settings,
     generate_with_provider,
     load_daily_child_event_settings,
+    online_writer_only,
 )
 
 
@@ -42,6 +51,18 @@ SCHEMA_VERSION = 2
 DEFAULT_WORK_ROOT = (
     Path(__file__).resolve().parents[3] / "cache" / "rinne_daily_child_event_pipeline"
 )
+PARENT_WATCH_SECONDS = 2
+
+
+def default_work_root(work_root: str | Path | None = None) -> Path:
+    """Resolve only the omitted default; explicit function/CLI paths win."""
+    if work_root is not None:
+        return Path(work_root)
+    from ..data_paths import background_work_root
+
+    return background_work_root("rinne_daily_child_event_pipeline", DEFAULT_WORK_ROOT)
+
+
 PROMPT_ROOT = Path(__file__).with_name("prompts")
 SYSTEM_PROMPT_PATH = PROMPT_ROOT / "child_event_system_v23.txt"
 TASK_PROMPT_PATH = PROMPT_ROOT / "child_event_task_v23.txt"
@@ -85,6 +106,10 @@ class RunAlreadyActive(ChildEventError):
     """Another worker is already processing the same date."""
 
 
+class WorkerInterrupted(ChildEventError):
+    """The backend stopped this run before it could publish."""
+
+
 @dataclass(frozen=True)
 class ChildEventWorkerLaunch:
     """Process handle plus its durable machine-readable result path."""
@@ -92,6 +117,25 @@ class ChildEventWorkerLaunch:
     process: subprocess.Popen[bytes]
     memory_day: str
     result_path: Path
+    publication_gate: Path | None = None
+    hints_only: bool = False
+
+
+def claim_publication_gate(path: Path, *, cancel: bool = False) -> bool:
+    """Exactly one process wins: the child publishing or the parent stopping it."""
+    try:
+        with path.open("x", encoding="ascii") as marker:
+            marker.write("cancel" if cancel else "publish")
+    except FileExistsError:
+        return False
+    return True
+
+
+def cancellation_claimed(path: Path) -> bool:
+    try:
+        return path.read_text(encoding="ascii") == "cancel"
+    except FileNotFoundError:
+        return False
 
 
 def _string_schema(*, enum: list[str] | None = None) -> dict[str, Any]:
@@ -101,7 +145,9 @@ def _string_schema(*, enum: list[str] | None = None) -> dict[str, Any]:
     return schema
 
 
-def event_json_schema(memory_day: str) -> dict[str, Any]:
+def event_json_schema(
+    memory_day: str, *, min_memories: int = 1, max_memories: int = 5
+) -> dict[str, Any]:
     memory_properties = {
         field: _string_schema(
             enum=["\u4e8b\u4ef6", "\u77ac\u95f4"] if field == "type" else None
@@ -130,8 +176,8 @@ def event_json_schema(memory_day: str) -> dict[str, Any]:
             "day_richness": {"type": "string"},
             "memories": {
                 "type": "array",
-                "minItems": 1,
-                "maxItems": 5,
+                "minItems": min_memories,
+                "maxItems": max_memories,
                 "items": {
                     "type": "object",
                     "additionalProperties": False,
@@ -226,7 +272,9 @@ def _require_nonempty_string(value: Any, label: str) -> str:
     return value.strip()
 
 
-def validate_model_response(text: str, memory_day: str) -> dict[str, Any]:
+def validate_model_response(
+    text: str, memory_day: str, *, min_memories: int = 1, max_memories: int = 5
+) -> dict[str, Any]:
     """Parse JSON without heuristic repairs and validate every published field."""
 
     try:
@@ -248,8 +296,11 @@ def validate_model_response(text: str, memory_day: str) -> dict[str, Any]:
         )
     day_richness = _require_nonempty_string(raw["day_richness"], "day_richness")
     memories = raw["memories"]
-    if not isinstance(memories, list) or not 1 <= len(memories) <= 5:
-        raise ValidationError("memories_count_must_be_1_to_5")
+    if (
+        not isinstance(memories, list)
+        or not min_memories <= len(memories) <= max_memories
+    ):
+        raise ValidationError(f"memories_count_must_be_{min_memories}_to_{max_memories}")
     normalized_memories: list[dict[str, str]] = []
     for index, item in enumerate(memories, 1):
         if not isinstance(item, dict):
@@ -304,18 +355,44 @@ def _safe_title(title: str) -> str:
     return cleaned
 
 
+SCENE_LABEL = "景："
+
+
+def scene_line(item: dict[str, Any]) -> str:
+    """The card's scene line for one event, or "" when the event has no scene words.
+
+    Only v25 events carry ``scene_places`` and ``scene_things`` (words copied from the day's
+    diary, the "door" that lets a spoken word bring the event back). The line is
+    ``景：在<地点>、<地点>；<东西>、<东西>``; only places give ``景：在<地点>``, only things give
+    ``景：<东西>``, neither gives no line at all. A place word that already starts with 在
+    does not get a second one.
+    """
+
+    places = [str(word).removeprefix("在") for word in item.get("scene_places") or []]
+    places = [word for word in places if word]
+    things = [str(word) for word in item.get("scene_things") or [] if str(word)]
+    parts = []
+    if places:
+        parts.append("在" + "、".join(places))
+    if things:
+        parts.append("、".join(things))
+    return SCENE_LABEL + "；".join(parts) if parts else ""
+
+
 def _render_event(
     memory_day: str,
-    item: dict[str, str],
+    item: dict[str, Any],
     diary_path: Path,
 ) -> str:
     label_date = date.fromisoformat(memory_day)
     date_label = f"{label_date.year}年{label_date.month}月{label_date.day}日"
+    scene = scene_line(item)
     return "\n".join(
         [
             f"记忆类型：{item['type']}",
             f"事件名称：{item['title']}",
             f"时间：{date_label}",
+            *([scene] if scene else []),
             "",
             item["description"],
             "",
@@ -450,7 +527,21 @@ def _validate_manual_event_files(
         paragraphs = [part.strip() for part in re.split(r"\n\s*\n", content)]
         if len(paragraphs) < 3 or not paragraphs[1] or paragraphs[1].startswith("来源："):
             raise ValidationError(f"manual_event_summary_missing:{path.name}")
+        # The scene line (v25 cards) is optional: at most one, in the header paragraph, not empty.
+        scene_lines = [
+            line for line in paragraphs[0].splitlines() if line.startswith(SCENE_LABEL)
+        ]
+        if len(scene_lines) > 1 or any(
+            not line[len(SCENE_LABEL) :].strip() for line in scene_lines
+        ):
+            raise ValidationError(f"manual_event_scene_invalid:{path.name}")
     return event_files
+
+
+def _is_empty_v25_day(manifest: dict[str, Any]) -> bool:
+    """v25 lets the writer decide that a day has no event worth its own card."""
+
+    return manifest.get("prompt_version") == "v25" and manifest.get("event_count") == 0
 
 
 def _manifest_is_complete(target: Path, diary_hash: str | None = None) -> bool:
@@ -473,7 +564,11 @@ def _manifest_is_complete(target: Path, diary_hash: str | None = None) -> bool:
         expected = manifest.get("event_files")
         if not isinstance(expected, list):
             return False
-        if not expected and manifest.get("content_origin") != "human_edited":
+        if (
+            not expected
+            and manifest.get("content_origin") != "human_edited"
+            and not _is_empty_v25_day(manifest)
+        ):
             return False
         actual_files = sorted(event_dir.glob("*.txt"), key=lambda item: item.name)
         if len(actual_files) != len(expected):
@@ -577,8 +672,7 @@ def _stage_publication(
 def _daily_lock(work_root: Path, memory_day: str) -> Iterator[None]:
     lock_path = work_root / "locks" / f"{memory_day}.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    if lock_path.exists() and time.time() - lock_path.stat().st_mtime > 12 * 3600:
-        lock_path.unlink()
+    clear_daily_lock(work_root, memory_day)
     try:
         descriptor = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except FileExistsError as exc:
@@ -592,6 +686,164 @@ def _daily_lock(work_root: Path, memory_day: str) -> Iterator[None]:
             lock_path.unlink()
         except FileNotFoundError:
             pass
+
+
+def _process_is_alive(pid: int, lock_mtime: float) -> bool:
+    if os.name == "nt":
+        # os.kill(pid, 0) on Windows terminates the process. Wait on a handle instead.
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel32.WaitForSingleObject.restype = wintypes.DWORD
+        filetime_ptr = ctypes.POINTER(wintypes.FILETIME)
+        kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [filetime_ptr] * 4
+        kernel32.GetProcessTimes.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        # SYNCHRONIZE and PROCESS_QUERY_LIMITED_INFORMATION
+        process = kernel32.OpenProcess(0x00101000, False, pid)
+        if not process:
+            return ctypes.get_last_error() != 87  # ERROR_INVALID_PARAMETER: no PID
+        try:
+            if kernel32.WaitForSingleObject(process, 0) == 0:
+                return False
+            times = [wintypes.FILETIME() for _ in range(4)]
+            if not kernel32.GetProcessTimes(process, *(ctypes.byref(value) for value in times)):
+                return True
+            created = times[0]
+            ticks = (created.dwHighDateTime << 32) | created.dwLowDateTime
+            created_unix = (ticks - 116444736000000000) / 10_000_000
+            # A reused PID may exist after the old process or computer stopped.
+            return created_unix <= lock_mtime + 1
+        finally:
+            kernel32.CloseHandle(process)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    if sys.platform == "linux":
+        try:
+            state = Path(f"/proc/{pid}/stat").read_text().rpartition(") ")[2]
+            return not state.startswith("Z ")
+        except OSError:
+            pass
+    return True
+
+
+def clear_daily_lock(work_root: Path, memory_day: str) -> None:
+    """Reap a lock whose registered process has exited."""
+
+    path = work_root / "locks" / f"{memory_day}.lock"
+    try:
+        original = path.stat()
+        owner = re.fullmatch(rb"pid=([1-9]\d{0,9})\s*", path.read_bytes())
+        if owner is not None:
+            owner_pid = int(owner[1])
+            stale = not _process_is_alive(owner_pid, original.st_mtime)
+        else:
+            stale = time.time() - original.st_mtime > 12 * 3600
+        if stale:
+            current = path.stat()
+            if os.path.samestat(original, current) and original.st_mtime_ns == current.st_mtime_ns:
+                path.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def worker_staging_path(events_root: Path, day: str, gate: Path | None) -> Path:
+    run_id = gate.stem if gate is not None else uuid.uuid4().hex
+    return events_root / ".child_event_staging" / f"{day}_{run_id}"
+
+
+def worker_pid_path(result_path: Path, role: str) -> Path:
+    return result_path.with_suffix(f".{role}.pid")
+
+
+def _live_recorded_workers(pid_paths: tuple[Path, ...]) -> list[int]:
+    pids = []
+    for path in pid_paths:
+        try:
+            observed_at = path.stat().st_mtime
+            value = path.read_text(encoding="ascii")
+        except FileNotFoundError:
+            continue
+        if value.isascii() and value.isdecimal():
+            pid = int(value)
+            if pid > 0 and _process_is_alive(pid, observed_at):
+                pids.append(pid)
+    return pids
+
+
+def _kill_windows_tree(pid: int) -> None:
+    subprocess.run(
+        ["taskkill", "/PID", str(pid), "/T", "/F"],
+        capture_output=True,
+        timeout=5,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+
+
+def terminate_worker_tree(
+    process: subprocess.Popen, pid_paths: tuple[Path, ...], *, entire_group: bool = False
+) -> None:
+    """Stop the workers and verify the actual writer, including venv children."""
+    if os.name == "nt":
+        if process.poll() is None:
+            _kill_windows_tree(process.pid)
+        # A shim can exit before taskkill discovers its descendants. The workers
+        # record their own identities before they can acquire a lock or call Ollama.
+        for pid in _live_recorded_workers(pid_paths):
+            _kill_windows_tree(pid)
+    elif entire_group:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    else:
+        process.kill()
+
+    process.wait(timeout=5)
+    deadline = time.monotonic() + 3
+    while remaining := _live_recorded_workers(pid_paths):
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"child_event_workers_still_alive:{remaining}")
+        time.sleep(0.05)
+
+
+def cleanup_interrupted_worker(
+    history: Path,
+    work: Path,
+    day: str,
+    gate: Path,
+    settings: DailyChildEventGenerationConfig,
+    *,
+    hints_only: bool = False,
+    online_only: bool = False,
+) -> None:
+    """Release resources after the actual writer has exited."""
+    try:
+        if not online_only and settings.llm_provider == "ollama_llm":
+            _try_unload_ollama(settings)
+    finally:
+        clear_daily_lock(work, f"flash_hints-{day}" if hints_only else day)
+        staging = worker_staging_path(history / "events" / "child_events", day, gate)
+        if staging.exists():
+            shutil.rmtree(staging)
+        try:
+            staging.parent.rmdir()
+        except OSError:
+            pass
+
+
+def _publish_staged_date(staging: Path, target: Path, gate: Path | None) -> None:
+    if gate is not None and not claim_publication_gate(gate):
+        raise WorkerInterrupted("worker_stopped_before_publication")
+    staging.rename(target)
 
 
 Generator = Callable[[str, str, str, Path], str]
@@ -699,15 +951,18 @@ def is_daily_child_event_published(
 def run_daily_child_event(
     memory_day: str,
     history_root: str | Path | None = None,
-    work_root: str | Path = DEFAULT_WORK_ROOT,
+    work_root: str | Path | None = None,
     generator: Generator | None = None,
     generation_settings: DailyChildEventGenerationConfig | None = None,
+    *,
+    publication_gate: Path | None = None,
+    config_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Generate yesterday's events and atomically publish one complete date."""
 
     date.fromisoformat(memory_day)
     history = resolve_character_history_root(history_root).resolve()
-    work = Path(work_root).resolve()
+    work = default_work_root(work_root).resolve()
     diary_path = history / "diaries" / f"diary_{memory_day}.txt"
     if not diary_path.is_file() or diary_path.stat().st_size == 0:
         raise ChildEventError(f"diary_missing_or_empty:{diary_path}")
@@ -742,7 +997,65 @@ def run_daily_child_event(
         system_prompt, task_prompt = _load_prompts(memory_day, diary_text)
         started = time.monotonic()
         try:
+            if settings.prompt_version == "v24":
+                from .child_event_v24 import stage_v24, writer_settings
+
+                staging = worker_staging_path(events_root, memory_day, publication_gate)
+                staging.mkdir(parents=True, exist_ok=False)
+                try:
+                    manifest = stage_v24(memory_day, history, staging, run_dir,
+                                         writer_settings(settings, config_path), generator)
+                    if target.exists():
+                        raise PublicationConflict("date_appeared_during_run")
+                    _publish_staged_date(staging, target, publication_gate)
+                finally:
+                    if staging.exists():
+                        shutil.rmtree(staging)
+                if not _manifest_is_complete(target, diary_hash):
+                    raise ValidationError("post_publish_verification_failed")
+                _append_log(log_path, f"PUBLISHED v24 events={manifest['event_count']}")
+                return {"status": "published", "memory_day": memory_day,
+                        "event_count": manifest["event_count"], "target": str(target),
+                        "run_dir": str(run_dir)}
+            if settings.prompt_version == "v25":
+                from .child_event_v25 import stage_v25, writer_settings
+
+                staging = worker_staging_path(events_root, memory_day, publication_gate)
+                staging.mkdir(parents=True, exist_ok=False)
+                try:
+                    manifest = stage_v25(
+                        memory_day,
+                        history,
+                        staging,
+                        run_dir,
+                        writer_settings(settings, config_path),
+                        generator,
+                        fields_first=settings.fields_first,
+                    )
+                    if target.exists():
+                        raise PublicationConflict("date_appeared_during_run")
+                    _publish_staged_date(staging, target, publication_gate)
+                finally:
+                    if staging.exists():
+                        shutil.rmtree(staging)
+                    try:
+                        staging.parent.rmdir()
+                    except OSError:
+                        pass
+                if not _manifest_is_complete(target, diary_hash):
+                    raise ValidationError("post_publish_verification_failed")
+                _append_log(log_path, f"PUBLISHED v25 events={manifest['event_count']}")
+                return {
+                    "status": "published",
+                    "memory_day": memory_day,
+                    "event_count": manifest["event_count"],
+                    "target": str(target),
+                    "run_dir": str(run_dir),
+                }
             if generator is None:
+                from .child_event_v24 import writer_settings
+
+                settings = writer_settings(settings, config_path)
                 generation_result = generate_with_provider(
                     memory_day,
                     system_prompt,
@@ -750,6 +1063,7 @@ def run_daily_child_event(
                     run_dir,
                     settings,
                     event_json_schema(memory_day),
+                    **({"think": settings.think} if settings.llm_provider != "ollama_llm" else {}),
                 )
             else:
                 generation_result = _coerce_generation_result(
@@ -761,8 +1075,7 @@ def run_daily_child_event(
                 _write_text(run_dir / "response.txt", response_text)
             normalized = validate_model_response(response_text, memory_day)
             _write_json(run_dir / "normalized_result.json", normalized)
-            staging_root = events_root / ".child_event_staging"
-            staging = staging_root / f"{memory_day}_{uuid.uuid4().hex}"
+            staging = worker_staging_path(events_root, memory_day, publication_gate)
             staging.mkdir(parents=True, exist_ok=False)
             try:
                 manifest = _stage_publication(
@@ -776,14 +1089,14 @@ def run_daily_child_event(
                 events_root.mkdir(parents=True, exist_ok=True)
                 if target.exists():
                     raise PublicationConflict(f"date_appeared_during_run:{target}")
-                staging.rename(target)
+                _publish_staged_date(staging, target, publication_gate)
             except Exception:
                 if staging.exists():
                     shutil.rmtree(staging)
                 raise
             finally:
                 try:
-                    staging_root.rmdir()
+                    staging.parent.rmdir()
                 except OSError:
                     pass
             if not _manifest_is_complete(target, diary_hash):
@@ -799,22 +1112,124 @@ def run_daily_child_event(
                 "target": str(target),
                 "run_dir": str(run_dir),
             }
+        except WorkerInterrupted:
+            _append_log(log_path, "INTERRUPTED before publication")
+            raise
         except Exception as exc:
             _append_log(log_path, f"FAILED {type(exc).__name__}:{exc}")
             raise
 
 
+def _worker_command(
+    day: str,
+    history: Path,
+    work: Path,
+    config: str | Path,
+    result_path: Path,
+    publication_gate: Path,
+    *,
+    hints_only: bool = False,
+    online_only: bool = False,
+    backfill_card: str | None = None,
+) -> list[str]:
+    command = [
+        sys.executable,
+        "-B",
+        "-m",
+        "src.open_llm_vtuber.memory.daily_child_events",
+        "--date",
+        day,
+        "--history-root",
+        str(history),
+        "--work-root",
+        str(work),
+        "--config-path",
+        str(config),
+        "--result-path",
+        str(result_path),
+        "--publication-gate",
+        str(publication_gate),
+    ]
+    if hints_only:
+        command.append("--hints-only")
+    if online_only:
+        command.append("--online-only")
+    if backfill_card is not None:
+        command.append(f"--backfill-card={backfill_card}")
+    return command
+
+
+def _supervise_writer(
+    arguments: argparse.Namespace,
+    history: Path,
+    work: Path,
+    settings: DailyChildEventGenerationConfig,
+) -> int:
+    """Watch the backend from the worker tree, even during a blocking model call."""
+    day = arguments.date
+    result_path = Path(arguments.result_path)
+    gate = arguments.publication_gate
+    hints_only = getattr(arguments, "hints_only", False)
+    online_only = getattr(arguments, "online_only", False)
+    worker_pid_path(result_path, "supervisor").write_text(
+        str(os.getpid()), encoding="ascii"
+    )
+    writer_pid = worker_pid_path(result_path, "writer")
+
+    def parent_alive() -> bool:
+        return _process_is_alive(arguments.parent_pid, arguments.parent_observed_at)
+
+    if parent_alive():
+        command = _worker_command(
+            day, history, work, arguments.config_path, result_path, gate,
+            hints_only=hints_only, online_only=online_only,
+            **({"backfill_card": arguments.backfill_card}
+               if getattr(arguments, "backfill_card", None) is not None else {}),
+        )
+        process = subprocess.Popen(command, stdin=subprocess.DEVNULL)
+        while parent_alive():
+            try:
+                return process.wait(timeout=PARENT_WATCH_SECONDS)
+            except subprocess.TimeoutExpired:
+                pass
+        if process.poll() is not None:
+            return process.wait()
+        if not claim_publication_gate(gate, cancel=True) and not cancellation_claimed(
+            gate
+        ):
+            # Publication won the gate. Leave validation and the result to the writer.
+            return process.wait()
+        terminate_worker_tree(process, (writer_pid,))
+        cleanup_interrupted_worker(
+            history, work, day, gate, settings, hints_only=hints_only,
+            **({"online_only": True} if online_only else {}),
+        )
+        gate.unlink(missing_ok=True)
+
+    _write_json(
+        result_path,
+        {"status": "interrupted", "memory_day": day, "message": "backend_exited"},
+    )
+    logger.info("[每日子事件] 后台已退出，{} 整理中断", day)
+    return 0
+
+
 def launch_daily_child_event_worker(
     memory_day: date,
     history_root: str | Path | None = None,
-    work_root: str | Path = DEFAULT_WORK_ROOT,
-    config_path: str | Path = "conf.yaml",
+    work_root: str | Path | None = None,
+    config_path: str | Path | None = None,
+    *,
+    hints_only: bool = False,
+    online_only: bool = False,
+    backfill_card: str | None = None,
 ) -> ChildEventWorkerLaunch:
     """Start the daily worker without blocking backend startup."""
 
     repository_root = Path(__file__).resolve().parents[3]
+    config = default_config_path() if config_path is None else Path(config_path)
     history = resolve_character_history_root(history_root).resolve()
-    work = Path(work_root).resolve()
+    work = default_work_root(work_root).resolve()
     launcher_log = work / "launcher.log"
     launcher_log.parent.mkdir(parents=True, exist_ok=True)
     result_path = (
@@ -826,21 +1241,15 @@ def launch_daily_child_event_worker(
             + f"_{uuid.uuid4().hex[:10]}.json"
         )
     )
-    command = [
-        sys.executable,
-        "-B",
-        "-m",
-        "src.open_llm_vtuber.memory.daily_child_events",
-        "--date",
-        memory_day.isoformat(),
-        "--history-root",
-        str(history),
-        "--work-root",
-        str(work),
-        "--config-path",
-        str(Path(config_path).resolve()),
-        "--result-path",
-        str(result_path),
+    result_path.parent.mkdir(parents=True, exist_ok=True)
+    publication_gate = result_path.with_suffix(".publish")
+    command = _worker_command(
+        memory_day.isoformat(), history, work, config.resolve(), result_path, publication_gate,
+        hints_only=hints_only, online_only=online_only,
+        **({"backfill_card": backfill_card} if backfill_card is not None else {}),
+    )
+    command += [
+        "--parent-pid", str(os.getpid()), "--parent-observed-at", str(time.time())
     ]
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     with launcher_log.open("ab") as output:
@@ -851,11 +1260,14 @@ def launch_daily_child_event_worker(
             stdout=output,
             stderr=subprocess.STDOUT,
             creationflags=creationflags,
+            start_new_session=os.name != "nt",
         )
     return ChildEventWorkerLaunch(
         process=process,
         memory_day=memory_day.isoformat(),
         result_path=result_path,
+        publication_gate=publication_gate,
+        hints_only=hints_only,
     )
 
 
@@ -940,9 +1352,15 @@ def _build_parser() -> argparse.ArgumentParser:
         description="Daily configured-LLM child-event worker"
     )
     parser.add_argument("--history-root")
-    parser.add_argument("--work-root", default=str(DEFAULT_WORK_ROOT))
-    parser.add_argument("--config-path", default="conf.yaml")
+    parser.add_argument("--work-root")
+    parser.add_argument("--config-path")
     parser.add_argument("--result-path")
+    parser.add_argument("--publication-gate", type=Path)
+    parser.add_argument("--parent-pid", type=int)
+    parser.add_argument("--parent-observed-at", type=float)
+    parser.add_argument("--hints-only", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--backfill-card", help=argparse.SUPPRESS)
+    parser.add_argument("--online-only", action="store_true", help=argparse.SUPPRESS)
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--date")
     group.add_argument("--audit-mojibake", action="store_true")
@@ -951,9 +1369,17 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    arguments = _build_parser().parse_args(argv)
+    from .memory_status_report import add_failure_details
+
+    parser = _build_parser()
+    arguments = parser.parse_args(argv)
+    if arguments.backfill_card is not None and not (
+        arguments.date and arguments.hints_only and arguments.result_path
+        and arguments.publication_gate and arguments.config_path
+    ):
+        parser.error("backfill requires a dated hints worker and its config, result and gate")
     history = resolve_character_history_root(arguments.history_root)
-    work = Path(arguments.work_root)
+    work = default_work_root(arguments.work_root)
     result_path = Path(arguments.result_path) if arguments.result_path else None
     try:
         if arguments.date:
@@ -963,13 +1389,47 @@ def main(argv: list[str] | None = None) -> int:
                     "status": "disabled",
                     "memory_day": arguments.date,
                 }
+            elif arguments.parent_pid is not None:
+                if not (
+                    result_path and arguments.publication_gate
+                    and arguments.parent_observed_at and arguments.config_path
+                ):
+                    raise ValueError("supervised worker arguments missing")
+                return _supervise_writer(arguments, history, work, settings)
             else:
-                result = run_daily_child_event(
-                    arguments.date,
-                    history,
-                    work,
-                    generation_settings=settings,
-                )
+                if result_path is not None and arguments.publication_gate is not None:
+                    worker_pid_path(result_path, "writer").write_text(
+                        str(os.getpid()), encoding="ascii"
+                    )
+                with online_writer_only(arguments.online_only):
+                    if arguments.online_only:
+                        from .child_event_v24 import writer_settings
+
+                        check_writer_route(writer_settings(settings, arguments.config_path))
+                    if arguments.hints_only and arguments.backfill_card is not None:
+                        from .flash_hint_backfill_worker import run_backfill_card
+
+                        result = run_backfill_card(
+                            arguments.date, arguments.backfill_card, history, work,
+                            settings, arguments.config_path, arguments.publication_gate,
+                            result_path, online=arguments.online_only,
+                        )
+                    elif arguments.hints_only:
+                        from .flash_hint_generation import run_nightly_hints
+
+                        result = run_nightly_hints(
+                            arguments.date, history, work, settings,
+                            arguments.config_path, arguments.publication_gate,
+                        )
+                    else:
+                        result = run_daily_child_event(
+                            arguments.date,
+                            history,
+                            work,
+                            generation_settings=settings,
+                            publication_gate=arguments.publication_gate,
+                            config_path=arguments.config_path,
+                        )
         else:
             result = audit_mojibake_directories(
                 history / "events" / "child_events",
@@ -987,9 +1447,9 @@ def main(argv: list[str] | None = None) -> int:
             _write_json(result_path, result)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
-    except RunAlreadyActive as exc:
+    except (RunAlreadyActive, WorkerInterrupted) as exc:
         result = {
-            "status": "already_running",
+            "status": "interrupted" if isinstance(exc, WorkerInterrupted) else "already_running",
             "memory_day": arguments.date,
             "message": str(exc),
         }
@@ -1004,6 +1464,7 @@ def main(argv: list[str] | None = None) -> int:
             "error_type": type(exc).__name__,
             "error": str(exc),
         }
+        add_failure_details("events", result, exc)
         if result_path is not None:
             try:
                 _write_json(result_path, result)

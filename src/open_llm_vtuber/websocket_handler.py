@@ -28,9 +28,16 @@ from .conversations.conversation_handler import (
     handle_individual_interrupt,
 )
 from .memory.session_context import load_cloud_session_memory
+from .memory.child_event_activity import note_child_event_activity
+from .official_route.reasoning_tag_filter import strip_reasoning_tags_from_history
 from .data_paths import character_history_root
 from .rinne_renderer_profile import RinneRuntimeOutfitController
 from .ra3_teaching import Ra3TeachingGateway
+from .usage_today import get_usage_meter
+from .settings_api import SettingsAPI, log_settings_refusal
+from .watch_together import hooks as watch_hooks
+from .watch_together import runtime as watch_runtime
+from .client_files_api import ClientFilesAPI, MESSAGE_TYPES as CLIENT_FILES_MESSAGES
 
 
 class MessageType(Enum):
@@ -48,6 +55,9 @@ class MessageType(Enum):
     CONTROL = ["interrupt-signal", "audio-play-start"]
     DATA = ["mic-audio-data", "manual-audio-data"]
     RA3_TEACHING = ["ra3-teaching-state", "ra3-teaching-input"]
+    USAGE = ["fetch-usage-today", "usage-reminder-seen"]
+    SETTINGS = ["settings-read", "settings-test-key", "settings-save"]
+    WATCH_TOGETHER = ["manual-audio-start", "watch-together-read", "watch-together-set"]
 
 
 class WSMessage(TypedDict, total=False):
@@ -65,6 +75,13 @@ class WSMessage(TypedDict, total=False):
     display_text: Optional[dict]
     request_id: Optional[str]
     match_id: Optional[str]
+    day: Optional[str]
+    currency: Optional[str]
+    revision: Optional[str]
+    changes: Optional[dict]
+    target: Optional[str]
+    key: Optional[str]
+    base_url: Optional[str]
 
 
 class WebSocketHandler:
@@ -74,6 +91,8 @@ class WebSocketHandler:
         self,
         default_context_cache: ServiceContext,
         rinne_outfit_controller: RinneRuntimeOutfitController | None = None,
+        settings_api: SettingsAPI | None = None,
+        client_files_api: ClientFilesAPI | None = None,
     ):
         """Initialize the WebSocket handler with default context"""
         self.client_connections: Dict[str, WebSocket] = {}
@@ -86,6 +105,9 @@ class WebSocketHandler:
         self.pending_system_notifications: List[dict] = []
         self.rinne_outfit_controller = rinne_outfit_controller
         self.ra3_teaching = Ra3TeachingGateway()
+        self.settings_api = settings_api or SettingsAPI()
+        self.client_files_api = client_files_api or ClientFilesAPI()
+        self._usage_today_reply_tasks: set[asyncio.Task] = set()
 
         # Message handlers mapping
         self._message_handlers = self._init_message_handlers()
@@ -119,6 +141,14 @@ class WebSocketHandler:
             "heartbeat": self._handle_heartbeat,
             "fetch-rinne-outfits": self._handle_fetch_rinne_outfits,
             "switch-rinne-outfit": self._handle_switch_rinne_outfit,
+            "fetch-usage-today": self._handle_fetch_usage_today,
+            "usage-reminder-seen": self._handle_usage_reminder_seen,
+            "settings-read": self._handle_settings,
+            "settings-test-key": self._handle_settings,
+            "settings-save": self._handle_settings,
+            "manual-audio-start": self._handle_manual_audio_start,
+            "watch-together-read": self._handle_watch_together_menu,
+            "watch-together-set": self._handle_watch_together_menu,
         }
 
     async def handle_new_connection(
@@ -152,6 +182,11 @@ class WebSocketHandler:
             # The legacy window watcher is intentionally not started. It clears
             # a temp file and has no quiet-hours/daily-cap gate, which violates
             # the current read-only local Agent boundary.
+
+            # MON-98: watching PotPlayer together; it only logs when it cannot start.
+            await watch_runtime.start_for_connection(
+                self, websocket, client_uid, session_service_context
+            )
 
         except Exception as e:
             logger.error(
@@ -312,10 +347,14 @@ class WebSocketHandler:
                 from .memory.today_history_loader import TodayHistoryLoader
 
                 today_result = TodayHistoryLoader(history_dir).load()
-                today_messages = [
-                    {"role": turn.role, "content": turn.content}
-                    for turn in today_result.turns
-                ]
+                # Old assistant turns may start with a leaked effort marker: clean it
+                # in memory only (the history files are never rewritten).
+                today_messages = strip_reasoning_tags_from_history(
+                    [
+                        {"role": turn.role, "content": turn.content}
+                        for turn in today_result.turns
+                    ]
+                )
                 session_service_context.agent_engine._memory.extend(today_messages)
                 today_raw_count = len(today_messages)
 
@@ -340,6 +379,9 @@ class WebSocketHandler:
                     history_dir,
                     recent_memory_days=retrieval_config.recent_memory_days,
                     include_recent_context=retrieval_config.enabled,
+                    recent_diary_compaction_enabled=getattr(
+                        retrieval_config, "recent_diary_compaction_enabled", True
+                    ),
                 )
                 session_service_context.recent_memory_context = (
                     memory_snapshot.recent_context
@@ -448,6 +490,11 @@ class WebSocketHandler:
             while True:
                 try:
                     data = await websocket.receive_json()
+                    # Secret-bearing settings requests never enter generic
+                    # payload handling/caches or its input-bearing error path.
+                    if isinstance(data.get("type"), str) and data["type"].startswith("settings-"):
+                        await self._handle_settings(websocket, client_uid, data)
+                        continue
                     # Teaching requests have their own strict ID validator and
                     # are not replies to a generic message-handler waiter.
                     if data.get("type") not in MessageType.RA3_TEACHING.value:
@@ -484,9 +531,16 @@ class WebSocketHandler:
             data: Message data
         """
         msg_type = data.get("type")
+        if isinstance(msg_type, str) and msg_type.startswith("settings-"):
+            await self._handle_settings(websocket, client_uid, data)
+            return
         if not msg_type:
             logger.warning("Message received without type")
             return
+
+        if msg_type == "text-input":
+            context = self.client_contexts[client_uid]
+            note_child_event_activity(context.character_config.conf_uid, data.get("text", ""))
 
         handler = self._message_handlers.get(msg_type)
         if handler:
@@ -494,6 +548,39 @@ class WebSocketHandler:
         else:
             if msg_type != "frontend-playback-complete":
                 logger.warning(f"Unknown message type: {msg_type}")
+
+    async def _handle_manual_audio_start(
+        self, websocket: WebSocket, client_uid: str, data: WSMessage
+    ) -> None:
+        """MON-98: the user pressed F8 and started talking; a watch line waits."""
+        watch_hooks.manual_audio_start(client_uid)
+
+    async def _handle_watch_together_menu(
+        self, websocket: WebSocket, client_uid: str, data: WSMessage
+    ) -> None:
+        """MON-98: the pet's right-click "陪看" item reads or sets its tick."""
+        context = self.client_contexts.get(client_uid, self.default_context_cache)
+        await watch_runtime.menu_message(websocket, client_uid, context, data)
+
+    async def _handle_settings(self, websocket, client_uid, data):
+        try:
+            context = self.client_contexts.get(client_uid, self.default_context_cache)
+            system = getattr(context, "system_config", None)
+            if getattr(system, "enable_proxy", False):
+                log_settings_refusal(websocket, "not_local", reason="proxy")
+                await websocket.send_text(json.dumps({"type": "settings-error", "code": "not_local", "field": None}))
+                return
+            if data.get("type") in CLIENT_FILES_MESSAGES:
+                # Memory and library pages: local-only reads and staged saves.
+                await self.client_files_api.handle(websocket, data)
+                return
+            await self.settings_api.handle(websocket, context, data)
+        except Exception as exc:
+            logger.warning("[设置] handler error type={}", type(exc).__name__)
+            try:
+                await websocket.send_text(json.dumps({"type": "settings-error", "code": "write_failed", "field": None}))
+            except Exception as send_exc:
+                logger.warning("[设置] send error type={}", type(send_exc).__name__)
 
     async def _handle_group_operation(
         self, websocket: WebSocket, client_uid: str, data: dict
@@ -516,6 +603,8 @@ class WebSocketHandler:
     async def handle_disconnect(self, client_uid: str) -> None:
         """Handle client disconnection"""
         self.ra3_teaching.discard(client_uid)
+        # Before the context closes: the watch record still needs the agent.
+        await watch_runtime.stop_for_connection(client_uid)
         group = self.chat_group_manager.get_client_group(client_uid)
         if group:
             await handle_group_interrupt(
@@ -555,6 +644,7 @@ class WebSocketHandler:
     async def _cleanup_failed_connection(self, client_uid: str) -> None:
         """Clean up failed connection data"""
         self.ra3_teaching.discard(client_uid)
+        await watch_runtime.stop_for_connection(client_uid)
         context = self.client_contexts.pop(client_uid, None)
         self.client_connections.pop(client_uid, None)
         self.received_data_buffers.pop(client_uid, None)
@@ -755,6 +845,8 @@ class WebSocketHandler:
         self, websocket: WebSocket, client_uid: str, data: WSMessage
     ) -> None:
         """Transcribe one manual F8 segment without starting an LLM turn."""
+        # MON-98: the user finished talking; a waiting watch line may go after her reply.
+        watch_hooks.manual_audio_end(client_uid)
         segment_id = data.get("segment_id")
         if not segment_id:
             return
@@ -768,6 +860,9 @@ class WebSocketHandler:
             try:
                 text = await self.client_contexts[client_uid].asr_engine.async_transcribe_np(
                     audio
+                )
+                note_child_event_activity(
+                    self.client_contexts[client_uid].character_config.conf_uid, text
                 )
             except Exception as exc:
                 logger.error(f"Manual audio transcription failed: {exc}")
@@ -814,12 +909,15 @@ class WebSocketHandler:
     async def _handle_ra3_teaching_input(
         self, websocket: WebSocket, client_uid: str, data: dict
     ) -> None:
+        get_usage_meter().note_turn("desktop")
         await self.ra3_teaching.submit(self, websocket, client_uid, data)
 
     async def _handle_conversation_trigger(
         self, websocket: WebSocket, client_uid: str, data: WSMessage
     ) -> None:
         """Handle triggers that start a conversation"""
+        if data.get("type") in {"text-input", "mic-audio-end"}:
+            get_usage_meter().note_turn("desktop")
         await handle_conversation_trigger(
             msg_type=data.get("type", ""),
             data=data,
@@ -917,6 +1015,62 @@ class WebSocketHandler:
         except Exception as e:
             logger.error(f"Error sending heartbeat acknowledgment: {e}")
 
+    @staticmethod
+    def _usage_today_numbers(payload: dict) -> dict:
+        """Ignore read timestamps and status text when deciding to push again."""
+        numbers = {}
+
+        def collect(value, path=()):
+            if isinstance(value, dict):
+                for key, child in value.items():
+                    if key in {"total", "line", "spent", "balance", "calls"}:
+                        numbers[path + (key,)] = child
+                    elif isinstance(child, (dict, list)):
+                        collect(child, path + (key,))
+            elif isinstance(value, list):
+                for index, child in enumerate(value):
+                    collect(child, path + (index,))
+
+        collect(payload)
+        return numbers
+
+    async def _handle_fetch_usage_today(
+        self, websocket: WebSocket, client_uid: str, data: WSMessage
+    ) -> None:
+        meter = get_usage_meter()
+        snapshot = meter.snapshot()
+        await websocket.send_text(
+            json.dumps({**snapshot, "type": "usage-today"}, ensure_ascii=False)
+        )
+        refresh_task = meter.request_refresh()
+
+        async def send_if_changed():
+            try:
+                await asyncio.shield(refresh_task)
+                # Never deliver a stale fetch to a replacement connection.
+                if self.client_connections.get(client_uid) is not websocket:
+                    return
+                refreshed = meter.snapshot()
+                if self._usage_today_numbers(refreshed) != self._usage_today_numbers(snapshot):
+                    await websocket.send_text(
+                        json.dumps({**refreshed, "type": "usage-today"}, ensure_ascii=False)
+                    )
+            except asyncio.CancelledError:
+                return
+            except Exception as exc:
+                logger.warning("[今日用量] 补发失败：{}", type(exc).__name__)
+
+        task = asyncio.create_task(send_if_changed())
+        self._usage_today_reply_tasks.add(task)
+        task.add_done_callback(self._usage_today_reply_tasks.discard)
+
+    async def _handle_usage_reminder_seen(
+        self, websocket: WebSocket, client_uid: str, data: WSMessage
+    ) -> None:
+        day, currency = data.get("day"), data.get("currency")
+        if isinstance(day, str) and isinstance(currency, str) and currency in {"cny", "usd"}:
+            get_usage_meter().mark_reminder_seen(day, currency)
+
     async def _handle_fetch_rinne_outfits(
         self, websocket: WebSocket, client_uid: str, data: WSMessage
     ) -> None:
@@ -991,9 +1145,9 @@ class WebSocketHandler:
     async def _proactive_window_watcher(self, client_uid: str):
         """定时检查窗口变化，触发主动回复（对话结束后的陪伴版，含自然时间感知）"""
         import time as time_module
-        from pathlib import Path
 
-        change_file = Path("temp/window_changed.txt")
+        from .data_paths import temp_root
+        change_file = temp_root() / "window_changed.txt"
         last_proactive_time = 0
         min_interval_seconds = 600  # 10分钟，正常模式
 

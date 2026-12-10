@@ -4,6 +4,7 @@ import json
 import re
 from pathlib import Path
 from typing import Any, Optional
+from unicodedata import normalize
 
 import requests
 from loguru import logger
@@ -29,6 +30,9 @@ SIMPLIFIED_CHINESE_SIGNALS = frozenset(
 # smallest useful unit to show the repair pass. For example, passing
 # "先生那边的事情" works better than only saying that "边" was rejected.
 CJK_RUN_PATTERN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+")
+KANA_PATTERN = re.compile(r"[ぁ-ゖァ-ヺ]")
+LATIN_LETTER_PATTERN = re.compile(r"[A-Za-z]")
+LATIN_ONLY_OUTPUT = "Latin-only output for Chinese source"
 
 REPAIR_SYSTEM_PROMPT = (
     "你是日语译文修复器。输入会包含中文原文、待修正的日语译文，以及程序检测到的"
@@ -45,6 +49,8 @@ BUILT_IN_PRESERVED_TERMS: dict[str, str] = {}
 
 class OllamaLocalTranslate(TranslateInterface):
     """Translate Chinese TTS chunks locally through Ollama."""
+
+    LOG_NAME = "Local Ollama translation"
 
     def __init__(self, config: dict[str, Any]):
         self.api_url = config.get("api_url", "http://127.0.0.1:11434/api/chat")
@@ -127,6 +133,7 @@ class OllamaLocalTranslate(TranslateInterface):
             prompt += (
                 "上一次结果未通过输出检查。请重新翻译，确保非空、不要复述中文原文，"
                 "不残留任何简体中文，并严格保留全部专名占位符。"
+                "只使用日语组织句子，英文专名可保留。"
             )
         return prompt
 
@@ -289,6 +296,15 @@ class OllamaLocalTranslate(TranslateInterface):
             return f"Simplified-Chinese residual: {residual}"
         if translated == source and cls._simplified_chinese_residual(source):
             return "output is unchanged Simplified-Chinese source"
+        if CJK_RUN_PATTERN.search(source):
+            # Placeholders contain Latin letters even when the protected term is Japanese.
+            text = normalize("NFKC", GLOSSARY_TOKEN_PATTERN.sub("", translated))
+            if (
+                LATIN_LETTER_PATTERN.search(text)
+                and not KANA_PATTERN.search(text)
+                and not CJK_RUN_PATTERN.search(text)
+            ):
+                return LATIN_ONLY_OUTPUT
         return None
 
     @staticmethod
@@ -314,6 +330,7 @@ class OllamaLocalTranslate(TranslateInterface):
                 attempt == 0
                 or not translated
                 or last_error.startswith("protected glossary token")
+                or last_error == LATIN_ONLY_OUTPUT
             ):
                 translated = self._request_translation(
                     protected_source,
@@ -328,7 +345,7 @@ class OllamaLocalTranslate(TranslateInterface):
                 )
             last_error = (
                 self._validation_error(
-                    protected_source,
+                    text,
                     translated,
                     protected_terms,
                 )
@@ -341,12 +358,12 @@ class OllamaLocalTranslate(TranslateInterface):
                 )
                 return self._sanitize_for_tts(restored)
             logger.warning(
-                "Local Ollama translation rejected "
+                f"{self.LOG_NAME} rejected "
                 f"(attempt={attempt + 1}/{self.max_validation_attempts}): {last_error}"
             )
 
         raise ValueError(
-            "Local Ollama translation failed output validation after "
+            f"{self.LOG_NAME} failed output validation after "
             f"{self.max_validation_attempts} attempts: {last_error}"
         )
 

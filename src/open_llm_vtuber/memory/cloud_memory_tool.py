@@ -6,6 +6,7 @@ import asyncio
 import copy
 import re
 import time
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Awaitable, Callable
@@ -16,28 +17,61 @@ from .time_range import ValidatedTimeRange, normalize_time_range
 TOOL_NAME = "search_long_term_memory"
 _MEMORY_SOURCE = r"(?:长期记忆|记忆库|日记|聊天记录|历史记录|记忆)"
 _LOOKUP_VERB = r"(?:查|查询|搜索|检索|翻查|翻看|调取|读取|找|找找|看看)"
+_COMMAND_PREFIX = r"(?:(?:那|请|麻烦|帮我|你|凛祢|再)\s*)*"
 _EXPLICIT_MEMORY_LOOKUP = re.compile(
-    rf"(?:请|麻烦|帮我|你)?{_LOOKUP_VERB}.{{0,12}}{_MEMORY_SOURCE}|"
-    rf"{_MEMORY_SOURCE}.{{0,12}}{_LOOKUP_VERB}"
+    rf"^{_COMMAND_PREFIX}{_LOOKUP_VERB}.{{0,12}}?{_MEMORY_SOURCE}"
+    r"(?=$|里|中|吧|啊|找|看|核对|一下|原文)"
+)
+_EXPLICIT_OLD_DETAIL_LOOKUP = re.compile(
+    rf"^{_COMMAND_PREFIX}{_LOOKUP_VERB}.*?"
+    r"(?:上次|那天|那次|那回|那段|昨天|前天|上周|当时|以前|去年).{0,32}"
+    r"(?:叫什么|是什么名字|(?:说|做|交给|给|去|见|买|答应|选|订)(?:了|过)?"
+    r"(?:谁|什么|哪[儿里家个件种])|(?:花|付)了?多少|是多少钱|原话|具体细节)"
 )
 _EXPLICIT_MEMORY_OPT_OUT = re.compile(
     rf"(?:不用|不要|别|无需|不必).{{0,10}}(?:{_LOOKUP_VERB}.{{0,6}})?{_MEMORY_SOURCE}|"
     rf"{_MEMORY_SOURCE}.{{0,10}}(?:不用|不要|别查|无需|不必)"
 )
 _EXPLICIT_RECALL_REQUEST = re.compile(
-    r"(?:你|凛祢)(?:再)?(?:仔细|好好)?想想|(?:再)?(?:仔细|好好)想想|"
-    r"(?:帮我)?回忆(?:一下|下|看看)?|"
-    r"还记得|记不记得"
+    rf"^{_COMMAND_PREFIX}(?:(?:仔细|好好)想想|回忆(?:一下|下|看看))|"
+    r"^(?:那)?(?:你|凛祢)(?:再)?想想"
 )
+_BARE_LOOKUP = re.compile(rf"{_COMMAND_PREFIX}(?:查一下|查查|查下)(?:吧|好吗)?")
+_BARE_DELIBERATE_RECALL = re.compile(
+    rf"{_COMMAND_PREFIX}(?:(?:仔细|好好)想想|回忆一下)(?:吧|好吗)?"
+)
+_RECALL_QUESTION = re.compile(
+    r"还记得|记不记得|(?:我们|咱们).{0,16}(?:那次|那天|那段|上次)|"
+    r"(?:那次|那天|那段|上次).{0,16}(?:我们|咱们)|"
+    r"(?:我们|咱们|我|你).{0,16}(?:说过|去过|做过|说了|做了|约好|答应过)"
+)
+_CLAUSE_BOUNDARY = re.compile(r"[，,。！？!?；;\n]+")
+_FUTURE_TIME = re.compile(r"明天|后天|下(?:周|个月|星期)|明年|将来")
 _CONCRETE_RECALL_TARGET = re.compile(
     r"第一次|第[一二三四五六七八九十百\d]+次|那次|那天|那件|那段|"
+    r"昨天|前天|上次|上周|"
     r"某次|某天|哪天|哪一年|什么时候|多久以前|几年前|去年|上个月|"
     r"原话|具体(?:日期|时间|地点|名字|内容|原因|细节)|"
     r"(?:说|提|告诉|答应|发生|做|见面|去|写|聊|经历)过(?:什么|哪|的)|"
     r"20\d{2}[年./-]\d{1,2}|[一二三四五六七八九十\d]{1,2}月|"
     r"上旬|中旬|下旬|年初|年中|年底|暑假|寒假|生日那周"
 )
-_TOOL_DESCRIPTION = '回想四天前或更早、你和用户真实经历过的事。用户提起一段具体的旧经历——不管是问句，还是用陈述句、感叹句唤起回忆——而当前对话、近三日日记和背景里没有你需要的细节时，先调用本工具再回答；只有零碎线索时也要查，不要按常理补全。眼前已经有答案时直接回答，不要为了确认再查。今天的事看当前对话；昨天、前天、大前天的细节用search_recent_diary_detail。只是聊此刻的心情，或用户已经把新的事情说完整时，不用查。你以前说过“想不起来”，不代表现在查不到，用户再问就再查。query写要找的经历，不要猜用户没说的年份或日期；用户给了时间说法（如“五月中下旬”“生日前一天”），能可靠换算就写成包住它的start_date/end_date，拿不准就用low并放宽，换算不了就不填。第一次的结果里有detail_navigation_options、但仍缺精确细节时，可以原样复制其中一个seed_event_id再调用一次；每轮最多两次。区分事情发生的时间和告诉你、写进记忆的时间：一般用time_range_type=occurrence（事情发生的时间）；只有问“某天告诉过你什么”时才用recorded。'
+_TOOL_DESCRIPTION = (
+    "回想四天前或更早、你和用户真实经历过的事。用户问一件旧事的具体细节，"
+    "当前对话、近三日日记、刚闪过的旧事和背景里都没有答案时，可以用本工具。"
+    "用户明确请你查找或仔细回想旧事时，也可以用。不要按常理补全。"
+    "眼前已经有答案时直接回答，不要为了确认再查。"
+    "今天的事看当前对话；需要核对昨天、前天、大前天的旧事细节时，用search_recent_diary_detail。"
+    "用户在告诉你新事、给你看东西、随口聊天或只是提到过去时，不用查。"
+    "你以前说过“想不起来”，不代表现在查不到，仍按本轮问的内容判断。"
+    "query写要找的经历，不要猜用户没说的年份或日期；"
+    "用户给了时间说法（如“五月中下旬”“生日前一天”），能可靠换算就写成包住它的"
+    "start_date/end_date，拿不准就用low并放宽，换算不了就不填。"
+    "第一次的结果里有detail_navigation_options、但仍缺精确细节时，可以原样复制其中一个"
+    "seed_event_id再调用一次；每轮最多两次。"
+    "区分事情发生的时间和告诉你、写进记忆的时间：一般用time_range_type=occurrence"
+    "（事情发生的时间）；只有问“某天告诉过你什么”时才用recorded。"
+)
 _PARAMETERS = {
     "type": "object",
     "properties": {
@@ -98,22 +132,54 @@ class LongTermRecallPolicy(str, Enum):
     OFF = "off"
 
 
-def classify_long_term_recall_policy(text: str) -> LongTermRecallPolicy:
+def classify_long_term_recall_policy(
+    text: str, *, history: Sequence[Mapping[str, Any]] = ()
+) -> LongTermRecallPolicy:
     """Classify explicit memory control without guessing from past-tense words."""
 
     if not isinstance(text, str):
         return LongTermRecallPolicy.AUTO
-    normalized = " ".join(text.split())
+    normalized = text.strip()
     if not normalized:
         return LongTermRecallPolicy.AUTO
     if _EXPLICIT_MEMORY_OPT_OUT.search(normalized):
         return LongTermRecallPolicy.OFF
-    concrete_target = _CONCRETE_RECALL_TARGET.search(normalized)
-    if concrete_target and (
-        _EXPLICIT_MEMORY_LOOKUP.search(normalized)
-        or _EXPLICIT_RECALL_REQUEST.search(normalized)
+    clauses = [
+        clause.strip() for clause in _CLAUSE_BOUNDARY.split(normalized) if clause.strip()
+    ]
+    if any(
+        _EXPLICIT_MEMORY_LOOKUP.match(clause) or _EXPLICIT_OLD_DETAIL_LOOKUP.match(clause)
+        for clause in clauses
     ):
         return LongTermRecallPolicy.FORCE
+    recall_context = _RECALL_QUESTION.search(normalized)
+    if _CONCRETE_RECALL_TARGET.search(normalized) and any(
+        _EXPLICIT_RECALL_REQUEST.match(clause) for clause in clauses
+    ) and (
+        recall_context or not _FUTURE_TIME.search(normalized)
+    ):
+        return LongTermRecallPolicy.FORCE
+    if any(
+        _BARE_LOOKUP.fullmatch(clause) or _BARE_DELIBERATE_RECALL.fullmatch(clause)
+        for clause in clauses
+    ):
+        previous = next(
+            (
+                message.get("content")
+                for message in reversed(history)
+                if message.get("role") == "user"
+            ),
+            "",
+        )
+        if recall_context and _CONCRETE_RECALL_TARGET.search(normalized):
+            return LongTermRecallPolicy.FORCE
+        if (
+            len(clauses) == 1
+            and isinstance(previous, str)
+            and _CONCRETE_RECALL_TARGET.search(previous)
+            and _RECALL_QUESTION.search(previous)
+        ):
+            return LongTermRecallPolicy.FORCE
     return LongTermRecallPolicy.AUTO
 
 
@@ -147,8 +213,11 @@ class CloudLongTermMemoryTool:
         recall_policy: LongTermRecallPolicy | str | None = None,
         force_first_call: bool = False,
         max_retrieval_seconds: float = 30.0,
+        prepare_handler: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     ) -> None:
         self._handler = handler
+        self._prepare_handler = prepare_handler
+        self._preparation_wait_seconds = 0.0
         self._turn_started_perf = turn_started_perf
         self._called = False
         self._arguments: dict[str, Any] | None = None
@@ -213,13 +282,16 @@ class CloudLongTermMemoryTool:
     @property
     def decision_instructions(self) -> str:
         if self.force_first_call:
-            return '本轮是明确的旧经历或精确细节问题：先调用search_long_term_memory，不要直接回答。query、粒度和时间范围按用户的原话填写。'.replace("search_long_term_memory", self.name)
+            return (
+                "用户明确请你查找或仔细回想旧事：先调用search_long_term_memory，"
+                "不要直接回答。query、粒度和时间范围按用户的原话填写。"
+            ).replace("search_long_term_memory", self.name)
         return ""
 
     @property
     def followup_instructions(self) -> str:
         if not self._exhausted:
-            return '长期记忆的初步结果已返回。证据够就直接自然地回答。如果用户问的是日期、原话、具体画面、原因等精确细节，而证据里没有直接答案（否则你只能说“想不起来”），先不要回答：从detail_navigation_options里挑最可能的一条，原样复制它的seed_event_id再调用一次。导航选项本身不算答案，概括性的问题不用再展开。用户问原话时，完整保留证据里的原句和重复的字词；用户说有两次、三件这样的少数几项时，证据支持的每一项都要说到。健康、硬件、法律或安全方面的事，证据里只是担心或不确定，就保留这份不确定，不要说“应该没事”。'
+            return '长期记忆的初步结果已返回。证据够就直接自然地回答。如果用户问的是日期、原话、具体画面、原因等精确细节，证据里仍没有答案，且detail_navigation_options里有可能回答所问细节的选项，可以原样复制其中一条的seed_event_id再调用一次。导航选项本身不算答案，概括性的问题不用再展开。用户问原话时，完整保留证据里的原句和重复的字词；用户说有两次、三件这样的少数几项时，证据支持的每一项都要说到。健康、硬件、法律或安全方面的事，证据里只是担心或不确定，就保留这份不确定，不要说“应该没事”。'
         return '长期记忆本轮已经查完，不要再调用。直接依据结果和当前对话自然回答。用户问原话时，完整保留证据里的原句和重复的字词；用户说有两次、三件这样的少数几项时，证据支持的每一项都要说到。健康、硬件、法律或安全方面的事，证据里只是担心或不确定，就保留这份不确定，不要说“应该没事”。'
 
     @property
@@ -470,10 +542,23 @@ class CloudLongTermMemoryTool:
         if isinstance(seed_event_id, str) and seed_event_id.strip():
             self._arguments["seed_event_id"] = seed_event_id.strip()
         started = time.perf_counter()
-        if self._retrieval_started_perf is None:
-            self._retrieval_started_perf = started
+        preparation_complete = self._prepare_handler is None
+        preparation_seconds = 0.0
         try:
-            elapsed_budget = started - self._retrieval_started_perf
+            if self._prepare_handler is not None:
+                preparation_started = time.perf_counter()
+                try:
+                    await self._prepare_handler(self._arguments)
+                finally:
+                    preparation_seconds = time.perf_counter() - preparation_started
+                    self._preparation_wait_seconds += preparation_seconds
+                    if self._retrieval_started_perf is not None:
+                        self._retrieval_started_perf += preparation_seconds
+                preparation_complete = True
+            retrieval_started = time.perf_counter()
+            if self._retrieval_started_perf is None:
+                self._retrieval_started_perf = retrieval_started
+            elapsed_budget = retrieval_started - self._retrieval_started_perf
             remaining_seconds = self._max_retrieval_seconds - elapsed_budget
             if remaining_seconds <= 0:
                 raise asyncio.TimeoutError
@@ -488,10 +573,18 @@ class CloudLongTermMemoryTool:
                     "长期记忆检索超过本轮等待上限，未取得可靠证据。"
                     "请基于当前对话、近期记忆和用户背景自然回应，不要猜测旧经历，"
                     "也不要再次调用长期记忆工具。"
-                ),
+                )
+                if preparation_complete
+                else ("长期记忆检索服务准备失败，本轮未开始检索。请不要猜测旧经历。"),
                 diagnostics={
-                    "failure": "retrieval_timeout",
-                    "timeout_seconds": self._max_retrieval_seconds,
+                    "failure": "retrieval_timeout"
+                    if preparation_complete
+                    else "preparation_timeout",
+                    **(
+                        {"timeout_seconds": self._max_retrieval_seconds}
+                        if preparation_complete
+                        else {}
+                    ),
                 },
                 is_error=True,
             )
@@ -499,7 +592,9 @@ class CloudLongTermMemoryTool:
             self._result = CloudMemoryToolHandlerResult(
                 content="长期记忆工具本轮不可用。请不要根据无关内容猜测用户经历。",
                 diagnostics={
-                    "failure": "handler_exception",
+                    "failure": "handler_exception"
+                    if preparation_complete
+                    else "preparation_exception",
                     "error_type": type(exc).__name__,
                     "error": str(exc),
                 },
@@ -526,6 +621,7 @@ class CloudLongTermMemoryTool:
             {
                 "arguments": dict(self._arguments),
                 "elapsed_seconds": self._elapsed_seconds,
+                "preparation_wait_seconds": round(preparation_seconds, 3),
                 "is_error": self._result.is_error if self._result else True,
                 "tool_result_sent_to_cloud": (
                     self._result.content if self._result else None
@@ -546,6 +642,7 @@ class CloudLongTermMemoryTool:
             "time_range": self._time_range.to_dict(),
             "requested_after_seconds": self._requested_after_seconds,
             "elapsed_seconds": self._elapsed_seconds,
+            "preparation_wait_seconds": round(self._preparation_wait_seconds, 3),
             "is_error": self._result.is_error if self._result else False,
             "tool_result_sent_to_cloud": (
                 self._result.content if self._result else None

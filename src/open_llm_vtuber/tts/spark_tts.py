@@ -1,3 +1,4 @@
+from ..data_paths import cache_root
 import shutil
 from loguru import logger
 from gradio_client import Client, file
@@ -15,7 +16,7 @@ class TTSEngine(TTSInterface):
         speed: int = 3,
     ):
         self.api_url = api_url
-        self.new_audio_dir = "cache"
+        self.new_audio_dir = str(cache_root())
         self.file_extension = "wav"
         self.used_voices = prompt_wav_upload
         self.api_name = api_name

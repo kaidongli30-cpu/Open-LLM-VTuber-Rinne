@@ -1,8 +1,8 @@
 {
-  "asset_count": 2,
+  "asset_count": 3,
   "assets": [
     {
-      "byte_length": 2908616,
+      "byte_length": 3124593,
       "canvas": [
         2048,
         2048
@@ -10,7 +10,7 @@
       "file": "layers/body.png",
       "mode": "RGBA",
       "role": "body",
-      "sha256": "7f901b1243f3d940e04a7c4fb9d6c2ed709b33ed564ba703acf4d33922ecb042"
+      "sha256": "c35ea67293767fe3335dd202dde20bde2588ae626f51f4314c18d47acce3d4f2"
     },
     {
       "byte_length": 67349,
@@ -22,6 +22,17 @@
       "mode": "RGBA",
       "role": "native_head_mask",
       "sha256": "be16a021b3aef3f74bd90d197733cb65b95bed4bd4321fa1d14bd96d85249bff"
+    },
+    {
+      "byte_length": 1240007,
+      "canvas": [
+        2048,
+        2048
+      ],
+      "file": "evidence/neutral-composite-proof.png",
+      "mode": "RGBA",
+      "role": "neutral_proof",
+      "sha256": "926075f9a06c7bd2bc9da754f532e795baf93e4743be84434614af3a108607a4"
     }
   ],
   "canvas": [
@@ -49,9 +60,24 @@
       "happy": 68,
       "neutral": 68
     },
-    "native_head_mask_role": "native_head_mask"
+    "native_head_mask_role": "native_head_mask",
+    "native_hidden_draw_types": [
+      3,
+      4,
+      8,
+      11,
+      15,
+      16,
+      22,
+      24,
+      25
+    ],
+    "body_translation_pixels": [
+      0,
+      16
+    ]
   },
-  "display_name": "象牙白牛角扣连帽棉服",
+  "display_name": "\u8c61\u7259\u767d\u725b\u89d2\u6263\u8fde\u5e3d\u68c9\u670d",
   "donor_runtime": {
     "default_portrait_id": 60102,
     "expression_labels": [

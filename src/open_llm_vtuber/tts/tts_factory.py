@@ -76,9 +76,11 @@ class TTSFactory:
             )
         elif engine_type == "gpt_sovits_tts":
             from .gpt_sovits_tts import TTSEngine as GSVEngine
+            from ..client_launch import tts_api_url_override
 
             return GSVEngine(
-                api_url=kwargs.get("api_url"),
+                # The desktop client may start the voice on another free port.
+                api_url=tts_api_url_override(kwargs.get("api_url")),
                 text_lang=kwargs.get("text_lang"),
                 ref_audio_path=kwargs.get("ref_audio_path"),
                 prompt_lang=kwargs.get("prompt_lang"),

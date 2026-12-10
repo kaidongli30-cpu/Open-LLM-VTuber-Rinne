@@ -8,6 +8,15 @@ from urllib.parse import urlsplit
 import requests
 import yaml
 
+from .memory_llm_fallback import OFFICIAL_ANTHROPIC_HOST
+
+
+NATIVE_CLAUDE_HOSTS = frozenset({"apinebula.ai", OFFICIAL_ANTHROPIC_HOST})
+# Official Claude models count thinking against the cap (see memory_llm_fallback).
+_OFFICIAL_MIN_OUTPUT_TOKENS = 16000
+_OFFICIAL_MAX_OUTPUT_TOKENS = 64000
+_SKIPPED_BLOCK_TYPES = frozenset({"thinking", "redacted_thinking"})
+
 
 class ClaudeOutputError(ValueError):
     pass
@@ -73,8 +82,12 @@ def enabled(settings):
     return (
         settings.llm_provider == "openai_compatible_llm"
         and settings.model.lower().startswith("claude-")
-        and urlsplit(settings.base_url).hostname == "apinebula.ai"
+        and urlsplit(settings.base_url).hostname in NATIVE_CLAUDE_HOSTS
     )
+
+
+def _is_official(settings):
+    return urlsplit(settings.base_url).hostname == OFFICIAL_ANTHROPIC_HOST
 
 
 def headers(settings):
@@ -98,15 +111,23 @@ def request(settings, system_prompt, task_prompt):
     )
     base = settings.base_url.rstrip("/")
     url = base + ("/messages" if base.endswith("/v1") else "/v1/messages")
+    payload = {
+        "model": settings.model,
+        "temperature": settings.temperature,
+        "max_tokens": settings.max_output_tokens,
+        "stream": True,
+        "system": system_prompt + instruction,
+        "messages": [{"role": "user", "content": task_prompt}],
+    }
+    if _is_official(settings):
+        # Newer official models reject sampling settings and think by default.
+        del payload["temperature"]
+        payload["max_tokens"] = min(
+            max(settings.max_output_tokens, _OFFICIAL_MIN_OUTPUT_TOKENS),
+            _OFFICIAL_MAX_OUTPUT_TOKENS,
+        )
     return (
-        {
-            "model": settings.model,
-            "temperature": settings.temperature,
-            "max_tokens": settings.max_output_tokens,
-            "stream": True,
-            "system": system_prompt + instruction,
-            "messages": [{"role": "user", "content": task_prompt}],
-        },
+        payload,
         url,
         "anthropic_schema_validated_yaml",
     )
@@ -148,6 +169,7 @@ def assemble_stream(lines, *, deadline_seconds=None):
     started = time.monotonic()
     response = None
     blocks = {}
+    skipped = set()
     closed = set()
     stopped = False
     data = []
@@ -182,11 +204,19 @@ def assemble_stream(lines, *, deadline_seconds=None):
             elif kind == "content_block_start":
                 index = event["index"]
                 block = event["content_block"]
-                if index in blocks or block.get("type") != "text":
+                if index in blocks or index in skipped:
+                    raise ClaudeOutputError("claude_unexpected_stream_block")
+                if block.get("type") in _SKIPPED_BLOCK_TYPES:
+                    # Default thinking on newer models; never part of the answer.
+                    skipped.add(index)
+                    continue
+                if block.get("type") != "text":
                     raise ClaudeOutputError("claude_unexpected_stream_block")
                 blocks[index] = {"type": "text", "text": block.get("text", "")}
             elif kind == "content_block_delta":
                 index = event["index"]
+                if index in skipped and index not in closed:
+                    continue
                 if (
                     index not in blocks
                     or index in closed
@@ -208,7 +238,7 @@ def assemble_stream(lines, *, deadline_seconds=None):
         raise
     except (ValueError, KeyError, TypeError, UnicodeError) as exc:
         raise ClaudeOutputError("claude_invalid_stream") from exc
-    if not stopped or response is None or not blocks or set(blocks) != closed:
+    if not stopped or response is None or not blocks or set(blocks) | skipped != closed:
         raise ClaudeOutputError("claude_incomplete_stream")
     response["content"] = [blocks[index] for index in sorted(blocks)]
     return response

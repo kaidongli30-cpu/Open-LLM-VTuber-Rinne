@@ -29,7 +29,13 @@ class DailyChildEventGenerationConfig(I18nMixin, BaseModel):
     not require changing the execution path.
     """
 
+    prompt_version: Literal["v23", "v24", "v25"] = "v23"
+    writer_order: Literal["local", "deepseek_first"] = "local"
+    think: bool = False
+    fields_first: bool = False
+
     enabled: bool = Field(True, alias="enabled")
+    wait_for_idle_minutes: int = Field(20, ge=0)
     llm_provider: DailyChildEventProvider = Field("ollama_llm", alias="llm_provider")
     base_url: str = Field("http://localhost:11434/v1", alias="base_url")
     proxy_url: str | None = Field(None, alias="proxy_url")
@@ -40,6 +46,10 @@ class DailyChildEventGenerationConfig(I18nMixin, BaseModel):
     temperature: float = Field(0.1, ge=0.0, le=2.0, alias="temperature")
     max_output_tokens: int = Field(8192, ge=1, alias="max_output_tokens")
     timeout_seconds: float = Field(300.0, gt=0.0, alias="timeout_seconds")
+    # Only the v25 writer reads this; empty keeps using timeout_seconds.
+    local_timeout_seconds: float | None = Field(
+        None, gt=0.0, alias="local_timeout_seconds"
+    )
     max_concurrent_requests: int = Field(1, ge=1, alias="max_concurrent_requests")
     min_request_interval_seconds: float = Field(
         0.0, ge=0.0, alias="min_request_interval_seconds"
@@ -55,6 +65,10 @@ class DailyChildEventGenerationConfig(I18nMixin, BaseModel):
         "enabled": Description(
             en="Enable the independent daily child-event generator.",
             zh="是否启用独立的每日子事件生成器。",
+        ),
+        "wait_for_idle_minutes": Description(
+            en="Minutes of inactivity before starting events. Zero starts at boot.",
+            zh="用户连续空闲多久才整理事件，单位为分钟。0 表示开机就整理。",
         ),
         "llm_provider": Description(
             en="Provider type used for diary-to-event generation.",
@@ -95,6 +109,18 @@ class DailyChildEventGenerationConfig(I18nMixin, BaseModel):
         "timeout_seconds": Description(
             en="Maximum time for one provider request.",
             zh="单次接口请求的最长等待时间。",
+        ),
+        "local_timeout_seconds": Description(
+            en="Optional separate request timeout for the local model (v25 only).",
+            zh="本机模型单独的等待时间（只有 v25 用）；不填就用上面的等待时间。",
+        ),
+        "think": Description(
+            en="Enable thinking for the v25 Ollama writer.",
+            zh="让 v25 的 Ollama 写手开启思考。",
+        ),
+        "fields_first": Description(
+            en="Put fact checks before the title and description in v25 output.",
+            zh="让 v25 写手先输出事实核对字段，再输出标题和描述。",
         ),
         "max_concurrent_requests": Description(
             en="Maximum concurrent requests for this generator.",

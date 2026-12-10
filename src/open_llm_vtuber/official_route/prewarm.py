@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from ..memory.layer2_context import load_current_layer2_context
 from ..memory.mandatory_response_rules import load_mandatory_response_rules
 from ..memory.today_history_loader import TodayHistoryLoader
+from .reasoning_tag_filter import strip_reasoning_tags_from_history
 
 
 def schedule_prewarm(runtime, agent):
@@ -57,14 +58,17 @@ def _read_contexts(history_root, reference_time, include_history):
     memory = []
     if include_history:
         loaded = TodayHistoryLoader(history_root).load(reference_time=reference_time)
-        memory = [
-            {
-                "role": turn.role,
-                "content": turn.content,
-                "timestamp": turn.timestamp.isoformat(),
-            }
-            for turn in loaded.turns
-        ]
+        # Same clean-up as the real session load, so the primed prefix matches it.
+        memory = strip_reasoning_tags_from_history(
+            [
+                {
+                    "role": turn.role,
+                    "content": turn.content,
+                    "timestamp": turn.timestamp.isoformat(),
+                }
+                for turn in loaded.turns
+            ]
+        )
     return layer2, rules, memory
 
 

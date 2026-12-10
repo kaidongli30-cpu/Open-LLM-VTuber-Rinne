@@ -5,6 +5,7 @@ from upgrade_codes.upgrade_core.upgrade_utils import UpgradeUtility
 import os
 from datetime import datetime
 import sys
+from src.open_llm_vtuber.data_paths import logs_root
 from upgrade_codes.upgrade_core.constants import USER_CONF, TEXTS
 
 
@@ -24,7 +25,7 @@ class UpgradeManager:
 
     def _configure_logger(self):
         logger.remove()
-        log_dir = "logs"
+        log_dir = str(logs_root())
         os.makedirs(log_dir, exist_ok=True)
         log_file = os.path.join(
             log_dir, f"upgrade_{datetime.now().strftime('%Y-%m-%d-%H-%M')}.log"

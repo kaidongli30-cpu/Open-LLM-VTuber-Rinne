@@ -11,7 +11,8 @@ from .tts_manager import DEFAULT_TTS_REFERENCE, TTSTaskManager
 from ..agent.output_types import SentenceOutput, AudioOutput, DisplayText
 from ..agent.input_types import BatchInput, TextData, ImageData, TextSource, ImageSource
 from ..asr.asr_interface import ASRInterface
-from ..live2d_model import Live2dModel
+from ..live2d_model import Live2dModel, sanitize_preserving_qq_stickers
+from ..memory.child_event_activity import note_child_event_activity
 from ..tts.tts_interface import TTSInterface
 from ..utils.stream_audio import prepare_audio_payload
 from ..privacy_logging import text_log_fields
@@ -150,8 +151,14 @@ async def handle_sentence_output(
     async for display_text, tts_text, actions in output:
         sanitize = getattr(live2d_model, "remove_unknown_emotion_tags", None)
         if callable(sanitize):
+            # A QQ text turn (TEXT_ONLY) carries her sticker as a "[表情包:名字]" line; the private bridge turns that
+            # into a real sticker, so it has to get past this clean-up.  Every other output still strips it.
+            if output_mode is ConversationOutputMode.TEXT_ONLY and isinstance(display_text.text, str):
+                shown = sanitize_preserving_qq_stickers(display_text.text, sanitize)
+            else:
+                shown = sanitize(display_text.text)
             display_text = DisplayText(
-                text=sanitize(display_text.text),
+                text=shown,
                 name=display_text.name,
                 avatar=display_text.avatar,
             )
@@ -245,11 +252,14 @@ async def process_user_input(
     asr_engine: ASRInterface,
     websocket_send: WebSocketSend,
     attachments: Optional[List[Dict[str, Any]]] = None,
+    *,
+    conf_uid: str = "",
 ) -> str:
     """Process user input, converting audio to text if needed"""
     if isinstance(user_input, np.ndarray):
         logger.info("Transcribing audio input...")
         input_text = await asr_engine.async_transcribe_np(user_input)
+        note_child_event_activity(conf_uid, input_text)
         transcription = {"type": "user-input-transcription", "text": input_text}
         if attachments:
             transcription["attachments"] = attachments

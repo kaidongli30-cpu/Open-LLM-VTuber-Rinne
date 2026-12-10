@@ -1,3 +1,4 @@
+from ..data_paths import cache_root
 import sys
 import os
 import azure.cognitiveservices.speech as speechsdk
@@ -12,7 +13,7 @@ sys.path.append(current_dir)
 class TTSEngine(TTSInterface):
     temp_audio_file = "temp"
     file_extension = "wav"
-    new_audio_dir = "cache"
+    new_audio_dir = str(cache_root())
 
     def __init__(self, api_key, region, voice, pitch=0, rate=1.0):
         """

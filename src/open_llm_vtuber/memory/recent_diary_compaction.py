@@ -18,6 +18,11 @@ from urllib.parse import urlsplit, urlunsplit
 import requests
 
 from . import layer2_claude_yaml
+from .memory_llm_fallback import (
+    OFFICIAL_ANTHROPIC_HOST,
+    deepseek_request_fields,
+    official_request_fields,
+)
 
 
 PROMPT_PATH = Path(__file__).parent / "prompts" / "recent_diary_compaction_v1.txt"
@@ -314,10 +319,17 @@ def _render_summary(memory_day: str, items: list[dict[str, Any]]) -> str:
 def _native_claude_settings(
     *, api_key: str, api_url: str, model: str, timeout_seconds: float
 ) -> SimpleNamespace | None:
-    """Return APINebula native-Claude settings for its proven YAML transport."""
+    """Return native-Claude settings (APINebula or the official API) for the YAML transport.
+
+    The official API cannot force a tool on newer models, so official Claude
+    goes this way too.
+    """
 
     parsed = urlsplit(api_url)
-    if not model.casefold().startswith("claude-") or parsed.hostname != "apinebula.ai":
+    if (
+        not model.casefold().startswith("claude-")
+        or parsed.hostname not in layer2_claude_yaml.NATIVE_CLAUDE_HOSTS
+    ):
         return None
     path = parsed.path.rstrip("/")
     if path.endswith("/chat/completions"):
@@ -329,7 +341,7 @@ def _native_claude_settings(
         base_url=base_url,
         model=model,
         temperature=0.0,
-        max_output_tokens=5000,
+        max_output_tokens=16000 if parsed.hostname == OFFICIAL_ANTHROPIC_HOST else 5000,
         timeout_seconds=timeout_seconds,
     )
 
@@ -440,9 +452,10 @@ def request_compaction(
     *,
     memory_day: str,
     diary_text: str,
-    api_key: str,
+    api_key: str | None,
     api_url: str,
     model: str,
+    proxy_url: str | None = None,
     timeout_seconds: float = 180.0,
     max_attempts: int = 2,
     diagnostic_output_dir: str | Path | None = None,
@@ -450,7 +463,7 @@ def request_compaction(
     """Call the configured diary API without logging credentials or raw payloads."""
 
     date.fromisoformat(memory_day)
-    if not api_key.strip():
+    if not api_key or not api_key.strip():
         raise RecentDiaryCompactionError("api_key_missing")
     system_prompt = PROMPT_PATH.read_text(encoding="utf-8").strip()
     user_prompt = (
@@ -481,6 +494,11 @@ def request_compaction(
         "Content-Type": "application/json",
         "Authorization": f"Bearer {api_key}",
     }
+    payload.update(deepseek_request_fields(model, api_url))
+    payload = official_request_fields(payload, api_url)
+    request_options = {}
+    if proxy_url:
+        request_options["proxies"] = {"http": proxy_url, "https": proxy_url}
     retryable_statuses = {408, 429, 500, 502, 503, 504}
     native_settings = _native_claude_settings(
         api_key=api_key,
@@ -529,6 +547,7 @@ def request_compaction(
                 json=request_payload,
                 timeout=(20, timeout_seconds),
                 stream=True,
+                **request_options,
             )
             if response.status_code >= 400:
                 failures.append(f"attempt_{attempt}:http_{response.status_code}")

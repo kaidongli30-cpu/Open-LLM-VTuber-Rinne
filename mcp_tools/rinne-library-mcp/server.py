@@ -6,6 +6,7 @@ import base64
 import logging
 import os
 import sys
+import time
 from pathlib import Path
 
 # The MCP stdio protocol owns stdout.  Keep diagnostics on stderr.
@@ -223,12 +224,21 @@ def library_read_video_analysis(
 
 
 if __name__ == "__main__":
+    dependency_started = time.perf_counter()
+    logger.info("Preparing local filename semantic dependencies before stdio")
     try:
         FILENAME_SEARCH.prepare_dependencies()
     except Exception as exc:
         logger.warning(
             "Filename semantic dependencies unavailable: %s; keyword search remains available",
             type(exc).__name__,
+        )
+    else:
+        logger.info("Local filename semantic dependencies ready")
+    finally:
+        logger.info(
+            "Local filename dependency preparation took %.3f seconds",
+            time.perf_counter() - dependency_started,
         )
     logger.info(
         "Starting Rinne library MCP server at %s",

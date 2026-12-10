@@ -6,6 +6,7 @@ from .system import SystemConfig
 from .character import CharacterConfig
 from .live import LiveConfig
 from .i18n import I18nMixin, Description
+from ..media_naming.config import MediaNamingConfig
 
 
 class Config(I18nMixin, BaseModel):
@@ -16,6 +17,7 @@ class Config(I18nMixin, BaseModel):
     system_config: SystemConfig = Field(default=None, alias="system_config")
     character_config: CharacterConfig = Field(..., alias="character_config")
     live_config: LiveConfig = Field(default=LiveConfig(), alias="live_config")
+    media_naming: MediaNamingConfig = Field(default_factory=MediaNamingConfig)
 
     DESCRIPTIONS: ClassVar[Dict[str, Description]] = {
         "system_config": Description(

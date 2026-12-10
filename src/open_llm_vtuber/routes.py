@@ -10,7 +10,6 @@ from fastapi import APIRouter, WebSocket, UploadFile, File, Response, Form
 from starlette.responses import JSONResponse, FileResponse
 from starlette.websockets import WebSocketDisconnect
 from loguru import logger
-from .app_version import APP_VERSION
 from .service_context import ServiceContext
 from .rinne_renderer_profile import apply_active_rinne_emotion_map
 from .websocket_handler import WebSocketHandler
@@ -157,6 +156,13 @@ def _scan_live2d_models_from_directory() -> list[dict]:
 
 def init_app_info_routes() -> APIRouter:
     router = APIRouter()
+    try:
+        from .app_version import APP_VERSION
+    except ModuleNotFoundError as error:
+        if error.name != f"{__package__}.app_version":
+            raise
+        # The release owns this file. Private installs without it keep their routes.
+        return router
 
     @router.get("/api/rinne-app-version")
     def get_app_version() -> dict[str, str]:

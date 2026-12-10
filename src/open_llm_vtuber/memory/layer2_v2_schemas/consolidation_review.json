@@ -1,0 +1,1 @@
+{"type":"object","additionalProperties":false,"required":["rows"],"properties":{"rows":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["index","consistent","reason"],"properties":{"index":{"type":"integer","minimum":0},"consistent":{"type":"boolean"},"reason":{"type":"string","minLength":1}}}}}}

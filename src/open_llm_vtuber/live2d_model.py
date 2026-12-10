@@ -6,6 +6,38 @@ from loguru import logger
 
 _BRACKET_TAG = re.compile(r"\[([A-Za-z][A-Za-z0-9 _-]*)\]")
 
+
+_STICKER_TAG = re.compile(r"\[表情包:[^\]\r\n]*\]")
+_QQ_PROTECTED_TAG = re.compile(f"{_STICKER_TAG.pattern}|{_BRACKET_TAG.pattern}")
+
+
+def sanitize_preserving_qq_stickers(text, sanitizer):
+    """QQ keeps raw sticker markers for its private delivery boundary."""
+    from uuid import uuid4
+
+    protected = {}
+    names = None
+
+    def protect(match):
+        nonlocal names
+        shorthand = match.group(1)
+        if shorthand is not None:
+            if names is None:
+                from integrations.astrbot_plugin_rinne_private.companion_store import CompanionStore
+                from .agent_runtime.text_turn import private_qq_companion_root
+
+                names = {row["name"] for row in CompanionStore(private_qq_companion_root()).available()}
+            if shorthand not in names:
+                return match.group(0)
+        token = 'RinneSticker' + uuid4().hex
+        protected[token] = match.group(0)
+        return token
+
+    result = sanitizer(_QQ_PROTECTED_TAG.sub(protect, text))
+    for token, marker in protected.items():
+        result = result.replace(token, marker)
+    return result
+
 # This class will only prepare the payload for the live2d model
 # the process of sending the payload should be done by the caller
 # This class is **Not responsible** for sending the payload to the server
@@ -213,6 +245,7 @@ class Live2dModel:
 
         if not isinstance(target_str, str) or not target_str:
             return target_str
+        target_str = _STICKER_TAG.sub("", target_str)
         valid_tags = {str(key).casefold() for key in self.emo_map}
 
         def replace(match: re.Match[str]) -> str:

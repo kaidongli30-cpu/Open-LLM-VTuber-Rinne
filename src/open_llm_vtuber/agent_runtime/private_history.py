@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import json
+import os
+import copy
+from contextlib import contextmanager
+from uuid import uuid4
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from loguru import logger
 
-from ..chat_history_manager import create_new_history, update_metadate
+from ..chat_history_manager import create_new_history, update_metadate, _get_safe_history_path
 from ..data_paths import character_history_root
 
 
@@ -19,6 +23,31 @@ PRIVATE_HISTORY_VERSION = 1
 
 def _now_iso() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+@contextmanager
+def _history_file_lock(path: Path):
+    """Independent cross-process lock for proactive history transactions."""
+    lock_path = path.with_name(path.name + ".proactive.lock")
+    with lock_path.open("a+b") as stream:
+        if stream.tell() == 0:
+            stream.write(b"0")
+            stream.flush()
+        stream.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(stream.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            stream.seek(0)
+            if os.name == "nt":
+                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
 
 
 class PrivateHistorySessionManager:
@@ -64,7 +93,7 @@ class PrivateHistorySessionManager:
                 return path.stem
         return ""
 
-    def ensure_open(self) -> str:
+    def ensure_open(self, *, atomic: bool = False) -> str:
         """Create a QQ history lazily when the first `over` is submitted."""
 
         current = self.history_uid
@@ -73,6 +102,28 @@ class PrivateHistorySessionManager:
         conf_uid = self.conf_uid
         if not conf_uid:
             raise RuntimeError("private QQ history has no character conf_uid")
+        if atomic:
+            history_uid = f"{datetime.now().strftime('%Y-%m-%d_%H-%M-%S')}_{uuid4().hex}"
+            path = Path(_get_safe_history_path(conf_uid, history_uid))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_name(path.name + "." + uuid4().hex + ".tmp")
+            now = _now_iso()
+            payload = [{
+                "role": "metadata", "timestamp": now,
+                "source_channel": PRIVATE_HISTORY_CHANNEL,
+                "session_version": PRIVATE_HISTORY_VERSION,
+                "session_status": "open", "started_at": now,
+            }]
+            try:
+                with temporary.open("x", encoding="utf-8", newline="") as stream:
+                    json.dump(payload, stream, ensure_ascii=False, indent=2)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(temporary, path)
+            finally:
+                temporary.unlink(missing_ok=True)
+            self._context.history_uid = history_uid
+            return history_uid
         history_uid = create_new_history(conf_uid)
         if not history_uid:
             raise RuntimeError("private QQ history could not be created")
@@ -90,6 +141,75 @@ class PrivateHistorySessionManager:
         self._context.history_uid = history_uid
         logger.info("[私人QQ桥接] 已开始新的 QQ 聊天记录")
         return history_uid
+
+    def commit_assistant(self, raw_text: str, *, draft_id: str) -> None:
+        """Publish one proactive reply atomically; corrupt history is never reset."""
+        agent = getattr(self._context, "agent_engine", None)
+        if not callable(getattr(agent, "_add_message", None)):
+            raise RuntimeError("private QQ assistant memory is unavailable")
+        previous_uid = self.history_uid
+        history_uid = self.ensure_open(atomic=True)
+        path = Path(_get_safe_history_path(self.conf_uid, history_uid))
+        temporary = path.with_name(path.name + "." + uuid4().hex + ".tmp")
+        snapshot = {
+            key: copy.deepcopy(getattr(agent, key))
+            for key in ("_memory", "_last_ai_message_texts")
+            if hasattr(agent, key)
+        }
+        missing = object()
+        old_metadata = getattr(agent, "_active_scene_metadata", missing)
+        try:
+            with _history_file_lock(path):
+                original = path.read_bytes()
+                payload = json.loads(original.decode("utf-8"))
+                if (not isinstance(payload, list) or not payload
+                        or not isinstance(payload[0], dict)
+                        or payload[0].get("role") != "metadata"
+                        or any(not isinstance(row, dict) for row in payload)):
+                    raise RuntimeError("invalid private QQ history")
+                if any(row.get("qq_proactive_draft_id") == draft_id for row in payload):
+                    return
+                config = self._context.character_config
+                item = {
+                    "role": "ai", "timestamp": _now_iso(), "content": raw_text,
+                    "qq_proactive_draft_id": draft_id,
+                }
+                for key, source in (("name", "character_name"), ("avatar", "avatar")):
+                    value = getattr(config, source, None)
+                    if value is not None:
+                        item[key] = value
+                payload.append(item)
+                # A private QQ context prevents sticker sanitization from losing
+                # the marker; no shared scene state is prepared or updated.
+                agent._active_scene_metadata = {"source_channel": "qq"}
+                agent._add_message(raw_text, "assistant")
+                with temporary.open("x", encoding="utf-8", newline="") as stream:
+                    json.dump(payload, stream, ensure_ascii=False, indent=2)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                if path.read_bytes() != original:
+                    raise RuntimeError("private QQ history changed concurrently")
+                os.replace(temporary, path)
+        except BaseException:
+            for key, value in snapshot.items():
+                setattr(agent, key, value)
+            if not previous_uid:
+                # Only this newly-created empty session may be removed.
+                try:
+                    data = json.loads(path.read_text(encoding="utf-8"))
+                    if len(data) == 1 and data[0].get("role") == "metadata":
+                        path.unlink()
+                        self._context.history_uid = ""
+                except (OSError, ValueError, TypeError, AttributeError):
+                    pass
+            raise
+        finally:
+            if old_metadata is missing:
+                if hasattr(agent, "_active_scene_metadata"):
+                    delattr(agent, "_active_scene_metadata")
+            else:
+                agent._active_scene_metadata = old_metadata
+            temporary.unlink(missing_ok=True)
 
     def close(self, *, reason: str) -> bool:
         """Seal the current JSON; the next submitted turn opens a new one."""

@@ -1,6 +1,6 @@
 # config_manager/character.py
 from pydantic import Field, field_validator
-from typing import Dict, ClassVar
+from typing import Dict, ClassVar, Literal
 from .i18n import I18nMixin, Description
 from .asr import ASRConfig
 from .tts import TTSConfig
@@ -8,9 +8,23 @@ from .vad import VADConfig
 from .tts_preprocessor import TTSPreprocessorConfig
 from .daily_child_event import DailyChildEventGenerationConfig
 from .layer2_memory import Layer2MemoryGenerationConfig
+from .memory_models import MemoryModelsConfig
 from .today_summary import TodaySummaryConfig
 
 from .agent import AgentConfig
+
+
+class DiaryGenerationConfig(I18nMixin):
+    """Select the writer used to produce the manually approved diary draft."""
+
+    pipeline: Literal["legacy", "deepseek_three_step"] = "legacy"
+
+    DESCRIPTIONS: ClassVar[Dict[str, Description]] = {
+        "pipeline": Description(
+            en="Diary draft pipeline (approval is required in both modes)",
+            zh="日记初稿流程（两种模式都需要批准）",
+        ),
+    }
 
 
 class CharacterConfig(I18nMixin):
@@ -23,6 +37,9 @@ class CharacterConfig(I18nMixin):
     human_name: str = Field(default="Human", alias="human_name")
     avatar: str = Field(default="", alias="avatar")
     persona_prompt: str = Field(..., alias="persona_prompt")
+    diary_generation: DiaryGenerationConfig = Field(
+        default_factory=DiaryGenerationConfig
+    )
     daily_child_event_generation: DailyChildEventGenerationConfig = Field(
         default_factory=DailyChildEventGenerationConfig,
         alias="daily_child_event_generation",
@@ -30,6 +47,10 @@ class CharacterConfig(I18nMixin):
     layer2_memory_generation: Layer2MemoryGenerationConfig = Field(
         default_factory=Layer2MemoryGenerationConfig,
         alias="layer2_memory_generation",
+    )
+    memory_models: MemoryModelsConfig = Field(
+        default_factory=MemoryModelsConfig,
+        alias="memory_models",
     )
     agent_config: AgentConfig = Field(..., alias="agent_config")
     today_summary: TodaySummaryConfig = Field(default_factory=TodaySummaryConfig)
@@ -57,6 +78,9 @@ class CharacterConfig(I18nMixin):
         "persona_prompt": Description(
             en="Persona prompt. The persona of your character.", zh="角色人设提示词"
         ),
+        "diary_generation": Description(
+            en="Diary draft generation settings", zh="日记初稿生成设置"
+        ),
         "daily_child_event_generation": Description(
             en="Independent diary-to-child-event model configuration",
             zh="独立的日记到子事件模型配置",
@@ -64,6 +88,10 @@ class CharacterConfig(I18nMixin):
         "layer2_memory_generation": Description(
             en="Daily Layer-2 user-background update and injection settings",
             zh="每日第二层用户背景更新与注入配置",
+        ),
+        "memory_models": Description(
+            en="Optional own models for the diary, compaction, Layer 2 and events",
+            zh="日记、日记压缩、个人背景、每日事件各自可选的模型",
         ),
         "agent_config": Description(
             en="Configuration for the conversation agent", zh="对话代理配置"

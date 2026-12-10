@@ -3,6 +3,7 @@ import json
 import os
 import requests  #修复联网功能
 import datetime
+from time import perf_counter
 from loguru import logger
 from typing import (
     Dict,
@@ -13,10 +14,15 @@ from typing import (
     AsyncIterator,
 )
 
+from .web_search import (
+    DeepSeekSearchSettings, DeepSeekSearchError, deepseek_search_endpoint,
+    run_deepseek_search, format_deepseek_results, search_result_count,
+)
 from .types import ToolCallObject
 from .mcp_client import MCPClient
 from .tool_manager import ToolManager
-from ..privacy_logging import mapping_log_fields, text_log_fields
+from ..privacy_logging import mapping_log_fields
+from ..usage_today import record_extra_usage
 from ..ra3_teaching import RA3_MUTATIONS, teaching_match_id, teaching_tool_rejection
 from ..video_analysis import (
     MediaAnalyzerSettings,
@@ -40,10 +46,14 @@ class ToolExecutor:
         tool_manager: ToolManager,
         bocha_api_key: str = "",
         media_settings: MediaAnalyzerSettings | None = None,
+        deepseek_search: DeepSeekSearchSettings | None = None,
+        web_search_provider: str = "deepseek",
     ):
         self._mcp_client = mcp_client
         self._tool_manager = tool_manager
         self._bocha_api_key = str(bocha_api_key or "").strip()
+        self._deepseek_search = deepseek_search
+        self._web_search_provider = web_search_provider
         self._media_settings = media_settings
         self._media_user_input: str | None = None
 
@@ -355,6 +365,16 @@ class ToolExecutor:
             llm_formatted_content = text_content  # Default to text content for LLM
 
             if content_items:
+                # The first item is only a status summary, not the whole result.
+                # Leave the dedicated video-analysis path unchanged.
+                if tool_name != "library_read_video_analysis":
+                    all_text = [
+                        item["text"] for item in content_items
+                        if item.get("type") == "text" and isinstance(item.get("text"), str)
+                    ]
+                    if all_text:
+                        text_content = "\n".join(all_text)
+                        status_content = llm_formatted_content = text_content
                 image_items = [
                     item for item in content_items if item.get("type") == "image"
                 ]
@@ -367,10 +387,16 @@ class ToolExecutor:
                     if caller_mode == "Claude":
                         # Format for Claude: list of blocks
                         claude_blocks = []
-                        if text_content:
+                        if text_content and not any(
+                            item.get("type") == "text" for item in content_items
+                        ):
                             claude_blocks.append({"type": "text", "text": text_content})
                         for item in content_items:
-                            if (
+                            if item.get("type") == "text":
+                                claude_blocks.append(
+                                    {"type": "text", "text": item.get("text", "")}
+                                )
+                            elif (
                                 item.get("type") == "image"
                                 and "data" in item
                                 and "mimeType" in item
@@ -472,6 +498,81 @@ class ToolExecutor:
                 pass
         return f"Tool '{tool_name}' executed successfully."
 
+    @staticmethod
+    def _search_result(is_error: bool, text: str):
+        return is_error, text, {}, [{"type": "text", "text": text}]
+
+    def _run_bocha_search(self, key: str, query: str, count: int):
+        started = perf_counter()
+        status, result_count = "服务暂时出错", 0
+        try:
+            response = requests.post(
+                "https://api.bochaai.com/v1/web-search",
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
+                json={"query": query, "count": count, "page": 1},
+                timeout=10,
+            )
+            response.raise_for_status()
+            if response.status_code == 200:
+                record_extra_usage({
+                    "time": datetime.datetime.now().astimezone().isoformat(),
+                    "provider": "bocha",
+                    "purpose": "web_search",
+                    "calls": 1,
+                })
+            items = response.json().get("data", {}).get("webPages", {}).get("value", [])[:count]
+            result_count = len(items)
+            text = "".join(
+                f"{index}. {item.get('name', '无标题')}\n"
+                f"   {item.get('snippet', '无内容')}\n   链接: {item.get('url', '')}\n\n"
+                for index, item in enumerate(items, 1)
+            ) or "没有找到相关结果。"
+            status = "ok" if items else "empty"
+            return self._search_result(False, text)
+        except Exception as exc:
+            # Never expose request/response text: it may echo credentials or query.
+            status = type(exc).__name__
+            return self._search_result(True, f"博查搜索失败: {status}")
+        finally:
+            logger.info(
+                "[联网搜索] provider=bocha status={} result_count={} elapsed_ms={}",
+                status, result_count, round((perf_counter() - started) * 1000),
+            )
+
+    async def _run_web_search(self, tool_input):
+        args = tool_input if isinstance(tool_input, dict) else {}
+        query = next(
+            (str(args.get(key) or "").strip() for key in ("query", "q", "search_query")
+             if str(args.get(key) or "").strip()), "",
+        )
+        requested_count = args.get("max_results", args.get("count", 5))
+        count = search_result_count(requested_count)
+        bocha_key, credential_source = self._resolve_bocha_api_key()
+        settings = self._deepseek_search
+        if (self._web_search_provider == "deepseek" and settings is not None
+                and deepseek_search_endpoint(settings.base_url)):
+            try:
+                items = await asyncio.to_thread(run_deepseek_search, settings, query, count)
+                return self._search_result(False, format_deepseek_results(items))
+            except DeepSeekSearchError as exc:
+                if not bocha_key:
+                    return self._search_result(True, f"联网搜索失败：DeepSeek {exc.reason}。")
+                logger.info("[联网搜索] fallback=bocha reason={}", exc.reason)
+        if bocha_key:
+            logger.info("博查搜索凭据已加载：source={}", credential_source)
+            try:
+                bocha_count = int(requested_count)
+            except (ValueError, TypeError, OverflowError):
+                bocha_count = 5
+            return await asyncio.to_thread(
+                self._run_bocha_search, bocha_key, query, bocha_count
+            )
+        return self._search_result(
+            True,
+            "联网搜索未配置：请在 deepseek_llm 填 DeepSeek 密钥（推荐），或在 "
+            "basic_memory_agent 填 bocha_api_key / 设置 BOCHA_API_KEY 环境变量。",
+        )
+
     async def run_single_tool(
         self, tool_name: str, tool_id: str, tool_input: Any
     ) -> tuple[bool, str, Dict[str, Any], List[Dict[str, Any]]]:
@@ -495,72 +596,8 @@ class ToolExecutor:
                 tool_name,
             )
 
-        # ========== 博查 Web Search 专用处理 ==========
         if tool_name == "search":
-            bocha_api_key, credential_source = self._resolve_bocha_api_key()
-            if not bocha_api_key:
-                error_msg = (
-                    "博查搜索未配置：请在私有 conf.yaml 的 basic_memory_agent 下"
-                    "填写 bocha_api_key，或设置 BOCHA_API_KEY 环境变量。"
-                )
-                logger.error("博查搜索未配置 API Key")
-                return True, error_msg, {}, [{"type": "text", "text": error_msg}]
-            logger.info("博查搜索凭据已加载：source={}", credential_source)
-
-            #获取参数
-            args = tool_input if isinstance(tool_input, dict) else {}
-            query = next(
-                (
-                    str(args.get(key) or "").strip()
-                    for key in ("query", "q", "search_query")
-                    if str(args.get(key) or "").strip()
-                ),
-                "",
-            )
-            max_results = int(args.get("max_results", args.get("count", 5)))
-
-            logger.info("使用博查 Web Search 搜索: {}", text_log_fields(query))
-
-            #构建请求
-            url = "https://api.bochaai.com/v1/web-search"
-            headers = {
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {bocha_api_key}"
-            }
-            payload = {
-                "query": query,
-                "count": max_results,
-                "page": 1
-            }
-
-            try:
-                response = requests.post(url, headers=headers, json=payload, timeout=10)
-                response.raise_for_status()
-                data = response.json()
-
-                #解析结果
-                results_text = ""
-                items = data.get("data", {}).get("webPages", {}).get("value", [])
-                logger.info("博查搜索响应: result_count={}", len(items))
-                for i, item in enumerate(items[:max_results], 1):
-                    title = item.get("name", "无标题")
-                    snippet = item.get("snippet", "无内容")
-                    link = item.get("url", "")
-                    results_text += f"{i}. {title}\n   {snippet}\n   链接: {link}\n\n"
-
-                if not results_text:
-                    results_text = "没有找到相关结果。"
-
-                # 返回成功
-                return False, results_text, {}, [{"type": "text", "text": results_text}]
-
-            except Exception as e:
-                error_msg = f"博查搜索失败: {str(e)}"
-                logger.error("博查搜索失败: {}", type(e).__name__)
-                return True, error_msg, {}, [{"type": "text", "text": error_msg}]
-
-        # ========== 博查搜索处理结束 ==========
-
+            return await self._run_web_search(tool_input)
 
         tool_info = self._tool_manager.get_tool(tool_name)
 

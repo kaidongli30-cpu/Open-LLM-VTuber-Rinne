@@ -1,0 +1,2 @@
+# Request hashes depend on the exact UTF-8 bytes of the research prompts.
+*.txt -text

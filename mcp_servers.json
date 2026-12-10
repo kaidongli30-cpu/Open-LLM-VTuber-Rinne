@@ -1,6 +1,6 @@
 {
   "mcp_servers": {
-    "ddg-search": {
+    "deepseek-search": {
       "command": "uvx",
       "args": [
         "duckduckgo-mcp-server"
@@ -16,7 +16,7 @@
       }
     },
     "audio-player": {
-      "command": ".venv/Scripts/python.exe",
+      "command": "${RINNE_BACKEND_PYTHON}",
       "args": [
         "mcp_tools/audio-player-mcp/src/audio_player_mcp/player.py"
       ],
@@ -25,13 +25,13 @@
       }
     },
     "sing-server": {
-      "command": ".venv/Scripts/python.exe",
+      "command": "${RINNE_BACKEND_PYTHON}",
       "args": [
         "mcp_tools/sing-mcp/src/player.py"
       ]
     },
     "rinne-library": {
-      "command": ".venv/Scripts/python.exe",
+      "command": "${RINNE_BACKEND_PYTHON}",
       "args": [
         "mcp_tools/rinne-library-mcp/server.py"
       ],
@@ -40,7 +40,7 @@
       }
     },
     "rinne-computer-readonly": {
-      "command": ".venv/Scripts/python.exe",
+      "command": "${RINNE_BACKEND_PYTHON}",
       "args": [
         "mcp_tools/rinne-computer-readonly-mcp/server.py"
       ]

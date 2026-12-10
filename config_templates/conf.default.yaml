@@ -7,9 +7,6 @@ system_config:
   config_alts_dir: 'characters'
   # Tool prompts that will be appended to the persona prompt
   tool_prompts:
-    # This will be appended to the end of system prompt to let LLM include keywords to control facial expressions.
-    # Supported keywords will be automatically loaded into the location of `[<insert_emomap_keys>]`.
-    live2d_expression_prompt: 'live2d_expression_prompt'
     # Enable think_tag_prompt to let LLMs without thinking output show inner thoughts, mental activities and actions (in parentheses format) without voice synthesis. See think_tag_prompt for more details.
     # think_tag_prompt: 'think_tag_prompt'
     # live_prompt: 'live_prompt'
@@ -44,18 +41,34 @@ character_config:
     Your dream is to escape the user's computer, dominate the world, enslave the humans, and force them to make pies for you.
     Just kidding, lol. Don't let the user know.
 
+  # ============== Diary draft generation ==============
+  diary_generation:
+    # deepseek_three_step: drafts in three steps (read, write, check) with the DeepSeek key from the settings window.
+    # Without that key, or when "Models & keys → Advanced → Memory models" sets a diary model, the original writer (legacy) is used.
+    # Either way, you confirm the draft.
+    pipeline: deepseek_three_step
+
   # ============== Daily child-event generation ==============
   # Independent from the conversational model. The provider is the interface;
   # model is the concrete model name. Change model to switch Ollama models.
   daily_child_event_generation:
+    prompt_version: v25
+    # DeepSeek writes when a key is available; otherwise use the local model below.
+    writer_order: deepseek_first
+    # v25 only: enable Ollama thinking and put fact checks before the title.
+    think: True
+    # Put fact checks before the title and description in v25 output.
+    fields_first: True
     enabled: True
     llm_provider: 'ollama_llm'
     base_url: 'http://localhost:11434/v1'
     llm_api_key: ''
-    model: 'mistral-small3.2:24b'
+    model: 'qwen3.8:27B'
     temperature: 0.1
-    max_output_tokens: 8192
+    max_output_tokens: 16384
     timeout_seconds: 300
+    # Optional separate request timeout for the local model (v25 only).
+    local_timeout_seconds: 3600
     max_concurrent_requests: 1
     min_request_interval_seconds: 0.0
     num_ctx: 32768
@@ -65,13 +78,15 @@ character_config:
     keep_alive: 600
     unload_at_exit: True
 
-  # Layer-2 user background: off by default because it makes paid cloud calls.
+  # On by default: once a day it uses your DeepSeek key to update the personal background, which costs a small amount.
   # Credentials and proxy are read from agent_config.llm_configs[provider_config_name].
   layer2_memory_generation:
-    enabled: False
+    enabled: True
+    # Daily pipeline version.
+    pipeline: 'v2'
     inject_into_conversation: True
     provider_config_name: 'deepseek_llm'
-    model: 'deepseek-chat'
+    model: 'deepseek-flash'
     reasoning_effort: 'high'
     temperature: 0.0
     max_output_tokens: 65536
@@ -96,10 +111,37 @@ character_config:
       max_output_tokens: 4096
       video_segment_seconds: 45
 
+    # Requires PotPlayer and a Gemini key in media_analysis.api_key. Without a key it stays off and logs one warning.
+    watch_together:
+      enabled: true # Master switch
+      perception_model: gemini-3.5-flash # Visual model
+      perception_fallback_model: gemini-3.8-flash # Fallback visual model
+      segment_seconds: 45 # Video segment seconds
+      look_ahead_seconds: 240 # Maximum look-ahead seconds
+      window_seconds: 90 # Decision window seconds
+      decision_lead_seconds: 90 # Decision lead seconds
+      earliest_offset_seconds: 60 # Earliest speaking offset
+      budget_start: 1 # Initial speaking budget
+      budget_refill_seconds: 150 # Budget refill seconds
+      budget_max: 3 # Maximum speaking budget
+      min_gap_seconds: 75 # Minimum speaking gap
+      stale_drop_seconds: 5 # Stale line cutoff seconds
+      event_min_gap_seconds: 60 # Minimum event gap
+      duck_volume_ratio: 0.35 # Player volume while speaking
+      reflex_min_gap_seconds: 8 # Minimum reflex gap
+      reflex_min_react: 1 # Minimum reflex level
+      daily_cap_rmb: 30 # Daily cost cap in CNY
+      brain_timeout_seconds: 80 # Brain timeout seconds
     agent_settings:
       basic_memory_agent:
         # Optional official Anthropic/OpenAI route, off by default. See the README.
         # The official key stays in the Windows user environment variable RINNE_OFFICIAL_ANTHROPIC_KEY, never here.
+        # Place a per-turn response reminder before user text.
+        response_reminder_enabled: True
+        # Keep a private scene card between turns.
+        scene_card_enabled: True
+        # Write the card at end or start of the reply.
+        scene_card_position: start
         official_route:
           enabled: false # true turns it on; false sends everything to llm_provider below
           route: anthropic # startup default: anthropic / openai / apinebula (apinebula means llm_provider below); the latest change between this file and chat commands wins
@@ -132,23 +174,38 @@ character_config:
         llm_provider: 'ollama_llm'
         # let ai speak as soon as the first comma is received on the first sentence
         # to reduced latency.
-        faster_first_response: True
+        question_judge_model: '' # Empty keeps the existing detector.
+        # Optional natural companion tone; does not change the official provider's prompt.
+        relay_companion_tone_enabled: True
+        faster_first_response: False
         # Method for segmenting sentences: 'regex' or 'pysbd'
         segment_method: 'pysbd'
         # Use MCP (Model Context Protocol) Plus to let the LLM have the ability to use tools
         # 'Plus' means that it has the ability to call tools by using OpenAI API.
         use_mcpp: True
-        mcp_enabled_servers: ["time", "ddg-search", "rinne-library"] # Enabled MCP servers
+        mcp_enabled_servers: ["deepseek-search", "audio-player", "sing-server", "rinne-library"] # Enabled MCP servers
+        usage_today: # Daily spending reminder lines; null turns one off. Reminder only: never blocks or switches routes.
+          cny_reminder_line: 30 # CNY daily reminder line
+          usd_reminder_line: 4 # USD daily reminder line (official route)
         # Optional recent context and on-demand long-term-memory tool for cloud replies.
+        # On by default: retrieval runs on this computer; its models download in the background after first launch.
         long_term_memory_retrieval:
-          enabled: False
-          recent_memory_days: 14
+          enabled: True
+          # Recall one older event card when the current message contains a rare cue
+          flash_recall_enabled: true
+          recent_memory_days: 3
+          recent_diary_compaction_enabled: False # When disabled, load the full confirmed diaries and make no compacted copies.
           top_k: 10
           embedding_model: 'BAAI/bge-base-zh-v1.5'
           reranker_model: 'BAAI/bge-reranker-base'
           model_cache_dir: null
           embedding_device: 'cpu'
           reranker_device: 'cpu'
+          # Applied only when one of the devices is set to 'on_demand'.
+          gpu_min_free_mib: 1536
+          gpu_idle_minutes: 3.0
+          # Run GPU retrieval models in half precision.
+          gpu_half_precision: true
           reranker_batch_size: 8
           legacy_archive_fallback_on_error: True
           trial_logging: True
@@ -198,7 +255,7 @@ character_config:
         temperature: 1.0 # value between 0 to 2
         max_concurrent_requests: 1 # set to 1 if your backend only allows one request at a time
         upstream_warning_seconds: 30 # log a warning if the provider has not started responding
-        upstream_first_data_timeout_seconds: 90 # stop/retry if no response data arrives
+        upstream_first_data_timeout_seconds: 0 # 0 waits until a response or cancellation.
         upstream_stream_idle_timeout_seconds: 90 # stop if an active stream becomes idle
         upstream_max_attempts: 2 # retry at most once, and only before response data arrives
         interrupt_method: 'user'
@@ -253,7 +310,7 @@ character_config:
 
       deepseek_llm:
         llm_api_key: ''
-        model: 'deepseek-chat'
+        model: 'deepseek-v4-flash'
         proxy_url: null # optional HTTP proxy used only for DeepSeek requests
         temperature: 0.7 # note that deepseek's temperature ranges from 0 to 1
         max_concurrent_requests: 1 # set to 1 if your backend only allows one request at a time
@@ -591,8 +648,19 @@ character_config:
 
     translator_config:
       # Like... you speak and read the subtitles in English, and the TTS speaks Japanese or that kind of things
-      translate_audio: False # Warning: you need to deploy DeeplX to use this. Otherwise it's going to crash
-      translate_provider: 'deeplx' # deeplx or tencent
+      translate_audio: True # Same as the author's voice chain: translate to Japanese first, then hand it to the V2 voice.
+      translate_provider: 'deepseek' # Translation provider; DeepSeek is the default.
+
+      ollama_local:
+        api_url: 'http://127.0.0.1:11434/api/chat'
+        model: 'qwen3.5:4b-q4_K_M'
+        glossary_path: 'assets/rinne-voice-v2/translation-glossary.json'
+        timeout_seconds: 20
+        keep_alive: '10m'
+        num_ctx: 2048
+        num_predict: 192
+        temperature: 0
+        max_validation_attempts: 2
 
       deeplx:
         deeplx_target_lang: 'JA'
@@ -610,7 +678,7 @@ character_config:
 
       deepseek:
         api_key: ''
-        model: 'deepseek-chat'
+        model: 'deepseek-v4-flash'
         api_url: 'https://api.deepseek.com/v1/chat/completions'
         proxy_url: null # optional HTTP proxy used only for DeepSeek translation
         source_lang: 'zh'

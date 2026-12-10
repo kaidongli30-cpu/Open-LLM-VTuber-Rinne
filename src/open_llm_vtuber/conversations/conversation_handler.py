@@ -20,6 +20,7 @@ from .proactive_screen_observation import (
 from .single_conversation import process_single_conversation
 from .conversation_utils import EMOJI_LIST
 from .types import GroupConversationState
+from ..watch_together import hooks as watch_hooks
 from prompts import prompt_loader
 
 
@@ -113,6 +114,11 @@ async def handle_conversation_trigger(
     request_received_at = datetime.now().astimezone().isoformat()
     metadata = None
 
+    if msg_type == "ai-speak-signal" and watch_hooks.watching(client_uid):
+        # MON-98: while watching, only the watch mode decides when she speaks.
+        logger.info("[陪看] 陪看中，忽略桌宠空闲时的主动说话信号")
+        return
+
     if msg_type == "ai-speak-signal":
         try:
             # Get proactive speak prompt from config
@@ -143,6 +149,17 @@ async def handle_conversation_trigger(
                 }
             )
         )
+    elif msg_type == "watch-together-turn":
+        # MON-98: a normal chat turn started by the program (the line when
+        # “陪看” is ticked, or the daily-cap line). Not proactive: it keeps
+        # Layer 2, diaries and the route menu. The prompt text stays out of
+        # the chat history and the context; her reply is stored as usual.
+        user_input = data.get("text", "")
+        metadata = {
+            "skip_memory": True,
+            "skip_history": True,
+            "program_turn": data.get("kind", "watch_together"),
+        }
     elif msg_type == "text-input":
         user_input = data.get("text", "")
     else:  # mic-audio-end
@@ -152,6 +169,13 @@ async def handle_conversation_trigger(
     metadata = dict(metadata or {})
     metadata["_request_received_perf"] = request_received_perf
     metadata["_request_received_at"] = request_received_at
+    if msg_type in ("text-input", "mic-audio-end"):
+        # The user is talking: the watch mode stops any pending decision and adds
+        # the hidden “一起看” record to this turn while a session runs.
+        watch_hooks.user_spoke(client_uid)
+        watch_blocks = watch_hooks.chat_blocks(client_uid)
+        if watch_blocks:
+            metadata["watch_together_context"] = watch_blocks
 
     images = data.get("images")
     for image in images or []:
@@ -256,11 +280,16 @@ async def handle_individual_interrupt(
 ):
     if client_uid in current_conversation_tasks:
         task = current_conversation_tasks[client_uid]
+        # MON-98: a watch line records what the user heard itself (before the
+        # cancel), so the agent's last reply and the history stay untouched.
+        watch_line = watch_hooks.interrupted(client_uid, task, heard_response)
         if task and not task.done():
             setattr(task, "_rinne_interrupting", True)
             task.cancel()
             logger.info("🛑 Conversation task was successfully interrupted")
             await _wait_for_cancelled_conversation(task)
+        if watch_line:
+            return
 
         try:
             context.agent_engine.handle_interrupt(heard_response)

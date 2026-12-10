@@ -1,0 +1,44 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "decisions"
+  ],
+  "properties": {
+    "decisions": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 10,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "memory_id",
+          "kind",
+          "decision",
+          "reason"
+        ],
+        "properties": {
+          "memory_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["大日子", "大事难关", "出门心意", "心里话", "亲密", "小事"]
+          },
+          "decision": {
+            "enum": [
+              "keep",
+              "diary_only"
+            ],
+            "type": "string"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  }
+}
