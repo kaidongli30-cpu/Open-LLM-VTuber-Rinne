@@ -1,5 +1,22 @@
 # 更新日志
 
+## [3.0.1] - 2026-12-11
+
+### 相比 3.0.0 更新了什么
+
+3.0.1 还是**预发布**版本，只换客户端，后台和运行文件不变。
+
+- 修好了第一次打开时密钥框打不进字、粘贴不进的问题。
+- 装新版时凛祢要是还开着，会提示先在右下角托盘里退出她，不会再装到一半卡住。
+
+### 老用户怎样更新
+
+已经在用 3.0.0 的话，打开后会收到更新提示。第一次打开时卡在填密钥那一步的，直接下载这一版装上，会接着刚才的进度。2.x 用户照旧先别升级。
+
+### 全新安装
+
+见 [README](README.md) 的第 1～3 节：下载安装包、第一次打开、填 DeepSeek 密钥。
+
 ## [3.0.0] - 2026-12-10
 
 ### 相比 2.2.0 更新了什么
@@ -125,3 +142,4 @@
 [2.1.3]: https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne/releases/tag/rinne-app-v2.1.3
 [2.2.0]: https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne/releases/tag/rinne-app-v2.2.0
 [3.0.0]: https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.0
+[3.0.1]: https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.1

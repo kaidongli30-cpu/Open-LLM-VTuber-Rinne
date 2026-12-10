@@ -6,20 +6,21 @@
 
 | 版本 | 发布日期 | 主要变化 |
 | --- | --- | --- |
+| [3.0.1](CHANGELOG.md#301---2026-12-11) | 2026-12-11 | 预发布。修好了第一次打开时密钥框打不进字、粘贴不进的问题；只换客户端，后台和运行文件不变。 |
 | [3.0.0](CHANGELOG.md#300---2026-12-10) | 2026-12-10 | 预发布。不用再装 Git、uv、Ollama、7-Zip：装好安装包，第一次打开自动准备；只填一把 DeepSeek 密钥就能聊天、联网搜索和整理记忆；新的记忆系统、设置窗口、自动更新。 |
 | [2.2.0](CHANGELOG.md#220---2026-11-01) | 2026-11-01 | 加入 67 张 Live Mode 游戏场景背景和默认关闭的 Anthropic／OpenAI 官方通道，减少每轮模型调用，QQ 回复改成短句；客户端界面沿用上一版。 |
 | [2.1.3](CHANGELOG.md#213---2026-10-26) | 2026-10-26 | 修复新建聊天后的当天记忆、重复追问、时间标记外露和视频中断处理；客户端界面沿用上一版。 |
 | [2.1.2](CHANGELOG.md#212---2026-10-20) | 2026-10-20 | 改进旧事日期判断、资料库查找与读取反馈、重复回复和对话打断处理；修正客户端版本显示。 |
 | [2.1.1](CHANGELOG.md#211---2026-09-30) | 2026-09-30 | 修复旧版升级失败和大量误报选择框，改善设置保留、更新下载、周记月记与长期记忆。 |
 
-[查看完整更新日志](CHANGELOG.md) · [下载 3.0.0（魔搭）](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop) · [下载 3.0.0（GitHub）](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.0) · [2.x 用户请看这里](#upgrade)
+[查看完整更新日志](CHANGELOG.md) · [下载 3.0.1（魔搭）](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop) · [下载 3.0.1（GitHub）](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.1) · [2.x 用户请看这里](#upgrade)
 
 ## 1. 下载和安装
 
-3.0.0 目前是**预发布**版本，只有 Windows 10/11 64 位的安装包，大小约 0.4 GB。两个下载地址内容一样，国内一般魔搭更快：
+3.0.1 目前是**预发布**版本，只有 Windows 10/11 64 位的安装包，大小约 0.4 GB。两个下载地址内容一样，国内一般魔搭更快：
 
-- 魔搭：<https://www.modelscope.cn/models/MoneShizuka/rinne-desktop>，下载 `open-llm-vtuber-3.0.0-setup.exe`。
-- GitHub：<https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.0>。
+- 魔搭：<https://www.modelscope.cn/models/MoneShizuka/rinne-desktop>，下载 `open-llm-vtuber-3.0.1-setup.exe`。
+- GitHub：<https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.1>。
 
 双击安装即可，不需要先装别的软件。安装包没有做代码签名，Windows 可能弹出“已保护你的电脑”：点“更多信息”，再点“仍要运行”。
 
@@ -94,7 +95,7 @@
 <a id="upgrade"></a>
 ## 8. 2.x 老用户 （正在更新，我知道你很急但你先别急）
 
-先别升级。现在 2.x 的客户端不会收到 3.0.0 的更新提示，2.x 继续可用；能把你原来的聊天、日记、记忆搬过来的版本出来之后再说。
+先别升级。现在 2.x 的客户端不会收到新版的更新提示，2.x 继续可用；能把你原来的聊天、日记、记忆搬过来的版本出来之后再说。
 
 ## 9. 常见问题
 
