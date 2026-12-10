@@ -217,6 +217,13 @@ character_config:
 
     现在，请完全沉浸在园神凛祢的角色中，开始与我对话吧！
 
+  # ============== 日记初稿生成 ==============
+  diary_generation:
+    # deepseek_three_step：用设置窗口里那把 DeepSeek 密钥，分读、写、检查三步写初稿。
+    # 没有这把密钥，或在「模型与密钥 → 高级 → 记忆系统模型」里给日记填了模型时，用原来的写法（legacy）。
+    # 两种写法写出的初稿都要你确认。
+    pipeline: deepseek_three_step
+
   # ============== 每日子事件生成 ==============
   # 默认用设置窗口里那把 DeepSeek 密钥；想单独用别的接口或密钥，在这里填。
   daily_child_event_generation:
@@ -237,6 +244,8 @@ character_config:
   # 密钥与代理从 agent_config.llm_configs[provider_config_name] 读取。
   layer2_memory_generation:
     enabled: True
+    # 每日更新版本。
+    pipeline: 'v2'
     inject_into_conversation: True
     provider_config_name: 'deepseek_llm'
     model: 'deepseek-flash'
@@ -310,6 +319,7 @@ character_config:
         long_term_memory_retrieval:
           enabled: True
           recent_memory_days: 3
+          recent_diary_compaction_enabled: False # 关闭时直接读确认过的日记全文，不另做压缩版。
           top_k: 10
           embedding_model: 'BAAI/bge-base-zh-v1.5'
           reranker_model: 'BAAI/bge-reranker-base'
