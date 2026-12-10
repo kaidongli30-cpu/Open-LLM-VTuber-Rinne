@@ -1345,6 +1345,37 @@ def run_update(
     return _apply_plan(plan)
 
 
+def _old_client_handoff(args: argparse.Namespace) -> int | None:
+    """Leave the source folder alone when an old client asks for 3.0.0 or later.
+
+    From 3.0.0 the app is an installer that carries its own backend and can
+    import this folder, so updating it in place would only change the data to
+    be imported.  Old desktop clients feed this script through standard input
+    and expect a plan with this shape before their download page opens.
+    """
+
+    match = APP_RELEASE_TAG.fullmatch(args.release or "")
+    if (
+        sys.argv[0] != "-"
+        or not (args.plan_json or args.apply)
+        or match is None
+        or tuple(map(int, match.groups())) < (3, 0, 0)
+    ):
+        return None
+    message = "新版是免安装版，旧文件夹不用更新"
+    if args.plan_json:
+        plan = {
+            "message": message,
+            "conflicts": [],
+            "snapshot": "0" * 64,
+            "target": "0" * 40,
+        }
+        print(json.dumps(plan, ensure_ascii=False))
+    else:
+        print(message)
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="安全更新凛祢并保留本机 conf.yaml")
     parser.add_argument("--apply", action="store_true", help="备份配置后执行更新")
@@ -1358,6 +1389,9 @@ def main() -> int:
         "--release", help="只更新到此正式后端版本，例如 rinne-app-v1.2.2"
     )
     args = parser.parse_args()
+    handed_over = _old_client_handoff(args)
+    if handed_over is not None:
+        return handed_over
     try:
         if args.plan_json:
             print(
