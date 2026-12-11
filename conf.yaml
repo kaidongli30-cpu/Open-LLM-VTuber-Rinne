@@ -32,7 +32,7 @@ character_config:
   live2d_model_name: 'rinne' # 导入游戏资源后由本地渲染器显示
   character_name: 'SonogamiRinne'
   avatar: 'rinne.jpg'
-  human_name: 'human'
+  human_name: '用户'
 
   # ============== 提示词 ==============
 
