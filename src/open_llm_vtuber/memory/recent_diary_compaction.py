@@ -21,6 +21,7 @@ from . import layer2_claude_yaml
 from .memory_llm_fallback import (
     OFFICIAL_ANTHROPIC_HOST,
     deepseek_request_fields,
+    may_send_request,
     official_request_fields,
 )
 
@@ -463,7 +464,7 @@ def request_compaction(
     """Call the configured diary API without logging credentials or raw payloads."""
 
     date.fromisoformat(memory_day)
-    if not api_key or not api_key.strip():
+    if not api_key or not api_key.strip() or not may_send_request(api_url, api_key):
         raise RecentDiaryCompactionError("api_key_missing")
     system_prompt = PROMPT_PATH.read_text(encoding="utf-8").strip()
     user_prompt = (

@@ -11,6 +11,7 @@ from typing import Any
 
 from loguru import logger
 
+from .memory_llm_fallback import may_send_request
 from .message_time_context import memory_day_for_timestamp
 from .openai_compatible_stream import request_chat_completion_text
 from .today_life_summary import (
@@ -27,6 +28,9 @@ from .today_summary_store import TodaySummaryStore, load_day_messages, summary_l
 def request_summary_text(messages, provider: dict[str, Any], settings, *, review=False):
     base = str(provider["base_url"]).rstrip("/")
     url = base if base.endswith("/chat/completions") else base + "/chat/completions"
+    if not may_send_request(url, provider.get("llm_api_key")):
+        logger.warning("[今日摘要] 没有能用的钥匙，这次不写")
+        raise SummaryValidationError("provider_no_complete_content")
     model = settings.model or provider["model"]
     payload = {
         "model": model,

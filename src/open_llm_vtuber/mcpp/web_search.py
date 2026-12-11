@@ -8,6 +8,8 @@ from urllib.parse import urlsplit
 from loguru import logger
 import requests
 
+from ..memory.memory_llm_fallback import is_usable_api_key
+
 
 @dataclass(frozen=True)
 class DeepSeekSearchSettings:
@@ -37,7 +39,7 @@ def deepseek_search_settings(character_config) -> DeepSeekSearchSettings | None:
     configs = getattr(agent, "llm_configs", None)
     config = getattr(configs, "deepseek_llm", None)
     key = str(getattr(config, "llm_api_key", "") or "").strip()
-    if not key:
+    if not is_usable_api_key(key):
         return None
     return DeepSeekSearchSettings(
         key,

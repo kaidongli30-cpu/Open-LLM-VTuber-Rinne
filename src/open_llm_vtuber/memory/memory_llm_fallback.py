@@ -76,6 +76,17 @@ def is_usable_api_key(value) -> bool:
     return False
 
 
+def may_send_request(url, api_key) -> bool:
+    """Whether a model request the server makes on its own may go out.
+
+    A server on this computer or the local network needs no key. Anywhere
+    else is only reached with a usable key, so nothing is sent without one.
+    """
+    from ..config_merge import _local_address
+
+    return is_usable_api_key(api_key) or _local_address(url)
+
+
 def _resolve_conf_path(conf_path=None) -> Path:
     if conf_path is not None:
         return Path(conf_path)

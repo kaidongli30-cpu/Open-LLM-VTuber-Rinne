@@ -629,6 +629,10 @@ class SettingsAPI:
             return {"source": source, "model": diary["model"], "official": official}
         if job == "diary":
             return self._legacy_diary_state(data) | {"official": official}
+        from .memory.layer2_runtime import layer2_has_key
+
+        if not layer2_has_key(self.path, switch):
+            return {"source": "nokey", "model": None, "official": official}
         provider = switch.provider_config_name
         provider_settings = _get(data, LLMS + (provider,), {})
         base_url = (
@@ -649,6 +653,8 @@ class SettingsAPI:
         if override is not None:
             return {"source": "custom", "model": override.model}
         settings = (self.diary_defaults or _diary_default_settings)(self.path)
+        if settings.source == "none":
+            return {"source": "nokey", "model": None}
         deepseek = (
             settings.source == "deepseek_llm"
             or _host(settings.api_url) == DEEPSEEK_HOST

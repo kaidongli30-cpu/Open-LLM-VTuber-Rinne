@@ -631,12 +631,19 @@ def choose_rinne_renderer_profile(
         return selected
 
 
-def write_renderer_settings(profile: RinneRendererProfile, destination: Path) -> None:
+def write_renderer_settings(
+    profile: RinneRendererProfile,
+    destination: Path,
+    *,
+    chosen_profile_id: str | None = None,
+) -> None:
+    """Describe ``profile`` for the client, optionally keeping another choice."""
+
     settings = _load_settings(destination)
     settings.update(
         {
             "version": 2,
-            "profile_id": profile.profile_id,
+            "profile_id": chosen_profile_id or profile.profile_id,
             "renderer": profile.renderer,
         }
     )
@@ -692,6 +699,11 @@ def prepare_rinne_renderer_startup(
     )
     if fallback_from is None:
         write_renderer_settings(profile, destination)
+    elif values.get("RINNE_CLIENT_LAUNCH") == "1":
+        # The desktop client draws what this file names, which may still point at
+        # another installation.  Name the stand-in outfit but keep the user's
+        # choice, so it returns once its assets are there.
+        write_renderer_settings(profile, destination, chosen_profile_id=fallback_from)
     values["RINNE_RENDERER_PROFILE"] = profile.profile_id
     values["RINNE_EXPRESSION_PROFILE"] = profile.expression_profile
     output_fn(f"本次已选择：{profile.menu_label}")

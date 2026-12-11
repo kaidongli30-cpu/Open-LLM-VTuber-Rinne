@@ -26,9 +26,14 @@ def load_user_config():
 
 
 def get_current_script_version():
-    config = load_user_config()
-    if config:
-        return config.get("system_config", {}).get("conf_version", "UNKNOWN")
+    # Runs while the program is still importing. The parser's message quotes the
+    # file, keys included, so a broken conf.yaml is left for the start to report.
+    try:
+        config = load_user_config()
+        if config:
+            return config.get("system_config", {}).get("conf_version", "UNKNOWN")
+    except Exception:
+        pass
     return "UNKNOWN"
 
 
@@ -42,6 +47,7 @@ TEXTS = {
         # "invalid_lang": "无效的语言选择，使用英文作为默认语言",
         "not_git_repo": "错误：当前目录不是git仓库。请进入 Open-LLM-VTuber 目录后再运行此脚本。\n当然，更有可能的是你下载的Open-LLM-VTuber不包含.git文件夹 (如果你是透过下载压缩包而非使用 git clone 命令下载的话可能会造成这种情况)，这种情况下目前无法用脚本升级。",
         "backup_user_config": "正在备份 {user_conf} 到 {backup_conf}",
+        "backup_skipped": "{user_conf} 读不懂，保留上一份备份 {backup_conf}，这次不覆盖。",
         "configs_up_to_date": "[DEBUG] 用户配置已是最新。",
         "no_config": "警告：未找到conf.yaml文件",
         "copy_default_config": "正在从模板复制默认配置",
@@ -115,6 +121,8 @@ TEXTS = {
             "💡 提示：撤销 commit 后，你可以新建分支或导出补丁以继续操作。"
         ),
         "abort_upgrade": "🛑 为保护本地提交，升级流程已中止。",
+        "conf_unreadable": "错误：conf.yaml 写得不对，改好后再运行升级。",
+        "conf_unreadable_at": "错误：conf.yaml 第 {line} 行附近写得不对，改好后再运行升级。",
         "no_config_fatal": (
             "❌ 未找到配置文件 conf.yaml。\n"
             "请执行以下任一操作：\n"
@@ -129,6 +137,7 @@ TEXTS = {
         # "invalid_lang": "Invalid language selection, using English as default",
         "not_git_repo": "Error: Current directory is not a git repository. Please run this script inside the Open-LLM-VTuber directory.\nAlternatively, it is likely that the Open-LLM-VTuber you downloaded does not contain the .git folder (this can happen if you downloaded a zip archive instead of using git clone), in which case you cannot upgrade using this script.",
         "backup_user_config": "Backing up {user_conf} to {backup_conf}",
+        "backup_skipped": "{user_conf} cannot be read, so the previous backup {backup_conf} is kept as it is.",
         "configs_up_to_date": "[DEBUG] User configuration is up-to-date.",
         "no_config": "Warning: conf.yaml not found",
         "copy_default_config": "Copying default configuration from template",
@@ -202,6 +211,8 @@ Continue? (y/N): """,
             "💡 Recommendation: After undoing the commit, you can switch to a new branch or export changes as needed."
         ),
         "abort_upgrade": "🛑 Upgrade aborted to protect your local commits.",
+        "conf_unreadable": "Error: conf.yaml is not valid. Fix it, then run the upgrade again.",
+        "conf_unreadable_at": "Error: conf.yaml is not valid near line {line}. Fix it, then run the upgrade again.",
         "no_config_fatal": (
             "❌ Config file conf.yaml not found.\n"
             "Please either:\n"

@@ -21,6 +21,7 @@ from .web_search import (
 from .types import ToolCallObject
 from .mcp_client import MCPClient
 from .tool_manager import ToolManager
+from ..memory.memory_llm_fallback import is_usable_api_key
 from ..privacy_logging import mapping_log_fields
 from ..usage_today import record_extra_usage
 from ..ra3_teaching import RA3_MUTATIONS, teaching_match_id, teaching_tool_rejection
@@ -130,9 +131,9 @@ class ToolExecutor:
 
     def _resolve_bocha_api_key(self) -> tuple[str, str]:
         environment_key = os.environ.get("BOCHA_API_KEY", "").strip()
-        if environment_key:
+        if is_usable_api_key(environment_key):
             return environment_key, "environment"
-        if self._bocha_api_key:
+        if is_usable_api_key(self._bocha_api_key):
             return self._bocha_api_key, "private_config"
         return "", "missing"
 
@@ -567,6 +568,8 @@ class ToolExecutor:
             return await asyncio.to_thread(
                 self._run_bocha_search, bocha_key, query, bocha_count
             )
+        if settings is None:
+            logger.info("[联网搜索] 没有能用的钥匙，这次不搜")
         return self._search_result(
             True,
             "联网搜索未配置：请在 deepseek_llm 填 DeepSeek 密钥（推荐），或在 "

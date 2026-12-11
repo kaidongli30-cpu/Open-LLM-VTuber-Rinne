@@ -23,7 +23,7 @@ import json
 import os
 import sys
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, TextIO
@@ -148,11 +148,13 @@ class ClientDiaryReviewer:
         stdin: TextIO | None = None,
         stdout: TextIO | None = None,
         environment: Mapping[str, str] | None = None,
+        position: Mapping[str, int] | None = None,
     ) -> None:
         date.fromisoformat(memory_day)
         self.memory_day = memory_day
         self.diary_path = Path(diary_path)
         self.kind = kind
+        self.position = dict(position or {})
         self._stdin = stdin
         self._stdout = stdout
         self._environment = environment
@@ -202,6 +204,7 @@ class ClientDiaryReviewer:
             characters=len(text),
             # Only a stand-in is named, so a normal diary's event is unchanged.
             **({"writer": writer} if writer is not None else {}),
+            **self.position,
         )
         self._announced = True
 
@@ -290,6 +293,7 @@ def diary_review_options(
     *,
     kind: str = "latest",
     environment: Mapping[str, str] | None = None,
+    position: Mapping[str, int] | None = None,
 ) -> dict[str, Any]:
     """Extra ``wait_for_diary_approval`` arguments for the current mode.
 
@@ -300,8 +304,46 @@ def diary_review_options(
         return {}
     return {
         "input_func": ClientDiaryReviewer(
-            memory_day, diary_path, kind=kind, environment=environment
+            memory_day,
+            diary_path,
+            kind=kind,
+            environment=environment,
+            position=position,
         )
+    }
+
+
+def diary_review_positions(
+    history_root: str | Path,
+    days: Iterable[date],
+    first_memory_day: date | None = None,
+    *,
+    environment: Mapping[str, str] | None = None,
+) -> dict[date, dict[str, int]]:
+    """Number the diaries this start will ask about ("2 of 5" on screen).
+
+    ``days`` are those it will go through, in order.  A day whose diary cannot
+    be written is never asked about, so its number is then skipped.
+    """
+
+    if not is_client_launch(environment):
+        return {}
+    from .memory.diary_review import diary_approval_status
+
+    waiting = []
+    for day in days:
+        if first_memory_day is not None and day < first_memory_day:
+            continue
+        diary = Path(history_root) / "diaries" / f"diary_{day.isoformat()}.txt"
+        try:
+            status = diary_approval_status(history_root, day.isoformat(), diary)
+        except OSError:
+            return {}  # Only the numbering is lost; the reviews go on as usual.
+        if status not in {"approved", "changed"}:
+            waiting.append(day)
+    return {
+        day: {"index": index, "total": len(waiting)}
+        for index, day in enumerate(waiting, start=1)
     }
 
 
@@ -403,6 +445,7 @@ __all__ = [
     "TTS_API_URL_ENV",
     "client_stage",
     "diary_review_options",
+    "diary_review_positions",
     "emit_client_event",
     "is_client_launch",
     "memory_day_for",

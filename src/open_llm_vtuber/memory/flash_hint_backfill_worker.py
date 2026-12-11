@@ -56,7 +56,9 @@ def ownership_marker(work: Path, day_path: Path) -> Path:
 
 def _provider_failure(exc: DailyChildEventProviderError) -> str:
     code = str(exc)
-    if code in {f"provider_http_error:{status}" for status in (401, 402, 403)}:
+    if code == "api_key_missing" or code in {
+        f"provider_http_error:{status}" for status in (401, 402, 403)
+    }:
         return "access"
     if code.startswith((
         "provider_connection_error:", "provider_http_error:5", "ollama_stream_error:",

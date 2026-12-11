@@ -81,7 +81,8 @@ class I18nMixin(BaseModel):
     A mixin class for Pydantic models that provides multilingual descriptions for fields.
     """
 
-    model_config = ConfigDict(populate_by_name=True)
+    # A refused value can be an access key, so a validation error never quotes it.
+    model_config = ConfigDict(populate_by_name=True, hide_input_in_errors=True)
 
     DESCRIPTIONS: ClassVar[Dict[str, Description]] = {}
 

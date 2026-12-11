@@ -40,6 +40,7 @@ def read_yaml(config_path: str) -> Dict[str, Any]:
     Raises:
         FileNotFoundError: If the configuration file is not found.
         IOError: If the configuration file cannot be read.
+        ConfigSyntaxError: If the file is not valid YAML.
     """
 
     if not os.path.exists(config_path):
@@ -77,7 +78,18 @@ def read_yaml(config_path: str) -> Dict[str, Any]:
         return config
     except yaml.YAMLError as e:
         logger.critical("Error parsing YAML file: {}", type(e).__name__)
-        raise e
+        # The parser's own message quotes the broken line, so it goes no further:
+        # whoever catches this can log it whole.
+        mark = getattr(e, "problem_mark", None)
+        raise ConfigSyntaxError(mark.line + 1 if mark else None) from None
+
+
+class ConfigSyntaxError(yaml.YAMLError):
+    """A YAML file that cannot be parsed. It names the line only: the file can hold keys."""
+
+    def __init__(self, line: int | None) -> None:
+        super().__init__(f"invalid YAML near line {line}" if line else "invalid YAML")
+        self.line = line
 
 
 def validate_config(config_data: dict) -> Config:
@@ -100,6 +112,19 @@ def validate_config(config_data: dict) -> Config:
             "Error validating configuration: error_count={}", e.error_count()
         )
         raise e
+
+
+def error_text(error: BaseException) -> str:
+    """str(error), except for refused settings: those are named, never quoted.
+
+    Pydantic quotes what it refused, and a setting's value can be an access key.
+    """
+    if not isinstance(error, ValidationError):
+        return str(error)
+    return "; ".join(
+        f"{'.'.join(map(str, entry['loc'])) or 'settings'}: {entry['type']}"
+        for entry in error.errors()
+    )
 
 
 def load_text_file_with_guess_encoding(file_path: str) -> str | None:

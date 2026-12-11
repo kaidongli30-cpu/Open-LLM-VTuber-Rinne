@@ -20,6 +20,7 @@ from typing import Callable
 import memory_generation_config as memory_config
 from src.open_llm_vtuber.memory.memory_llm_fallback import (
     deepseek_request_fields,
+    may_send_request,
     resolve_memory_llm,
 )
 from src.open_llm_vtuber.data_paths import character_history_root
@@ -187,7 +188,7 @@ MONTHLY_LINKER_PROMPT = """你是月记的跨周线索链接员。输入由若�
 
 若前一周出现明确的非日常关系里程碑，后一周原文以第二次、第三次等编号直接承接，并产生新的关系认识、约定或界限，这属于同一对象的推进，应当链接；不能仅因内容私密就当成几次互不相关的普通互动。没有明确编号、承接关系或状态变化的普通相互支持仍不得链接。
 
-主题首末有效证据通常至少相隔七天。后一个星期只是把旧事作为原因或背景再次提到、但没有改变旧事本身的状态，不算推进。例如“旧账号早已停用，所以后来改用另一个工具”不能写成旧账号申诉继续推进。身体伤势只有在来源明确证明旧伤尚未恢复并延续或再次加重时才能跨周链接；前一次已经恢复、后来又发生的新伤不能合并成整月主题，多次独立相互支持更不能只因形式相似而合并。
+主题首末有效证据通常至少相隔七天。后一个星期只是把旧事作为原因或背景再次提到、但没有改变旧事本身的状态，不算推进。例如“旧电脑早已换掉，所以后来改用新电脑”不能写成旧电脑的问题还在推进。身体伤势只有在来源明确证明旧伤尚未恢复并延续或再次加重时才能跨周链接；前一次已经恢复、后来又发生的新伤不能合并成整月主题，多次独立相互支持更不能只因形式相似而合并。
 
 每组只能复制输入中已有的日期和事实，必须列出来自哪些不同自然周；不得添加背景、解释、结果或感情。复制证据时必须为每个动作保留“用户”或“我”的明确主体，不能把主语删成“7月2日正式放弃某方案”之类的无主句。学籍、申请、研究、语言学习、设备操作和出行若由用户完成，必须继续写用户。辅助周记标题只能提醒检查对象，若逐周clue中没有相应证据，不得使用。
 
@@ -288,12 +289,24 @@ def collect_month_diaries(
     return sources, tuple(missing)
 
 
-def _request_monthly_text(messages: list[dict[str, str]], temperature: float) -> str:
-    settings = resolve_memory_llm(
+def _monthly_llm_settings():
+    return resolve_memory_llm(
         api_key=memory_config.API_KEY,
         api_url=memory_config.BASE_URL,
         model=memory_config.MODEL,
     )
+
+
+def _monthly_key_missing() -> bool:
+    settings = _monthly_llm_settings()
+    if may_send_request(settings.api_url, settings.api_key):
+        return False
+    print("  [错误] 月记没有能用的钥匙，这次不写。")
+    return True
+
+
+def _request_monthly_text(messages: list[dict[str, str]], temperature: float) -> str:
+    settings = _monthly_llm_settings()
     remember_key(settings.api_key)
     payload = {
         "model": settings.model,
@@ -595,6 +608,8 @@ def call_monthly_llm(
 
 
 def _build_monthly_draft(source_text: str, period_label: str) -> _MonthlyDraft:
+    if _monthly_key_missing():
+        return _MonthlyDraft()
     parsed_sources = _parse_formatted_daily_sources(source_text)
     candidate_source = source_text
     candidate_source_label = "以下是实际存在的每日记"

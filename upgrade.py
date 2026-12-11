@@ -1,9 +1,23 @@
+import sys
 import time
 from upgrade_codes.upgrade_manager import UpgradeManager
-from upgrade_codes.upgrade_core.constants import TEXTS
+from upgrade_codes.upgrade_core.constants import TEXTS, load_user_config
 
 upgrade_manager = UpgradeManager()
 upgrade_manager.check_user_config_exists()
+# An unreadable conf.yaml stops the upgrade here, before anything is stashed or pulled.
+# The parser's message quotes the file, keys included, so only the line is said.
+try:
+    load_user_config()
+except Exception as error:
+    mark = getattr(error, "problem_mark", None)
+    texts = TEXTS[upgrade_manager.lang]
+    upgrade_manager.logger.error(
+        texts["conf_unreadable_at"].format(line=mark.line + 1)
+        if mark
+        else texts["conf_unreadable"]
+    )
+    sys.exit(1)
 
 
 def run_upgrade():

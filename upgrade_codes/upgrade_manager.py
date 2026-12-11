@@ -36,11 +36,14 @@ class UpgradeManager:
             level="DEBUG",
             colorize=True,
             format="<green>[{level}]</green> <level>{message}</level>",
+            # Variables shown in a traceback can hold keys.
+            diagnose=False,
         )
         logger.add(
             log_file,
             level="DEBUG",
             format="{time:YYYY-MM-DD HH:mm:ss} | {level} | {message}",
+            diagnose=False,
         )
 
     def sync_user_config(self):

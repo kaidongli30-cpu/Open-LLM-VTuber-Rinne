@@ -16,6 +16,7 @@ class OllamaLLM(AsyncLLM):
         max_concurrent_requests: int = 1,
         keep_alive: float = -1,
         unload_at_exit: bool = True,
+        min_request_interval_seconds: float = 0.0,
     ):
         self.keep_alive = keep_alive
         self.unload_at_exit = unload_at_exit
@@ -28,6 +29,7 @@ class OllamaLLM(AsyncLLM):
             project_id=project_id,
             temperature=temperature,
             max_concurrent_requests=max_concurrent_requests,
+            min_request_interval_seconds=min_request_interval_seconds or 0.0,
         )
         try:
             # preload model

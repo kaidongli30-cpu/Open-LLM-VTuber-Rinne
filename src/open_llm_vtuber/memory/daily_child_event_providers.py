@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from loguru import logger
+
 from ..config_manager.utils import read_yaml
 from ..data_paths import config_path as default_config_path
 from ..config_manager.daily_child_event import DailyChildEventGenerationConfig
@@ -30,6 +32,7 @@ from .memory_llm_fallback import (
     is_usable_api_key,
     load_deepseek_llm_settings,
     load_memory_model_override,
+    may_send_request,
     official_request_fields,
 )
 
@@ -680,6 +683,11 @@ def generate_with_provider(
             settings = settings.model_copy(update=updates)
 
     try:
+        if settings.llm_provider != "ollama_llm" and not may_send_request(
+            settings.base_url, settings.llm_api_key
+        ):
+            logger.warning("[记忆整理] 每日事件或提起说法没有能用的钥匙，这次不写")
+            raise DailyChildEventProviderError("api_key_missing")
         if settings.llm_provider == "ollama_llm":
             return _generate_with_ollama(
                 memory_day, system_prompt, task_prompt, run_dir, settings, schema, think=think

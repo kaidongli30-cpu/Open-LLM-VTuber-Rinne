@@ -11,12 +11,23 @@ from upgrade_codes.upgrade_core.constants import (
 )
 import logging
 from ruamel.yaml import YAML
-from src.open_llm_vtuber.config_manager.utils import load_text_file_with_guess_encoding
+from src.open_llm_vtuber.config_manager.utils import (
+    load_text_file_with_guess_encoding,
+    read_yaml,
+)
 from upgrade_codes.upgrade_core.comment_sync import CommentSynchronizer
 from upgrade_codes.version_manager import VersionUpgradeManager
 from upgrade_codes.upgrade_core.upgrade_utils import UpgradeUtility
 from upgrade_codes.upgrade_core.comment_diff_fn import comment_diff_fn
 from packaging import version
+
+
+def _readable(path: str) -> bool:
+    """Whether the server's own reader gets settings out of the file."""
+    try:
+        return isinstance(read_yaml(path), dict)
+    except Exception:
+        return False
 
 
 class ConfigSynchronizer:
@@ -96,6 +107,14 @@ class ConfigSynchronizer:
             )
 
     def backup_user_config(self):
+        if not _readable(self.user_path):
+            # Copying it would replace the last good backup with a broken file.
+            self.logger.warning(
+                self.texts["backup_skipped"].format(
+                    user_conf=self.user_path, backup_conf=self.backup_path
+                )
+            )
+            return
         backup_path = os.path.abspath(self.backup_path)
         self.logger.info(
             self.texts["backup_user_config"].format(

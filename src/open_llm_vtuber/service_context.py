@@ -42,6 +42,7 @@ from .config_manager import (
     TTSConfig,
     VADConfig,
     TranslatorConfig,
+    error_text,
     read_yaml,
     validate_config,
 )
@@ -746,7 +747,9 @@ class ServiceContext:
                 json.dumps(
                     {
                         "type": "error",
-                        "message": f"Error switching configuration: {str(e)}",
+                        "message": f"Error switching configuration: {error_text(e)}",
+                        # The client puts its character picker back.
+                        "request": "switch-config",
                     }
                 )
             )

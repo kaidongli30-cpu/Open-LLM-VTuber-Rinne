@@ -20,6 +20,7 @@ from typing import Callable
 import memory_generation_config as memory_config
 from src.open_llm_vtuber.memory.memory_llm_fallback import (
     deepseek_request_fields,
+    may_send_request,
     resolve_memory_llm,
 )
 from src.open_llm_vtuber.data_paths import character_history_root
@@ -199,12 +200,24 @@ def collect_week_diaries(
     return sources, tuple(missing)
 
 
-def _request_weekly_text(messages: list[dict[str, str]], temperature: float) -> str:
-    settings = resolve_memory_llm(
+def _weekly_llm_settings():
+    return resolve_memory_llm(
         api_key=memory_config.API_KEY,
         api_url=memory_config.BASE_URL,
         model=memory_config.MODEL,
     )
+
+
+def _weekly_key_missing() -> bool:
+    settings = _weekly_llm_settings()
+    if may_send_request(settings.api_url, settings.api_key):
+        return False
+    print("  [错误] 周记没有能用的钥匙，这次不写。")
+    return True
+
+
+def _request_weekly_text(messages: list[dict[str, str]], temperature: float) -> str:
+    settings = _weekly_llm_settings()
     remember_key(settings.api_key)
     payload = {
         "model": settings.model,
@@ -238,6 +251,8 @@ def call_weekly_llm(
     revision_caller: Callable[[str, str, str], str] | None = None,
     source_count: int | None = None,
 ) -> str:
+    if _weekly_key_missing():
+        return ""
     candidate = request_step(
         "candidate",
         _request_weekly_text,

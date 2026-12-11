@@ -74,6 +74,7 @@ from src.open_llm_vtuber.memory.memory_llm_fallback import (
     apply_memory_model_override,
     deepseek_memory_settings,
     deepseek_request_fields,
+    may_send_request,
     official_request_fields,
     resolve_memory_llm,
 )
@@ -662,6 +663,9 @@ def call_llm_api(
     """调用通用 LLM API，完整接收一次文本生成结果。"""
 
     settings = effective_llm_settings()
+    if not may_send_request(settings.api_url, settings.api_key):
+        print(f"  [错误] {purpose}没有能用的钥匙，这次不写。")
+        return ""
     effective_system_prompt = system_prompt or DIARY_SYSTEM_PROMPT
     effective_max_tokens = max_tokens or DIARY_MAX_TOKENS
     user_content = build_diary_user_content(

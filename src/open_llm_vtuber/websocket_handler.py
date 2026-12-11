@@ -21,7 +21,11 @@ from .chat_history_manager import (
     delete_history,
     get_history_list,
 )
-from .config_manager.utils import scan_config_alts_directory, scan_bg_directory
+from .config_manager.utils import (
+    error_text,
+    scan_bg_directory,
+    scan_config_alts_directory,
+)
 from .conversations.conversation_handler import (
     handle_conversation_trigger,
     handle_group_interrupt,
@@ -190,7 +194,7 @@ class WebSocketHandler:
 
         except Exception as e:
             logger.error(
-                f"Failed to initialize connection for client {client_uid}: {e}"
+                f"Failed to initialize connection for client {client_uid}: {error_text(e)}"
             )
             await self._cleanup_failed_connection(client_uid)
             raise
@@ -506,9 +510,9 @@ class WebSocketHandler:
                     logger.error("Invalid JSON received")
                     continue
                 except Exception as e:
-                    logger.error(f"Error processing message: {e}")
+                    logger.error(f"Error processing message: {error_text(e)}")
                     await websocket.send_text(
-                        json.dumps({"type": "error", "message": str(e)})
+                        json.dumps({"type": "error", "message": error_text(e)})
                     )
                     continue
 
@@ -516,7 +520,7 @@ class WebSocketHandler:
             logger.info(f"Client {client_uid} disconnected")
             raise
         except Exception as e:
-            logger.error(f"Fatal error in WebSocket communication: {e}")
+            logger.error(f"Fatal error in WebSocket communication: {error_text(e)}")
             raise
 
     async def _route_message(

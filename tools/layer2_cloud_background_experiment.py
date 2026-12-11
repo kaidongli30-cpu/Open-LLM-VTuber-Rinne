@@ -45,6 +45,9 @@ from open_llm_vtuber.memory import (  # noqa: E402
 from open_llm_vtuber.memory.daily_child_event_providers import (  # noqa: E402
     DailyChildEventProviderError,
 )
+from open_llm_vtuber.memory.memory_llm_fallback import (  # noqa: E402
+    may_send_request,
+)
 
 
 from open_llm_vtuber.memory import layer2_claude_yaml as claude_transport  # noqa: E402
@@ -359,6 +362,9 @@ def _load_cloud_settings(
         raise ExperimentError(
             f"Selected cloud provider config is invalid: {type(exc).__name__}"
         ) from exc
+    # Other placeholders, such as the template's, only reach a local server.
+    if not may_send_request(settings.base_url, settings.llm_api_key):
+        raise ExperimentError("Selected cloud provider has no usable API key")
     safe = {
         "llm_provider": settings.llm_provider,
         "model": settings.model,

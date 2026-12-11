@@ -3,6 +3,7 @@ from typing import Optional
 import requests
 from loguru import logger
 
+from ..memory.memory_llm_fallback import may_send_request
 from .ollama_local_translate import OllamaLocalTranslate
 
 
@@ -31,6 +32,8 @@ class DeepSeekTranslate(OllamaLocalTranslate):
             return {}
 
     def _request_messages(self, messages: list[dict[str, str]]) -> str:
+        if not may_send_request(self.api_url, self.api_key):
+            raise ValueError("翻译没有能用的钥匙，这次不翻译")
         kwargs = {
             "headers": {
                 "Authorization": f"Bearer {self.api_key}",

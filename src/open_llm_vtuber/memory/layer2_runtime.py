@@ -41,7 +41,9 @@ from .daily_child_event_providers import DailyChildEventProviderError
 from .memory_llm_fallback import (
     DEEPSEEK_HOST,
     MemoryModelOverride,
+    is_usable_api_key,
     load_memory_model_override,
+    may_send_request,
 )
 from .layer2_context import (
     CURRENT_CONTEXT_NAME,
@@ -803,7 +805,14 @@ def _settings_for_cloud(
 ) -> tuple[Any, dict[str, Any]]:
     override = load_memory_model_override("layer2", config_path)
     if override is not None:
-        return _settings_for_memory_model(override, settings)
+        cloud_settings, safe = _settings_for_memory_model(override, settings)
+        if not may_send_request(cloud_settings.base_url, cloud_settings.llm_api_key):
+            error = cloud_runner.ExperimentError(
+                "Selected cloud provider has no usable API key"
+            )
+            error.memory_provider = cloud_settings.llm_provider
+            raise error
+        return cloud_settings, safe
     try:
         cloud_settings, safe = cloud_runner._load_cloud_settings(
             config_path,
@@ -830,6 +839,20 @@ def _settings_for_cloud(
         "api_key_present": True,
     }
     return cloud_settings, safe
+
+
+def layer2_has_key(config_path: Path, settings: Layer2MemoryGenerationConfig) -> bool:
+    """Whether the next update can get a key, asked the way the update asks."""
+    try:
+        cloud, _safe = _settings_for_cloud(Path(config_path), settings)
+    except cloud_runner.ExperimentError as exc:
+        # The same words the status report matches for a missing key.
+        return str(exc) != "Selected cloud provider has no usable API key"
+    except Exception:
+        # Not a missing key: the update reports that itself.
+        return True
+    # An empty "llm_api_key:" reads as the word None; judge what would be sent.
+    return is_usable_api_key(cloud.llm_api_key)
 
 
 def _projection_tool_arguments(response: dict[str, Any]) -> dict[str, Any]:

@@ -67,6 +67,8 @@ from .agent import (
 
 # Import utility functions
 from .utils import (
+    ConfigSyntaxError,
+    error_text,
     read_yaml,
     validate_config,
     save_config,
@@ -133,6 +135,8 @@ __all__ = [
     "Description",
     "MultiLingualString",
     # Utility functions
+    "ConfigSyntaxError",
+    "error_text",
     "read_yaml",
     "validate_config",
     "save_config",

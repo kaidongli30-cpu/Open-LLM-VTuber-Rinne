@@ -21,10 +21,16 @@ from datetime import date, datetime, timedelta
 import tomli
 import uvicorn
 from loguru import logger
+from pydantic import ValidationError
 from upgrade_codes.upgrade_manager import UpgradeManager
 
 from src.open_llm_vtuber.server import WebSocketServer
-from src.open_llm_vtuber.config_manager import Config, read_yaml, validate_config
+from src.open_llm_vtuber.config_manager import (
+    Config,
+    ConfigSyntaxError,
+    read_yaml,
+    validate_config,
+)
 from src.open_llm_vtuber.rinne_renderer_profile import (
     MissingDefaultOutfit,
     RinneRuntimeOutfitController,
@@ -37,6 +43,10 @@ from src.open_llm_vtuber.data_paths import (
     logs_root,
     resolve_character_history_root,
 )
+from src.open_llm_vtuber.config_merge import (
+    fill_missing_settings_file,
+    rename_default_user_file,
+)
 from src.open_llm_vtuber.memory import memory_status_report as memory_report
 from src.open_llm_vtuber.memory.periodic_memory_worker import (
     launch_periodic_memory_worker,
@@ -48,6 +58,7 @@ from src.open_llm_vtuber.client_launch import (
     CLIENT_PROTOCOL_VERSION,
     client_stage,
     diary_review_options,
+    diary_review_positions,
     emit_client_event,
     is_client_launch,
     notify_diary_approved,
@@ -166,7 +177,12 @@ def prepare_rinne_memories_on_startup(
 
     # Recover genuine older conversations before processing the latest day.
     # Empty intervening days are intentionally absent from this list.
-    for pending_day in pending_chat_diary_days(history_root, last_complete_day.date()):
+    pending_days = pending_chat_diary_days(history_root, last_complete_day.date())
+    # The client shows which diary of how many is waiting for approval.
+    review_positions = diary_review_positions(
+        history_root, [*pending_days, last_complete_day.date()], first_memory_day
+    )
+    for pending_day in pending_days:
         if first_memory_day is not None and pending_day < first_memory_day:
             logger.info(f"[记忆生成] {pending_day} 在第一次启动之前，不补写日记。")
             continue
@@ -193,7 +209,10 @@ def prepare_rinne_memories_on_startup(
                 pending_day.isoformat(),
                 pending_path,
                 **diary_review_options(
-                    pending_day.isoformat(), pending_path, kind="backfill"
+                    pending_day.isoformat(),
+                    pending_path,
+                    kind="backfill",
+                    position=review_positions.get(pending_day),
                 ),
             )
             notify_diary_approved(pending_day.isoformat(), pending_approval or {})
@@ -249,7 +268,9 @@ def prepare_rinne_memories_on_startup(
                 last_complete_day.date().isoformat(),
                 diary_path,
                 **diary_review_options(
-                    last_complete_day.date().isoformat(), diary_path
+                    last_complete_day.date().isoformat(),
+                    diary_path,
+                    position=review_positions.get(last_complete_day.date()),
                 ),
             )
             notify_diary_approved(last_complete_day.date().isoformat(), approval)
@@ -661,6 +682,8 @@ def init_logger(console_log_level: str = "INFO") -> None:
         level=console_log_level,
         format="<green>{time:YYYY-MM-DD HH:mm:ss}</green> | <level>{level: <8}</level> | <cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> | {message}",
         colorize=True,
+        # Error reports must not print variable values: some of them are keys.
+        diagnose=False,
     )
 
     # File output
@@ -671,8 +694,40 @@ def init_logger(console_log_level: str = "INFO") -> None:
         level="DEBUG",
         format="{time:YYYY-MM-DD HH:mm:ss.SSS} | {level: <8} | {name}:{function}:{line} | {message} | {extra}",
         backtrace=True,
-        diagnose=True,
+        diagnose=False,
     )
+
+
+def fill_new_settings_for_client() -> None:
+    """A zero-install conf.yaml outlives releases; add the keys it lacks (MON-268)."""
+
+    factory = Path(__file__).parent / "conf.yaml"
+    try:
+        if rename_default_user_file(default_config_path(), factory):
+            logger.info(
+                "[配置] conf.yaml 里的用户名还是旧的默认值 human，已改成「用户」；"
+                "改之前的文件备份在 conf_backups。"
+            )
+    except Exception as exc:
+        logger.warning(
+            "[配置] 用户名没能改成「用户」（{}），沿用原来的设置。",
+            type(exc).__name__,
+        )
+    try:
+        added = fill_missing_settings_file(default_config_path(), factory)
+    except Exception as exc:
+        logger.warning(
+            "[配置] 新版本的设置项没能补进 conf.yaml（{}），沿用原来的设置。",
+            type(exc).__name__,
+        )
+        return
+    if added:
+        logger.info(
+            "[配置] 已把新版本增加的 {} 项设置补进 conf.yaml；原来填的不变，"
+            "改之前的文件备份在 conf_backups。",
+            len(added),
+        )
+        logger.debug("[配置] 补入: {}", ", ".join(added))
 
 
 def check_frontend_submodule(lang=None):
@@ -744,7 +799,13 @@ def parse_args():
     return parser.parse_args()
 
 
-@logger.catch
+def _exit_with_error(_: BaseException) -> None:
+    """The error is already logged; a failed start must not end like a normal stop."""
+
+    sys.exit(1)
+
+
+@logger.catch(onerror=_exit_with_error)
 def run(console_log_level: str):
     init_logger(console_log_level)
     logger.info(f"Open-LLM-VTuber, version v{get_version()}")
@@ -772,13 +833,25 @@ def run(console_log_level: str):
     except Exception as e:
         logger.error(f"Error syncing user config: {e}")
 
+    if client_launch:
+        fill_new_settings_for_client()
+
     atexit.register(WebSocketServer.clean_cache)
 
     # Load configurations from yaml file. Rinne's renderer selection is applied
     # in memory; the user's conf.yaml remains untouched.
-    config_data = read_yaml(str(default_config_path()))
+    try:
+        config_data = read_yaml(str(default_config_path()))
+    except ConfigSyntaxError as exc:
+        if exc.line:
+            logger.error("[配置] conf.yaml 第 {} 行附近写得不对，没法启动。", exc.line)
+        else:
+            logger.error("[配置] conf.yaml 写得不对，没法启动。")
+        # An empty piece means no line is known; the client words it without one.
+        emit_client_event("fatal", reason="config_syntax", piece=str(exc.line or ""))
+        sys.exit(1)
     rinne_outfit_controller = None
-    if config_data.get("character_config", {}).get("conf_uid") == "rinne_01":
+    if (config_data.get("character_config") or {}).get("conf_uid") == "rinne_01":
         try:
             renderer_startup = prepare_rinne_renderer_startup(
                 Path(__file__).parent,
@@ -815,7 +888,15 @@ def run(console_log_level: str):
                 config_data, renderer_startup.profile
             )
         logger.info(f"Rinne renderer selected: {renderer_startup.profile.menu_label}")
-    config: Config = validate_config(config_data)
+    try:
+        config: Config = validate_config(config_data)
+    except ValidationError as exc:
+        # Names of the settings only: their values can be keys.
+        section = ".".join(str(part) for part in exc.errors()[0]["loc"])
+        logger.error("[配置] conf.yaml 里的 {} 写得不对，没法启动。", section or "内容")
+        if section:
+            emit_client_event("fatal", reason="config_invalid", piece=section)
+        sys.exit(1)
     missing_asr = missing_runtime_asr_files(config.character_config.asr_config)
     if missing_asr:
         for missing_path in missing_asr:
