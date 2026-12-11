@@ -1476,7 +1476,7 @@ def problem_messages(
         for code in codes:
             text = None
             extra = {
-                "person_word": "引号外不写‘你’‘我’，凛祢读来会当成在说她自己：指 用户 写 用户，指凛祢写凛祢或她；原话放进引号",
+                "person_word": "引号外不写‘你’‘我’，凛祢读来会当成在说她自己：指用户写“用户”，指凛祢写凛祢或她；原话放进引号",
                 "user_word": f"阅读版不写‘用户’，指 {READER_NAME} 的地方写 {READER_NAME}",
                 "anniversaries_person_reference": f"纪念日这行不写‘用户’，指 {READER_NAME} 的地方写 {READER_NAME}",
                 "block_length_target": "这一块仍超过超限写短目标，保留锁定行与所有来源，继续按指定最老范围压缩",
@@ -1501,7 +1501,7 @@ def problem_messages(
                     else:
                         messages.append(
                             label
-                            + f"：‘{body[:20]}’在日记里是凛祢转述 用户 的话（日记里的‘我’是凛祢、‘他’是 用户），加上引号就成了 用户 的原话，人称反了：去掉引号写成转述，‘我’写成凛祢"
+                            + f"：‘{body[:20]}’在日记里是凛祢转述用户的话（日记里的‘我’是凛祢、‘他’是用户），加上引号就成了用户的原话，人称反了：去掉引号写成转述，‘我’写成凛祢"
                         )
                 continue
             if code == "retire_reason_mismatch":

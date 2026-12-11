@@ -1636,14 +1636,14 @@ def _call_diary_writer_cached(
     cached = _load_checkpoint(checkpoint)
     if isinstance(cached, dict) and isinstance(cached.get("text"), str):
         if cached["text"].strip():
-            print(f"  复用已保存的Sonnet原稿：{checkpoint.name}")
+            print(f"  复用已保存的日记原稿：{checkpoint.name}")
             return cached["text"]
     draft = call_llm_api(chat_text, date_str, **kwargs)
     if draft:
         _save_checkpoint(checkpoint, {
             "memory_day": date_str, "model": settings.model, "text": draft,
         })
-        print(f"  Sonnet原稿已保留：{checkpoint}")
+        print(f"  日记原稿已保留：{checkpoint}")
     return draft
 
 
@@ -1669,14 +1669,14 @@ def _edit_generated_diary(draft: str, date_str: str) -> str:
             pass
     attempt = checkpoint.with_suffix(".attempt")
     if checkpoint.exists() or attempt.exists():
-        print("  [警告] 此稿删改已有尝试记录，结果未完整确认；不重复调用Terra，保留Sonnet原稿供人工approve")
+        print("  [警告] 此稿删改已有尝试记录，结果未完整确认；不重复调用删改模型，保留日记原稿供人工approve")
         return draft
     try:
         # Exclusive creation also prevents two processes from posting this edit.
         with attempt.open("x", encoding="utf-8") as handle:
             handle.write(date_str)
     except FileExistsError:
-        print("  [警告] 此稿删改已由另一进程认领；不重复调用Terra，保留Sonnet原稿供人工approve")
+        print("  [警告] 此稿删改已由另一进程认领；不重复调用删改模型，保留日记原稿供人工approve")
         return draft
     # Save before POST: an interrupted process must not silently bill it again.
     _save_checkpoint(checkpoint, {"status": "started", "memory_day": date_str})
@@ -1687,7 +1687,7 @@ def _edit_generated_diary(draft: str, date_str: str) -> str:
             "status": "failed", "memory_day": date_str,
             "error_type": type(exc).__name__,
         })
-        print("  [警告] Terra删改未完成；未采用半成品，保留Sonnet原稿供人工approve（不自动重试）")
+        print("  [警告] 删改未完成；未采用半成品，保留日记原稿供人工approve（不自动重试）")
         return draft
     _save_checkpoint(checkpoint, {
         "status": "complete", "memory_day": date_str,

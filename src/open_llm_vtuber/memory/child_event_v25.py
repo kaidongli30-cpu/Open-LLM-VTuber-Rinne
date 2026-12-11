@@ -540,7 +540,7 @@ _LENGTH_RULE = (
 # a rewrite that only dropped the quote marks kept the wrong speaker).
 _SPEAKER_RECHECK = (
     "\n重写时逐句重新核对：这句话是谁说的、这件事是谁做的。"
-    "日记里的“我”是凛祢，日记里“他说……”是 用户 说的。"
+    "日记里的“我”是凛祢，日记里“他说……”是用户说的。"
 )
 _FIRST_PERSON_RULE = (
     "\n人称规矩：标了 description_first_person 的条目，描述里引号以外出现了“我”（含“我们”）；"

@@ -670,7 +670,7 @@ class WatchService:
                 item.split("] ", 1)[-1] for item in summaries[-SUMMARY_FALLBACK_SLICES:]
             )
         record = (
-            f"（和 用户 一起看了：{session.title}，看到 {mmss(session.position)}／"
+            f"（和用户一起看了：{session.title}，看到 {mmss(session.position)}／"
             f"{mmss(session.total)}。看到的内容：{text}）"
         )
         try:

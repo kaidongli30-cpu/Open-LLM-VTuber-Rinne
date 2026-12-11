@@ -1499,7 +1499,7 @@ class BasicMemoryAgent(AgentInterface):
             checked = await inspect(draft)
             if not checked.ok:
                 logger.warning(
-                    "信息问句检查未完成，不重试，保留Opus原回复：{}", checked.error
+                    "信息问句检查未完成，不重试，保留原回复：{}", checked.error
                 )
                 return draft
             questions = checked.repeated

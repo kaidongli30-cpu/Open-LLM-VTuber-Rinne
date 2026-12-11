@@ -424,7 +424,7 @@ def cleanup_once(
                 dict(
                     statement=f["statement"],
                     until=v.iso(current),
-                    reason="2026-11-16批注例12",
+                    reason="手动更正",
                 )
             )
             f["statement"] = edit["after"]

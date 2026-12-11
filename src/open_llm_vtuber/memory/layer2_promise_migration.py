@@ -307,7 +307,7 @@ def _validated_decision(decision, candidate, today):
     if action == "plan_done":
         changes.update(
             status="retired",
-            retired=dict(on=today, basis="plan_done", reason="MON-219", into=None),
+            retired=dict(on=today, basis="plan_done", reason="旧约定复核", into=None),
         )
     else:
         changes.update(statement=statement, promise_statement_source="editorial")
@@ -408,7 +408,7 @@ def migrate_promises(state, current, caller, run_dir, *, history):
         if "statement" in changes:
             changes["previous_statements"] = [
                 *fact.get("previous_statements", ()),
-                dict(statement=fact["statement"], until=today.isoformat(), reason="MON-219"),
+                dict(statement=fact["statement"], until=today.isoformat(), reason="旧约定复核"),
             ]
         patch[fid] = changes
     for fid, changes in patch.items():

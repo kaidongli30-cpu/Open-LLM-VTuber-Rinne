@@ -190,7 +190,7 @@ def build_request(agent, metadata, *, kind, minutes=0, hours=0, now_text="", now
     except (OSError, UnicodeError):
         title = ""
     if title:
-        content.append({"type": "text", "text": f"[系统提示：用户(用户)当前正在使用的软件窗口是“{title}”。]"})
+        content.append({"type": "text", "text": f"[系统提示：用户当前正在使用的软件窗口是“{title}”。]"})
     for block in metadata.get("watch_together_context", ()) or ():
         if isinstance(block, str) and block.strip():
             content.append({"type": "text", "text": block})
