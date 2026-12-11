@@ -265,7 +265,7 @@ character_config:
     media_analysis:
       enabled: True
       provider: 'gemini_native'
-      base_url: 'https://apinebula.ai'
+      base_url: 'https://generativelanguage.googleapis.com' # 用中转站就换成它的地址（要支持 Gemini 原生格式）
       model: 'gemini-3.5-flash'
       api_key: '' # 在引号中填写视频观察使用的 API Key
       api_key_file: 'local_config/gemini_video_api_key.txt'
