@@ -1,5 +1,25 @@
 # 更新日志
 
+## [3.0.2] - 2026-12-11
+
+### 相比 3.0.1 更新了什么
+
+3.0.2 还是**预发布**版本。
+
+- **能把旧版搬过来了**：2.x 的聊天、日记、记忆、相册、密钥和设置可以搬到新版，旧文件夹只读取、不改动。
+- 网速慢时下载不再中途放弃，来源轮流换着接着下，首次安装和自动更新都一样。
+- 升级后，新版增加的设置项会自动补进 `conf.yaml`，原来填的不变，改之前先备份；出厂的用户名从 `human` 改成「用户」，自己改过的不动。
+- 出错提示更清楚：设置文件哪一段写得不对、下载是不是网络的问题。
+- 首次打开时的提醒线和联网搜索开关按设置文件显示，密钥没能存进设置时会提示，「关于」显示实际版本号。
+
+### 老用户怎样更新
+
+已经在用 3.0.0 或 3.0.1 的话，打开后会收到更新提示，运行文件不用重新下载。2.x 用户见 [README 第 8 节](README.md#upgrade)。
+
+### 全新安装
+
+见 [README](README.md) 的第 1～3 节：下载安装包、第一次打开、填 DeepSeek 密钥。
+
 ## [3.0.1] - 2026-12-11
 
 ### 相比 3.0.0 更新了什么
@@ -143,3 +163,4 @@
 [2.2.0]: https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne/releases/tag/rinne-app-v2.2.0
 [3.0.0]: https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.0
 [3.0.1]: https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.1
+[3.0.2]: https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.2
