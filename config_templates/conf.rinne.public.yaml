@@ -662,9 +662,10 @@ character_config:
           prompt_lang: 'ja'
           prompt_text: 'そんなことないよ。私も教えてもらったの'
         angry:
-          ref_audio_path: 'assets/rinne-voice-v2/angry.wav'
+          ref_audio_path: 'assets/rinne-voice-v2/angry_v2.wav'
+          aux_ref_audio_paths: ['assets/rinne-voice-v2/default.wav']
           prompt_lang: 'ja'
-          prompt_text: '士道、私怒ってるからね。急に走って逃げて……'
+          prompt_text: 'もう、それは、士道が私を女の子扱いしてくれてなかっただけでしょ？'
       spirit_form_reference:
         ref_audio_path: 'assets/rinne-voice-v2/spirit.wav'
         prompt_lang: 'ja'

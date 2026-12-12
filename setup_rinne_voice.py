@@ -20,6 +20,7 @@ RELEASE_BASE = (
 INFERENCE_CONFIG_NAME = "rinne_public_v2_tts_infer.yaml"
 REFERENCE_DIR = Path(__file__).resolve().parent / "assets" / "rinne-voice-v2"
 REFERENCE_HASHES = {
+    "angry_v2.wav": "7c9885069f3f5910155315ecbbffc63ce8a7761c0d5701ff3e2b66143a60cd78",
     "default.wav": "a25fa9fa0f873989bf330acbb8b3386ba87657008019d1a6899053ec982b3640",
     "surprise.wav": "0f4911f93b27e055420d5792f7574608b4b92bde87afb92012952591dc4e2dbb",
     "shy_aux.wav": "a03653e31ea4f07bddaade481b52f3ec4196b316ae2f7bb5505005a3454dcb19",

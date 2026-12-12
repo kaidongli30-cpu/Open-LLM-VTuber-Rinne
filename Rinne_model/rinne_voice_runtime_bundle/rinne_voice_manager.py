@@ -42,6 +42,7 @@ EMOTION_REFERENCES = (
     PROJECT_ROOT / "assets" / "rinne-voice-v2" / "surprise.wav",
     PROJECT_ROOT / "assets" / "rinne-voice-v2" / "shy_aux.wav",
     PROJECT_ROOT / "assets" / "rinne-voice-v2" / "angry.wav",
+    PROJECT_ROOT / "assets" / "rinne-voice-v2" / "angry_v2.wav",
 )
 
 V2_GPT = GSV_ROOT / "GPT_weights_v2" / "rinne_e15.ckpt"
