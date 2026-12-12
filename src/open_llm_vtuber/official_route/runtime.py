@@ -190,14 +190,14 @@ class OfficialRouteRuntime:
         if mode is None:
             return None
         if mode == "invalid":
-            return "⚙ 没有这个指令。可用：/anthropic、/openai、/relay（/apinebula），/official 回到上次的官方通道"
+            return "⚙ 没有这个指令。可用：/anthropic、/openai、/relay，/official 回到上次的官方通道"
         await self.state.set_manual(mode, now=_now(metadata))
         await self.state.render_status(now=_now(metadata))
         selected = (await self.state.snapshot(now=_now(metadata)))["route"]
         return {
             "anthropic": "⚙ 已切到 Anthropic",
             "openai": "⚙ 已切到 OpenAI",
-            "apinebula": "⚙ 已切到中转站（APINebula）",
+            "apinebula": "⚙ 已切到中转站",
         }[selected]
 
     def _history(self, agent, current_text=None):

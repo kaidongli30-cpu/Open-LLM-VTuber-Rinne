@@ -122,18 +122,35 @@ def _is_usable_api_key(value: str) -> bool:
     )
 
 
-def _read_api_key_file(value: str) -> str:
+def _read_api_key_file(value: str, *, data_root: Path | None = None) -> str:
     path_value = str(value or "").strip()
     if not path_value:
         return ""
     try:
         from .data_paths import data_path
-        path = data_path(Path(path_value).expanduser()).resolve(strict=True)
+        path = Path(path_value).expanduser()
+        path = (data_path(path) if data_root is None else data_root / path).resolve(strict=True)
         if not path.is_file() or path.stat().st_size > 4096:
             return ""
         return path.read_text(encoding="utf-8").strip()
     except OSError:
         return ""
+
+
+def resolve_media_api_key(value: str | None, file: str | None, *, data_root: Path | None = None) -> str:
+    """Use the same key sources for Gemini requests and for client upgrades."""
+    def expand(text: str | None) -> str:
+        return re.sub(r"\$\{(\w+)\}", lambda match: os.getenv(match[1], ""), text or "")
+
+    configured = expand(value)
+    candidates = (os.environ.get(MEDIA_API_KEY_ENV), os.environ.get(VIDEO_API_KEY_ENV), configured)
+    for candidate in candidates:
+        if _is_usable_api_key(candidate):
+            return candidate.strip()
+    from_file = _read_api_key_file(expand(file), data_root=data_root)
+    if _is_usable_api_key(from_file):
+        return from_file
+    return next((candidate.strip() for candidate in (*candidates, from_file) if candidate), "")
 
 
 def _native_base_url(value: str) -> str:
@@ -168,12 +185,7 @@ def settings_from_character_config(character_config: Any) -> VideoAnalyzerSettin
     media = getattr(agent_config, "media_analysis", None)
     configured_fields = getattr(agent_config, "model_fields_set", set())
     if media is not None and "media_analysis" in configured_fields:
-        api_key = (
-            os.environ.get(MEDIA_API_KEY_ENV)
-            or os.environ.get(VIDEO_API_KEY_ENV)
-            or str(getattr(media, "api_key", "") or "")
-            or _read_api_key_file(getattr(media, "api_key_file", ""))
-        )
+        api_key = resolve_media_api_key(getattr(media, "api_key", ""), getattr(media, "api_key_file", ""))
         base_url = (
             os.environ.get(MEDIA_BASE_URL_ENV)
             or os.environ.get(VIDEO_BASE_URL_ENV)
@@ -746,7 +758,11 @@ async def analyze_video_attachments(
             "video_count": len(videos),
         }
     if not _is_usable_api_key(settings.api_key):
-        return _failure_context(names), {
+        return (
+            "【本轮视频观察】\n"
+            "没有可用的 Gemini API-Key，后端没有观看本轮视频。不要猜测视频内容；"
+            "请告诉用户需要先在设置里填写 Gemini 的 API-Key。"
+        ), {
             "status": "configuration_error",
             "reason": "missing_api_key",
             "video_count": len(videos),

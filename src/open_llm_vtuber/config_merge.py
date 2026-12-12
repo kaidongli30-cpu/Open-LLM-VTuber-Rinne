@@ -377,6 +377,55 @@ def rename_default_user_file(config_path: str | Path, factory_path: str | Path) 
     return True
 
 
+_RELAY = (*LLM_CONFIGS, "openai_compatible_llm")
+_OLD_RELAY_URL = "https://apinebula.ai/v1"
+_OLD_RELAY_MODEL = "claude-opus-4-6"
+_OLD_GEMINI_URL = "https://apinebula.ai"
+_OFFICIAL_GEMINI_URL = "https://generativelanguage.googleapis.com"
+
+
+def old_client_endpoint_changes(config_path: str | Path, text: str) -> list[Change]:
+    """Plan the removal of shipped relay defaults from a client data folder."""
+    from .memory.memory_llm_fallback import may_send_request
+    from .video_analysis import _is_usable_api_key, resolve_media_api_key
+
+    config_path = Path(config_path)
+    if (config_path.parent / "run_server.py").exists():
+        return []
+    data = load_plain(text)
+    changes = []
+    # Judge the key against the old remote host even if the user changed the
+    # URL. A local URL can send without a key, but does not make one usable.
+    if not may_send_request(_OLD_RELAY_URL, _get(data, (*_RELAY, "llm_api_key"))):
+        for field, old in (("base_url", _OLD_RELAY_URL), ("model", _OLD_RELAY_MODEL)):
+            path = (*_RELAY, field)
+            if _get(data, path) == old:
+                changes.append(Change(path, "", "old_client_default"))
+    path = (*MEDIA, "base_url")
+    if _get(data, path) == _OLD_GEMINI_URL:
+        media = _get(data, MEDIA)
+        key = resolve_media_api_key(media.get("api_key"), media.get("api_key_file"),
+                                    data_root=config_path.parent)
+        if not _is_usable_api_key(key):
+            changes.append(Change(path, _OFFICIAL_GEMINI_URL, "old_client_default"))
+    return changes
+
+
+def clear_old_client_endpoints(config_path: str | Path) -> list[str]:
+    """The sole endpoint exception to additive upgrades: change three exact old defaults."""
+    config_path = Path(config_path)
+    if (config_path.parent / "run_server.py").exists():
+        return []
+    raw = config_path.read_bytes()
+    text, bom, newline = decode_config(raw)
+    changes = old_client_endpoint_changes(config_path, text)
+    if changes:
+        updated = apply_changes(text, changes)
+        backup_config(config_path, raw, "before-endpoint-defaults")
+        write_atomic(config_path, encode_config(updated, bom, newline))
+    return [".".join(change.path) for change in changes]
+
+
 # -- Setting values ------------------------------------------------------------
 
 MISSING = object()
@@ -629,13 +678,24 @@ def _service_block(path: tuple[str, ...]) -> bool:
 def _local_address(url: Any) -> bool:
     if not isinstance(url, str):
         return False
-    host = (urlsplit(url if "//" in url else "//" + url).hostname or "").lower()
+    try:
+        parsed = urlsplit(url if "//" in url else "//" + url)
+        host = (parsed.hostname or "").encode("idna").decode("ascii").lower()
+    except (ValueError, UnicodeError):
+        return False
     if host == "localhost" or host.endswith(".local"):
         return True
     try:
         address = ipaddress.ip_address(host)
     except ValueError:
-        return False
+        # A LAN computer can have a single DNS label. Numeric and hexadecimal
+        # IPv4 spellings can also be a single label, but are not computer names.
+        return (
+            parsed.scheme in {"", "http", "https"}
+            and bool(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", host))
+            and any("a" <= ch <= "z" for ch in host)
+            and re.fullmatch(r"0x[0-9a-f]+", host) is None
+        )
     return address.is_loopback or address.is_private or address.is_unspecified
 
 

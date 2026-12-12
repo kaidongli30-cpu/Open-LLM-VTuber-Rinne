@@ -86,7 +86,7 @@ DIARY_DIR = CHAT_HISTORY_DIR / "diaries"           # 日记存放文件夹
 # LLM API 配置（兼容 DeepSeek / OpenAI-compatible 等接口）
 # 你可以直接在这里填写，也可以用环境变量覆盖：
 #   DIARY_LLM_API_KEY / DIARY_LLM_API_URL / DIARY_LLM_MODEL
-LLM_API_KEY = os.getenv("DIARY_LLM_API_KEY") or os.getenv("RINNE_APINEBULA_API_KEY", "")
+LLM_API_KEY = (os.getenv("DIARY_LLM_API_KEY") if os.getenv("DIARY_LLM_API_URL") else os.getenv("RINNE_APINEBULA_API_KEY", ""))
 LLM_API_URL = os.getenv("DIARY_LLM_API_URL", "https://apinebula.ai/v1/chat/completions")
 LLM_MODEL   = os.getenv("DIARY_LLM_MODEL", "claude-sonnet-4-6")
 
@@ -1838,6 +1838,9 @@ def generate_for_date(target_date: datetime):
         print(f"  日记内容预览：\n  ────────────\n  {diary_text[:120]}……")
     else:
         print(f"  [失败] 日记生成失败，跳过 {date_str}")
+        settings = effective_llm_settings()
+        if settings.source == "none" and not may_send_request(settings.api_url, settings.api_key):
+            return "missing_deepseek_key"
 
 
 def get_current_diary_date() -> datetime:

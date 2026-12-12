@@ -49,7 +49,7 @@ from .official_route.record_storage import process_lock
 from .settings_yaml import parse, replace_value
 from .mcpp.server_names import search_enabled, set_search_enabled
 from .usage_today import _key
-from .video_analysis import _native_base_url, _read_api_key_file
+from .video_analysis import _native_base_url, resolve_media_api_key
 
 AGENT = ("character_config", "agent_config")
 BMA = AGENT + ("agent_settings", "basic_memory_agent")
@@ -144,12 +144,7 @@ def _official_filled(name):
 
 
 def _gemini_key(data):
-    return (
-        os.environ.get("RINNE_MEDIA_GEMINI_API_KEY")
-        or os.environ.get("RINNE_VIDEO_GEMINI_API_KEY")
-        or _resolved(_get(data, MEDIA + ("api_key",), ""))
-        or _read_api_key_file(_get(data, MEDIA + ("api_key_file",), ""))
-    )
+    return resolve_media_api_key(_get(data, MEDIA + ("api_key",)), _get(data, MEDIA + ("api_key_file",)))
 
 
 def _host(url):

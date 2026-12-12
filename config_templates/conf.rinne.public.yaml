@@ -283,7 +283,7 @@ character_config:
           usd_reminder_line: null # 美元每日提醒线（官方通道）
         official_route:
           enabled: false # true 才启用；false 时全部走下面的 llm_provider
-          route: anthropic # 开机默认：anthropic / openai / apinebula（apinebula 就是下面的 llm_provider）；配置和聊天指令谁最后改听谁
+          route: anthropic # 开机默认：anthropic / openai / apinebula（apinebula 就是中转站）；配置和聊天指令谁最后改听谁
           chat_check_mode: explicit_only # 每轮一次 Sonnet 明确风险检查；检查没过只影响当轮
           model: claude-opus-4-6 # Anthropic 聊天模型，必须在代码价目表内
           thinking: true # 是否开思考
@@ -366,11 +366,11 @@ character_config:
 
       # OpenAI 兼容推理后端
       openai_compatible_llm:
-        base_url: 'https://apinebula.ai/v1'
+        base_url: ''
         llm_api_key: '${RINNE_APINEBULA_API_KEY}'
         organization_id: null # 组织 ID
         project_id: null # 项目 ID
-        model: 'claude-opus-4-6'
+        model: ''
         temperature: 1.0 # 温度，介于 0 到 2 之间
         max_concurrent_requests: 1
         upstream_warning_seconds: 15 # 上游迟迟未开始回复时记录警告

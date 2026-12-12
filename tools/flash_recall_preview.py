@@ -96,7 +96,7 @@ def paid_destination(relay):
         or not key
     ):
         raise ValueError(
-            "Paid preview requires the configured Opus 4.6 APINebula HTTPS relay and its key"
+            "Paid preview requires the configured Opus 4.6 HTTPS relay and its key"
         )
     return f"https://{RELAY_HOST}/v1/chat/completions", key
 

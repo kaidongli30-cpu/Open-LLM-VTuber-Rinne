@@ -104,7 +104,7 @@ class OfficialRouteConfig(I18nMixin, BaseModel):
         "model": Description(en="Official dialogue model", zh="官方通道大脑型号"),
         "route": Description(
             en="Selected provider; the latest configuration/menu change wins",
-            zh="选择 Anthropic、OpenAI 或 APINebula；配置与菜单最后改的算数",
+            zh="选择 Anthropic、OpenAI 或中转站；配置与菜单最后改的算数",
         ),
         "effort": Description(
             en="Model-specific effort; null preserves the official default",

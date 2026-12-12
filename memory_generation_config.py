@@ -12,11 +12,9 @@ import diary_generator
 # ==================== API 设置 ====================
 
 # 默认沿用 diary_generator.py 的 API Key。
-# 如需让周记/月记单独使用另一把 Key，可设置 MEMORY_GENERATION_API_KEY。
-API_KEY = os.getenv("MEMORY_GENERATION_API_KEY") or diary_generator.LLM_API_KEY
-
-# OpenAI-compatible 的完整聊天补全地址
-BASE_URL = "https://apinebula.ai/v1/chat/completions"
+# 周记、月记若使用独立接口，同时设置 MEMORY_GENERATION_API_URL 和 MEMORY_GENERATION_API_KEY。
+BASE_URL = os.getenv("MEMORY_GENERATION_API_URL") or diary_generator.LLM_API_URL
+API_KEY = (os.getenv("MEMORY_GENERATION_API_KEY", "") if os.getenv("MEMORY_GENERATION_API_URL") else diary_generator.LLM_API_KEY)
 
 # 周记和月记使用的模型
 MODEL = "claude-opus-4-6"

@@ -44,6 +44,7 @@ from src.open_llm_vtuber.data_paths import (
     resolve_character_history_root,
 )
 from src.open_llm_vtuber.config_merge import (
+    clear_old_client_endpoints,
     fill_missing_settings_file,
     rename_default_user_file,
 )
@@ -96,7 +97,7 @@ class _SkipDayBeforeFirstStart(Exception):
 
 
 def _diary_missing_notification(
-    memory_day, report=None, exception=None
+    memory_day, report=None, exception=None, *, reason: str | None = None
 ) -> dict[str, object]:
     """A sticky home-page notice: the last complete day ended without a diary."""
 
@@ -104,6 +105,7 @@ def _diary_missing_notification(
         "type": "memory-notification",
         "level": "error",
         "code": "diary_missing",
+        **({"reason": reason} if reason else {}),
         "memory_day": memory_day.isoformat(),
         "sticky": True,
         "message": (
@@ -240,7 +242,8 @@ def prepare_rinne_memories_on_startup(
     try:
         if skip_before_first_start:
             raise _SkipDayBeforeFirstStart
-        diary_generator.generate_for_date(last_complete_day)
+        result = diary_generator.generate_for_date(last_complete_day)
+        diary_reason = "missing_deepseek_key" if result == "missing_deepseek_key" else None
     except _SkipDayBeforeFirstStart:
         logger.info(
             f"[记忆生成] {last_complete_day:%Y-%m-%d} 在第一次启动之前，不写日记；"
@@ -259,7 +262,7 @@ def prepare_rinne_memories_on_startup(
                 "本次暂停周记和月记；后端仍会继续启动。"
             )
             outcome.notifications.append(
-                _diary_missing_notification(last_complete_day.date(), report)
+                _diary_missing_notification(last_complete_day.date(), report, reason=diary_reason)
             )
         else:
             record(report, "write_diary", "pending", "日记已写好，等你批准")
@@ -713,6 +716,11 @@ def fill_new_settings_for_client() -> None:
             "[配置] 用户名没能改成「用户」（{}），沿用原来的设置。",
             type(exc).__name__,
         )
+    try:
+        if clear_old_client_endpoints(default_config_path()):
+            logger.info("[配置] 已更新旧出厂的接口默认设置；改之前的文件备份在 conf_backups。")
+    except Exception as exc:
+        logger.warning("[配置] 没能更新旧出厂的接口默认设置（{}），沿用原来的设置。", type(exc).__name__)
     try:
         added = fill_missing_settings_file(default_config_path(), factory)
     except Exception as exc:

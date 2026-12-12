@@ -222,6 +222,7 @@ def display_processor():
                             elif tag.state == TagState.END:
                                 text = ")"
 
+                    text = re.sub(re.escape("[focused]"), "", text, flags=re.IGNORECASE)
                     display = DisplayText(text=text)  # Simplified DisplayText creation
                     yield sentence, display, actions  # Yield the tuple
                 elif isinstance(item, dict):

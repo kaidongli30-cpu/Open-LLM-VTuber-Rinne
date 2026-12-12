@@ -8,6 +8,8 @@ from collections import deque
 from datetime import date
 from pathlib import Path
 
+from upgrade_codes.upgrade_core.language import get_system_language
+
 from . import daily_child_events as daily
 from .child_event_activity import activity_path
 from .child_event_v24 import writer_settings
@@ -56,7 +58,9 @@ def ownership_marker(work: Path, day_path: Path) -> Path:
 
 def _provider_failure(exc: DailyChildEventProviderError) -> str:
     code = str(exc)
-    if code == "api_key_missing" or code in {
+    if code == "api_key_missing":
+        return "missing_key"
+    if code in {
         f"provider_http_error:{status}" for status in (401, 402, 403)
     }:
         return "access"
@@ -127,6 +131,8 @@ def run_backfill_card(day, name, history, work, settings, config_path, gate, res
             except ValueError:
                 status = "card_failure"
 
+        if status == "missing_key":
+            request_marker(result_path).unlink(missing_ok=True)
         if status not in {"card_failure", "written"}:
             return outcome | {"status": status}
         try:
@@ -204,7 +210,13 @@ class BackfillBatch:
         if requested and status in {"network", "retry", "blocked"}:
             self.failure_streak += 1
             self.network_streak = self.network_streak + 1 if status == "network" else 0
-        if status == "access":
+        if status == "missing_key":
+            self.stop_reason = (
+                "没有能用的钥匙，这次没有发出请求，先停下。"
+                if get_system_language() == "zh"
+                else "No usable key, so nothing was sent. Stopped for now."
+            )
+        elif status == "access":
             self.stop_reason = "接口拒绝了请求（钥匙或余额的问题），这次先停下。"
         elif self.network_streak >= 3:
             self.stop_reason = "连不上接口（网络或代理的问题），这次先停下。"
