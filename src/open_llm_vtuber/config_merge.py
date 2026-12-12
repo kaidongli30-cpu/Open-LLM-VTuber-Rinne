@@ -45,6 +45,19 @@ LLM_CONFIGS = (*AGENT, "llm_configs")
 DEEPSEEK_KEY = (*LLM_CONFIGS, "deepseek_llm", "llm_api_key")
 BOCHA_KEY = (*BASIC_AGENT, "bocha_api_key")
 MEDIA = (*AGENT, "media_analysis")
+EMOTION_REFERENCES = (*CHARACTER, "tts_config", "gpt_sovits_tts", "emotion_references")
+ANGRY_REFERENCE = (*EMOTION_REFERENCES, "angry")
+OLD_ANGRY_REFERENCE = {
+    "ref_audio_path": "assets/rinne-voice-v2/angry.wav",
+    "prompt_lang": "ja",
+    "prompt_text": "士道、私怒ってるからね。急に走って逃げて……",
+}
+NEW_ANGRY_REFERENCE = {
+    "ref_audio_path": "assets/rinne-voice-v2/angry_v2.wav",
+    "aux_ref_audio_paths": ["assets/rinne-voice-v2/default.wav"],
+    "prompt_lang": "ja",
+    "prompt_text": "もう、それは、士道が私を女の子扱いしてくれてなかっただけでしょ？",
+}
 
 # Blocks that describe one online service: a filled-in key keeps its own
 # connection settings instead of picking up another release's defaults.
@@ -315,7 +328,7 @@ def fill_missing_settings(user_text: str, factory_text: str) -> tuple[str, list[
                     (-indent, len(added), "\n".join(block) + "\n")
                 )
                 added.append((*path, key_node.value))
-            elif isinstance(value_node, MappingNode):
+            elif isinstance(value_node, MappingNode) and path != EMOTION_REFERENCES:
                 walk(value_node, found[1], (*path, key_node.value))
 
     walk(factory_root, user_root, ())
@@ -394,13 +407,14 @@ def old_client_endpoint_changes(config_path: str | Path, text: str) -> list[Chan
         return []
     data = load_plain(text)
     changes = []
-    # Judge the key against the old remote host even if the user changed the
-    # URL. A local URL can send without a key, but does not make one usable.
-    if not may_send_request(_OLD_RELAY_URL, _get(data, (*_RELAY, "llm_api_key"))):
-        for field, old in (("base_url", _OLD_RELAY_URL), ("model", _OLD_RELAY_MODEL)):
-            path = (*_RELAY, field)
-            if _get(data, path) == old:
-                changes.append(Change(path, "", "old_client_default"))
+    relay_url = (*_RELAY, "base_url")
+    if _get(data, relay_url) == _OLD_RELAY_URL and not may_send_request(
+        _OLD_RELAY_URL, _get(data, (*_RELAY, "llm_api_key"))
+    ):
+        changes.append(Change(relay_url, "", "old_client_default"))
+        relay_model = (*_RELAY, "model")
+        if _get(data, relay_model) == _OLD_RELAY_MODEL:
+            changes.append(Change(relay_model, "", "old_client_default"))
     path = (*MEDIA, "base_url")
     if _get(data, path) == _OLD_GEMINI_URL:
         media = _get(data, MEDIA)
@@ -424,6 +438,26 @@ def clear_old_client_endpoints(config_path: str | Path) -> list[str]:
         backup_config(config_path, raw, "before-endpoint-defaults")
         write_atomic(config_path, encode_config(updated, bom, newline))
     return [".".join(change.path) for change in changes]
+
+
+def replace_default_angry_reference(
+    config_path: str | Path, factory_path: str | Path
+) -> bool:
+    """Update the shipped reference as a unit, using only the matching factory."""
+    config_path, factory_path = Path(config_path), Path(factory_path)
+    if (config_path.parent / "run_server.py").exists() or config_path.resolve() == factory_path.resolve():
+        return False
+    raw = config_path.read_bytes()
+    text, bom, newline = decode_config(raw)
+    if _get(load_plain(text), ANGRY_REFERENCE) != OLD_ANGRY_REFERENCE:
+        return False
+    factory = load_plain(decode_config(factory_path.read_bytes())[0])
+    if _get(factory, ANGRY_REFERENCE) != NEW_ANGRY_REFERENCE:
+        return False
+    updated = apply_changes(text, [Change(ANGRY_REFERENCE, NEW_ANGRY_REFERENCE, "voice_reference")])
+    backup_config(config_path, raw, "before-angry-reference")
+    write_atomic(config_path, encode_config(updated, bom, newline))
+    return True
 
 
 # -- Setting values ------------------------------------------------------------
@@ -841,8 +875,22 @@ class _Carry:
             if self.changed(path):
                 self.take(path, "persona")
 
+    def angry_reference(self) -> None:
+        old = _get(self.old, ANGRY_REFERENCE)
+        current = _get(self.factory, ANGRY_REFERENCE)
+        if not isinstance(old, Mapping) or not isinstance(current, Mapping) or old == current:
+            return
+        is_default = old == OLD_ANGRY_REFERENCE or (
+            old.keys() == OLD_ANGRY_REFERENCE.keys()
+            and all(self.defaults.is_default(self.release, (*ANGRY_REFERENCE, field), value)
+                    for field, value in old.items())
+        )
+        if not is_default:
+            self.changes[ANGRY_REFERENCE] = Change(ANGRY_REFERENCE, copy.deepcopy(old), "voice_reference")
+
     def run(self) -> list[Change]:
         self.keys()
+        self.angry_reference()
         if self.media_key_elsewhere:
             self.take_block(MEDIA, "key")
         self.brain()

@@ -140,7 +140,7 @@ def _read_api_key_file(value: str, *, data_root: Path | None = None) -> str:
 def resolve_media_api_key(value: str | None, file: str | None, *, data_root: Path | None = None) -> str:
     """Use the same key sources for Gemini requests and for client upgrades."""
     def expand(text: str | None) -> str:
-        return re.sub(r"\$\{(\w+)\}", lambda match: os.getenv(match[1], ""), text or "")
+        return re.sub(r"\$\{(\w+)\}", lambda match: os.getenv(match[1], ""), "" if text is None else str(text))
 
     configured = expand(value)
     candidates = (os.environ.get(MEDIA_API_KEY_ENV), os.environ.get(VIDEO_API_KEY_ENV), configured)
