@@ -107,7 +107,7 @@ character_config:
       enabled: False
       provider: 'gemini_native'
       base_url: 'https://generativelanguage.googleapis.com'
-      model: 'gemini-2.0-flash'
+      model: 'gemini-3.5-flash'
       api_key: ''
       api_key_file: 'local_config/gemini_video_api_key.txt'
       timeout_seconds: 180
@@ -293,7 +293,7 @@ character_config:
 
       gemini_llm:
         llm_api_key: ''
-        model: 'gemini-2.0-flash-exp' # 使用的模型
+        model: 'gemini-3.6-flash' # 使用的模型
         temperature: 1.0 # 温度，介于 0 到 2 之间
 
       zhipu_llm:
