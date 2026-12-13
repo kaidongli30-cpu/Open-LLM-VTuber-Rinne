@@ -571,7 +571,7 @@ class RinnePrivatePlugin(Star):
                     health = await self._bridge_client.health(status_sender_id)
                 except (BridgeClientConfigurationError, BridgeTurnError):
                     status = (
-                        "QQ 通道可以收发消息，但 12394 凛祢后端当前没有接通。\n"
+                        "QQ 通道可以收发消息，但凛祢后端当前没有接通。\n"
                         "状态：暂时不可回复。"
                     )
                     if proactive is not None:
@@ -584,7 +584,7 @@ class RinnePrivatePlugin(Star):
                 lines = [
                     "凛祢：可回复" if ready else "凛祢：尚未完全就绪",
                     (
-                        "本次 /status 已到达 12394；你看到这条回复，"
+                        "本次 /status 已到达凛祢后端；你看到这条回复，"
                         "即表示 NapCat、OneBot、AstrBot 与 QQ 往返正常。"
                     ),
                     "模型会话核心：已加载（本次未调用模型 API）"
