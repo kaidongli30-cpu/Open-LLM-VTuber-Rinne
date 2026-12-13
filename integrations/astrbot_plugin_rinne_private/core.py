@@ -4,12 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
+from time import monotonic
+import uuid
 from collections import deque
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable
+
+
+from .completion_judge import UNFINISHED
+from .quiet_submit import QuietSubmitter
 
 
 STATE_VERSION = 2
@@ -60,7 +67,10 @@ class AtomicPendingStore:
             payload = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, UnicodeError, json.JSONDecodeError) as exc:
             raise PendingStoreError("pending state is unreadable") from exc
-        if not isinstance(payload, dict) or payload.get("version") not in {1, STATE_VERSION}:
+        if not isinstance(payload, dict) or payload.get("version") not in {
+            1,
+            STATE_VERSION,
+        }:
             raise PendingStoreError("pending state version is invalid")
         state_version = int(payload["version"])
         raw_senders = payload.get("senders")
@@ -77,10 +87,7 @@ class AtomicPendingStore:
             if state_version == 1:
                 if not all(isinstance(item, str) for item in items):
                     raise PendingStoreError("pending legacy text items are invalid")
-                items = [
-                    {"parts": [{"type": "text", "text": item}]}
-                    for item in items
-                ]
+                items = [{"parts": [{"type": "text", "text": item}]} for item in items]
             if not all(_valid_message_item(item) for item in items):
                 raise PendingStoreError("pending message items are invalid")
             if not isinstance(seen, list) or not all(
@@ -89,7 +96,9 @@ class AtomicPendingStore:
                 raise PendingStoreError("pending message IDs are invalid")
             loaded[sender_id] = _SenderState(
                 items=list(items),
-                seen_message_ids=deque(seen[-SEEN_MESSAGE_LIMIT:], maxlen=SEEN_MESSAGE_LIMIT),
+                seen_message_ids=deque(
+                    seen[-SEEN_MESSAGE_LIMIT:], maxlen=SEEN_MESSAGE_LIMIT
+                ),
             )
         self._senders = loaded
 
@@ -216,12 +225,12 @@ def build_submission(
 def build_submission_text(items: tuple[str, ...]) -> str:
     """Compatibility helper used by existing callers and tests."""
 
-    structured = tuple(
-        {"parts": [{"type": "text", "text": item}]} for item in items
-    )
+    structured = tuple({"parts": [{"type": "text", "text": item}]} for item in items)
     return build_submission(structured)[0]
 
 
+# Called with a fifth keyword argument, waited=True, only for a turn that went out after the long
+# "still unfinished" wait; every other call keeps the original four arguments.
 Submitter = Callable[[str, str, str, tuple[dict[str, Any], ...]], AsyncIterator[str]]
 SentenceDeliverer = Callable[[str], Awaitable[None]]
 SessionEnder = Callable[[str, str], Awaitable[bool]]
@@ -229,7 +238,7 @@ StatusProvider = Callable[[str], Awaitable[str]]
 
 
 class StrictOverController:
-    """Buffer every private message until a standalone `over` is received."""
+    """Serialize manual submission and optional quiet-period submission."""
 
     def __init__(
         self,
@@ -237,6 +246,16 @@ class StrictOverController:
         store: AtomicPendingStore,
         max_pending_messages: int = 64,
         max_pending_chars: int = 45_000,
+        auto_submit_enabled: bool = False,
+        auto_submit_quiet_seconds: float = 10,
+        typing_hold_seconds: float = 20,
+        unfinished_wait_seconds: float = 120,
+        completion_judge=None,
+        clock=monotonic,
+        sleep=asyncio.sleep,
+        on_event=None,
+        on_reply_complete=None,
+        on_judge=None,
     ) -> None:
         if max_pending_messages < 1 or max_pending_chars < 1:
             raise ValueError("pending limits must be positive")
@@ -244,6 +263,153 @@ class StrictOverController:
         self._max_pending_messages = max_pending_messages
         self._max_pending_chars = max_pending_chars
         self._locks: dict[str, asyncio.Lock] = {}
+        self._auto_handlers = {}
+        self._typing_revisions = {}
+        self._on_event = on_event
+        self._on_reply_complete = on_reply_complete
+        # Optional local judge of "has the sender finished?"; None keeps the plain quiet-period submit.
+        self._judge = completion_judge
+        self._on_judge = on_judge
+        # What Rinne said last, per sender, only as background for the judge (kept in memory, gone after a restart).
+        self._last_reply: dict[str, str] = {}
+        self._quiet = QuietSubmitter(
+            self._auto_submit_due,
+            enabled=auto_submit_enabled,
+            quiet_seconds=auto_submit_quiet_seconds,
+            typing_hold_seconds=typing_hold_seconds,
+            unfinished_wait_seconds=unfinished_wait_seconds,
+            clock=clock,
+            sleep=sleep,
+        )
+
+    def has_seen(self, sender_id, message_id):
+        return self._store.has_seen(sender_id, message_id)
+
+    def sender_lock(self, sender_id):
+        """One lock for normal turns, idle archive, and proactive commit/send."""
+        return self._locks.setdefault(sender_id, asyncio.Lock())
+
+    def proactive_blockers(self, sender_id):
+        return {"typing": self._quiet.is_typing(sender_id),
+                "pending": bool(self._store.snapshot(sender_id)),
+                "busy": self.sender_lock(sender_id).locked()}
+
+    def typing_revision(self, sender_id):
+        return self._typing_revisions.get(sender_id, 0)
+
+    def record_typing(self, sender_id: str, active: bool) -> None:
+        if active:
+            self._typing_revisions[sender_id] = self.typing_revision(sender_id) + 1
+        self._quiet.typing(sender_id, active)
+
+    async def close(self):
+        await self._quiet.close()
+
+    def _emit(self, source, sender_id):
+        if self._on_event is not None:
+            self._on_event(source, self._quiet.is_typing(sender_id))
+
+    async def _submit_locked(
+        self, sender_id, message_id, submitter, deliver_sentence, source, waited=False
+    ):
+        self._store.mark_seen(sender_id, message_id)
+        pending = self._store.snapshot(sender_id)
+        if not pending:
+            return InputOutcome(
+                InputOutcomeKind.EMPTY, reply_text="还没有收到要提交的内容。"
+            )
+        self._emit(source, sender_id)
+        submission, media = build_submission(pending)
+        # Only a turn that went out after the long wait carries the extra argument.
+        turn = (
+            submitter(sender_id, message_id, submission, media, waited=True)
+            if waited
+            else submitter(sender_id, message_id, submission, media)
+        )
+        said = []
+        async for sentence in turn:
+            if sentence.strip():
+                said.append(sentence.strip())
+                await deliver_sentence(sentence.strip())
+        self._store.clear_items(sender_id)
+        if said:
+            self._last_reply[sender_id] = "\n".join(said)
+        if self._on_reply_complete is not None:
+            self._on_reply_complete()
+        return InputOutcome(InputOutcomeKind.SUBMITTED, pending_count=len(pending))
+
+    async def _judge_pending(self, sender_id):
+        """Ask the local judge whether the pending text is finished; never raises, anything odd gives None."""
+        pending = self._store.snapshot(sender_id)
+        if self._judge is None or not pending:
+            return None
+        submission, _media = build_submission(pending)
+        last_part = pending[-1]["parts"][-1]
+        try:
+            result = await self._judge.judge(
+                submission,
+                self._last_reply.get(sender_id, ""),
+                ends_with_text=last_part.get("type") in {"text", "audio_text"},
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            return None
+        if self._on_judge is not None:
+            try:
+                self._on_judge(result)
+            except Exception:
+                pass
+        return getattr(result, "verdict", None)
+
+    async def _auto_submit_due(self, sender_id, revision):
+        lock = self._locks.setdefault(sender_id, asyncio.Lock())
+        verdict = None
+        if not self._quiet.is_extended(sender_id):
+            # A read-only question that runs without the sender lock: a new message, a typing
+            # notice or a manual command cancels this task, and the timer starts over.
+            verdict = await self._judge_pending(sender_id)
+        async with lock:
+            if not self._quiet.due(sender_id, revision):
+                return
+            if verdict == UNFINISHED:
+                self._quiet.extend(sender_id)
+                return
+            waited = self._quiet.is_extended(sender_id)
+            self._quiet.cancel(sender_id)
+            submitter, deliver_sentence, on_error = self._auto_handlers[sender_id]
+            try:
+                await self._submit_locked(
+                    sender_id,
+                    "auto-" + uuid.uuid4().hex,
+                    submitter,
+                    deliver_sentence,
+                    "auto",
+                    waited=waited,
+                )
+            except Exception as exc:
+                if on_error is not None:
+                    await on_error(exc)
+
+    async def end_if_idle(
+        self,
+        *,
+        sender_id: str,
+        message_id: str,
+        can_end: Callable[[], bool],
+        end_session: SessionEnder,
+    ) -> str:
+        """Close only with an empty buffer, serialized with `over` and `/end`."""
+
+        lock = self._locks.setdefault(sender_id, asyncio.Lock())
+        async with lock:
+            # A new message may arrive while waiting for a model turn to finish.
+            if not can_end():
+                return "not_due"
+            if self._store.snapshot(sender_id):
+                return "pending"
+            closed = await end_session(sender_id, message_id)
+            return "closed" if closed else "no_session"
 
     async def handle_text(
         self,
@@ -255,11 +421,12 @@ class StrictOverController:
         deliver_sentence: SentenceDeliverer,
         end_session: SessionEnder | None = None,
         status_provider: StatusProvider | None = None,
+        drop_handler: Callable[[], Awaitable[str]] | None = None,
     ) -> InputOutcome:
         normalized = text.strip()
         parts = [{"type": "text", "text": normalized}] if normalized else []
 
-        async def legacy_submitter(sender, message, submission, _media):
+        async def legacy_submitter(sender, message, submission, _media, waited=False):
             async for sentence in submitter(sender, message, submission):  # type: ignore[call-arg]
                 yield sentence
 
@@ -271,6 +438,7 @@ class StrictOverController:
             deliver_sentence=deliver_sentence,
             end_session=end_session,
             status_provider=status_provider,
+            drop_handler=drop_handler,
         )
 
     async def handle_message(
@@ -283,6 +451,8 @@ class StrictOverController:
         deliver_sentence: SentenceDeliverer,
         end_session: SessionEnder | None = None,
         status_provider: StatusProvider | None = None,
+        drop_handler: Callable[[], Awaitable[str]] | None = None,
+        auto_error=None,
     ) -> InputOutcome:
         lock = self._locks.setdefault(sender_id, asyncio.Lock())
         async with lock:
@@ -295,7 +465,16 @@ class StrictOverController:
             if len(parts) == 1 and parts[0].get("type") == "text":
                 normalized = str(parts[0].get("text") or "").strip()
             command = normalized.casefold()
+            if command == "/drop":
+                self._store.mark_seen(sender_id, message_id)
+                reply = (
+                    await drop_handler()
+                    if drop_handler is not None
+                    else "⚙ 最近没发过表情包"
+                )
+                return InputOutcome(InputOutcomeKind.STATUS, reply_text=reply)
             if command == "/cancel":
+                self._quiet.cancel(sender_id)
                 self._store.mark_seen(sender_id, message_id)
                 self._store.clear_items(sender_id)
                 return InputOutcome(
@@ -310,15 +489,25 @@ class StrictOverController:
                     if status_provider is not None
                     else "凛祢本地健康检查尚未配置。"
                 )
+                left = self._quiet.seconds_left(sender_id)
+                wait_line = (
+                    "现在没有在等"
+                    if left is None
+                    else f"在等，还剩 {math.ceil(left)} 秒"
+                    f"（最多等 {self._quiet.unfinished_wait_seconds:g} 秒）"
+                )
                 return InputOutcome(
                     InputOutcomeKind.STATUS,
                     reply_text=(
-                        f"{health_text}\n"
-                        f"当前缓存：{len(pending)} 条，等待你发送 over。"
+                        f"{health_text}\n当前缓存：{len(pending)} 条。\n"
+                        f"自动提交：{'开' if self._quiet.enabled else '关'}，"
+                        f"静默 {self._quiet.quiet_seconds:g} 秒\n"
+                        f"等你说完：{wait_line}"
                     ),
                     pending_count=len(pending),
                 )
             if command == "/end":
+                next_action = "下一次提交内容" if self._quiet.enabled else "下一次发送 over"
                 pending = self._store.snapshot(sender_id)
                 if pending:
                     self._store.mark_seen(sender_id, message_id)
@@ -338,33 +527,19 @@ class StrictOverController:
                     return InputOutcome(
                         InputOutcomeKind.SESSION_ENDED,
                         reply_text=(
-                            "这次聊天已经保存好了。下一次发送 over 时会开始一份新记录。"
+                            f"这次聊天已经保存好了。{next_action}时会开始一份新记录。"
                         ),
                     )
                 return InputOutcome(
                     InputOutcomeKind.SESSION_ENDED,
                     reply_text=(
-                        "现在没有正在记录的聊天。下一次发送 over 时会开始一份新记录。"
+                        f"现在没有正在记录的聊天。{next_action}时会开始一份新记录。"
                     ),
                 )
             if command == "over":
-                self._store.mark_seen(sender_id, message_id)
-                pending = self._store.snapshot(sender_id)
-                if not pending:
-                    return InputOutcome(
-                        InputOutcomeKind.EMPTY,
-                        reply_text="还没有收到要提交的内容。",
-                    )
-                submission, media = build_submission(pending)
-                async for sentence in submitter(
-                    sender_id, message_id, submission, media
-                ):
-                    if sentence.strip():
-                        await deliver_sentence(sentence.strip())
-                self._store.clear_items(sender_id)
-                return InputOutcome(
-                    InputOutcomeKind.SUBMITTED,
-                    pending_count=len(pending),
+                self._quiet.cancel(sender_id)
+                return await self._submit_locked(
+                    sender_id, message_id, submitter, deliver_sentence, "over"
                 )
 
             if not parts:
@@ -398,6 +573,8 @@ class StrictOverController:
                     pending_count=len(pending),
                 )
             self._store.append(sender_id, message_id, parts)
+            self._auto_handlers[sender_id] = (submitter, deliver_sentence, auto_error)
+            self._quiet.message(sender_id)
             return InputOutcome(
                 InputOutcomeKind.BUFFERED,
                 pending_count=len(pending) + 1,

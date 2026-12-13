@@ -10,7 +10,7 @@
     "description": "QQ 缓冲与状态数据目录",
     "type": "string",
     "default": "",
-    "hint": "请填写本机独立的绝对目录，例如 D:\\RinneData\\qq_private；不要填写盘符根目录。"
+    "hint": "填启动脚本 -DataRoot 目录下的 qq_private，例如 D:\\RinneQQ\\data\\qq_private。"
   },
   "bridge_url": {
     "description": "本机凛祢后端桥接地址",
@@ -18,14 +18,86 @@
     "default": "http://127.0.0.1:12393/agent/private/v1/turn",
     "hint": "安全检查只允许 127.0.0.1 或 ::1。"
   },
+  "stickers_enabled": {
+    "description": "回复里带凛祢表情包",
+    "type": "bool",
+    "default": true,
+    "hint": "某张不想再看到时，在它发出后单独发 /drop。"
+  },
+  "proactive_enabled": {
+    "description": "凛祢主动给你发消息",
+    "type": "bool",
+    "default": true,
+    "hint": "凌晨 3 点到 9 点、桌宠窗口开着时不会发。"
+  },
   "max_pending_messages": {
-    "description": "一次 over 前最多缓存的消息条数",
+    "description": "一次提交前最多缓存的消息条数",
     "type": "int",
     "default": 64
   },
   "max_pending_chars": {
-    "description": "一次 over 前最多缓存的文字数",
+    "description": "一次提交前最多缓存的文字数",
     "type": "int",
     "default": 45000
+  },
+  "auto_submit_enabled": {
+    "description": "静默后自动提交（over 仍可马上提交）",
+    "type": "bool",
+    "default": true
+  },
+  "auto_submit_quiet_seconds": {
+    "description": "停止打字后等待多少秒再自动提交",
+    "type": "float",
+    "default": 10
+  },
+  "typing_hold_seconds": {
+    "description": "最后一次正在输入通知保留多少秒（避免切走后一直等待）",
+    "type": "float",
+    "default": 20
+  },
+  "completion_judge_enabled": {
+    "description": "到点后先用本机小模型判断你说完没有",
+    "type": "bool",
+    "default": true,
+    "hint": "装了 Ollama 和下面这个模型才会用上，没装就只按停顿时间回复。"
+  },
+  "completion_judge_model": {
+    "description": "判断你说没说完用的本机 Ollama 模型",
+    "type": "string",
+    "default": "qwen3.5:4b-q4_K_M",
+    "hint": "先运行 ollama pull qwen3.5:4b-q4_K_M 下载。"
+  },
+  "completion_judge_url": {
+    "description": "本机 Ollama 地址",
+    "type": "string",
+    "default": "http://127.0.0.1:11434",
+    "hint": "安全检查只允许 127.0.0.1 或 ::1，聊天文字不会离开这台电脑。"
+  },
+  "completion_judge_timeout_seconds": {
+    "description": "判断的超时秒数（模型已经装载时）",
+    "type": "float",
+    "default": 4,
+    "hint": "模型还没装载时会自动放宽到 15 秒，超时就当说完了、照旧提交。"
+  },
+  "unfinished_wait_seconds": {
+    "description": "判断你没说完时，最多等多少秒（从你最后一条消息或最后一次输入算起）",
+    "type": "float",
+    "default": 120,
+    "hint": "超过这个时间就交给凛祢，她会轻轻问一句“然后呢”。"
+  },
+  "bubble_delay_min_seconds": {
+    "description": "第二条起每条消息的基础停顿秒数",
+    "type": "float",
+    "default": 1.0
+  },
+  "bubble_delay_per_char_seconds": {
+    "description": "第二条起每个字符增加的停顿秒数",
+    "type": "float",
+    "default": 0.12
+  },
+  "bubble_delay_max_seconds": {
+    "description": "单条消息发送前的最长停顿秒数",
+    "type": "float",
+    "default": 4.0
   }
 }

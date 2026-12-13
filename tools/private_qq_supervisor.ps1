@@ -332,11 +332,20 @@ function Start-RecoveryTunnel {
     }
 }
 
+function Sync-RinnePlugin {
+    Get-ChildItem -LiteralPath $pluginSource -File |
+        Copy-Item -Destination $pluginTarget -Force
+    # The bundled stickers are the only plugin subfolder.
+    $stickerPack = Join-Path $pluginSource 'sticker_pack'
+    if (Test-Path -LiteralPath $stickerPack) {
+        Copy-Item -LiteralPath $stickerPack -Destination $pluginTarget -Recurse -Force
+    }
+}
+
 function Start-AstrBot {
     # Keep the runtime copy in sync whenever AstrBot is recovered or the brain
     # is restarted, not only when the supervisor itself first launches.
-    Get-ChildItem -LiteralPath $pluginSource -File |
-        Copy-Item -Destination $pluginTarget -Force
+    Sync-RinnePlugin
     $script:astrbotStartedAtUtc = [DateTime]::UtcNow
     $script:astrbotProcess = Start-HiddenRuntimeProcess -Name 'astrbot' `
         -FilePath $astrbotExe -ArgumentList @('run') `
@@ -678,7 +687,7 @@ foreach ($tempRoot in $tempRoots) {
     New-Item -ItemType Directory -Path $tempRoot -Force | Out-Null
 }
 New-Item -ItemType Directory -Path $pluginTarget -Force | Out-Null
-Get-ChildItem -LiteralPath $pluginSource -File | Copy-Item -Destination $pluginTarget -Force
+Sync-RinnePlugin
 $pluginConfig = Get-Content -LiteralPath $pluginConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $script:allowedSenderId = [string]$pluginConfig.allowed_sender_id
 if (-not $script:allowedSenderId) {
