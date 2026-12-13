@@ -1,3 +1,5 @@
+<!-- 宣传视频发布后在此放链接。 -->
+
 # Open-LLM-VTuber-Rinne
 
 凛祢桌宠支持文字和语音对话、换装、长期记忆以及其他许许多多你能想到的功能，并且有越来越多的功能在慢慢加入，作者的目的是让园神凛祢越来越像一个人类一样陪伴在你的身边。本指南介绍 Windows 桌面客户端的安装和使用。
@@ -6,6 +8,7 @@
 
 | 版本 | 发布日期 | 主要变化 |
 | --- | --- | --- |
+| 3.0.4 | 待发布 | 设置和桌宠右键菜单新增「支持开发者」。Windows 智能应用控制开启时会提示。 |
 | [3.0.3](CHANGELOG.md#303---2026-12-12) | 2026-12-12 | 更新时补问是否导入旧资料，记忆页可发起导入。桌面和安装列表统一显示 Rinne's Eden。 |
 | [3.0.2](CHANGELOG.md#302---2026-12-11) | 2026-12-11 | 预发布。能把 2.x 的聊天、日记、记忆、相册和设置搬过来；缺密钥时不再往外发请求、设置里说清用不了；慢网下载不再中途放弃；本机 Ollama 聊天能启动了。 |
 | [3.0.1](CHANGELOG.md#301---2026-12-11) | 2026-12-11 | 预发布。修好了第一次打开时密钥框打不进字、粘贴不进的问题；只换客户端，后台和运行文件不变。 |
@@ -16,6 +19,18 @@
 | [2.1.1](CHANGELOG.md#211---2026-09-30) | 2026-09-30 | 修复旧版升级失败和大量误报选择框，改善设置保留、更新下载、周记月记与长期记忆。 |
 
 [查看完整更新日志](CHANGELOG.md) · [下载 3.0.3（魔搭）](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop) · [下载 3.0.3（GitHub）](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.3) · [2.x 用户请看这里](#upgrade)
+
+## 建议配置
+
+| | 最低 | 推荐 |
+|---|---|---|
+| 系统 | Windows 10/11 64 位 | 同左 |
+| 硬盘 | 空出 20 GB | 空出 30 GB |
+| 内存 | 16 GB | 32 GB |
+| 显卡 | 不需要 | NVIDIA 4 GB 以上（装显卡版语音，说话快约 3 倍） |
+| 网络 | 第一次打开要下载约 5 GB；聊天要能连上 DeepSeek | 同左 |
+
+处理器没有硬性要求，越快她开口前等得越短。
 
 ## 1. 下载和安装
 
@@ -32,7 +47,7 @@
 
 - 先下约 3.5 GB：Python 环境、凛祢的声音、语音识别、搜索工具和默认的夏季校服；
 - 之后在后台再下约 1.6 GB：记忆检索模型和另外 4 套衣服；
-- 全部装好后，你选的位置里约占 13 GB（下载过程中还要临时多占一些），请至少留出 17 GB 空闲。选盘符根目录或已经有别的东西的文件夹时，程序会在里面建一个 `RinneEden` 文件夹。
+- 全部装好后，你选的位置里约占 13 GB（下载过程中还要临时多占一些），请至少留出 20 GB 空闲。选盘符根目录或已经有别的东西的文件夹时，程序会在里面建一个 `RinneEden` 文件夹。
 
 主下载源是魔搭，慢了或不可用会自动换成备用来源（GitHub 等）；中途断了，重新打开会接着下。下好之后你会看到一个提示：还差一把 DeepSeek 密钥。
 
@@ -129,3 +144,12 @@ uv run run_server.py
 - 凛祢的声音是爱好者训练的声线，仅供个人学习和非商业使用，不得用来冒充真人或他人、伪造录音、诈骗、骚扰或误导他人，详见魔搭 `rinne-voice` 页。
 - Live2D 样本模型按 [Live2D 的许可](LICENSE-Live2D.txt)；界面字体是霞鹜文楷屏幕阅读版（SIL OFL 1.1）。
 - 项目基于 [Open-LLM-VTuber](https://github.com/Open-LLM-VTuber/Open-LLM-VTuber)，语音合成用 [GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS)，语音识别用 sherpa-onnx 的 SenseVoice。
+
+## 支持开发者
+
+如果你喜欢凛祢，可以用微信扫一扫，请开发者喝杯奶茶。
+
+<img src="docs/images/wechat-reward.jpg" alt="微信赞赏码" width="256">
+
+作者：<img src="docs/images/avatar-moneshizuka.png" alt="" width="26" height="26" align="middle"> MoneShizuka（いざよい＿みく）、<img src="docs/images/avatar-claude.png" alt="" width="26" height="26" align="middle"> Claude（Anthropic）、<img src="docs/images/avatar-codex.png" alt="" width="26" height="26" align="middle"> Codex（OpenAI）<br>
+<sub>头像图：@hhxk233（Claude、Codex）、@date_a_sketch（MoneShizuka）</sub>
