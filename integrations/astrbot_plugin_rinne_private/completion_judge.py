@@ -231,8 +231,10 @@ class CompletionJudge:
                     answer = (
                         message.get("content") if isinstance(message, dict) else None
                     )
-        except asyncio.TimeoutError:
-            reason = "timeout"
+        except asyncio.TimeoutError as exc:
+            # With nothing listening, Windows runs into the connect limit above first: that is "not running".
+            never_connected = isinstance(exc, getattr(aiohttp, "ConnectionTimeoutError", ()))
+            reason = "unreachable" if never_connected else "timeout"
         except (aiohttp.ClientError, OSError):
             reason = "unreachable"
         except ValueError:
