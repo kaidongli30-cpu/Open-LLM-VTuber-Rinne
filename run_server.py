@@ -18,6 +18,7 @@ import argparse
 import subprocess
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+from io import StringIO
 import tomli
 import uvicorn
 from loguru import logger
@@ -40,9 +41,11 @@ from src.open_llm_vtuber.rinne_renderer_profile import (
 from src.open_llm_vtuber.data_paths import (
     character_history_root,
     config_path as default_config_path,
+    configured_data_root,
     logs_root,
     resolve_character_history_root,
 )
+from src.open_llm_vtuber.data_root import initialize_data_root
 from src.open_llm_vtuber.config_merge import (
     clear_old_client_endpoints,
     fill_missing_settings_file,
@@ -813,6 +816,19 @@ def parse_args():
     return parser.parse_args()
 
 
+def sync_startup_config() -> None:
+    data_root = configured_data_root()
+    if data_root is None or (data_root / "conf.yaml").exists():
+        upgrade_manager.sync_user_config()
+        return
+
+    # Recreate missing installed settings from the program bundled with this version.
+    program_root = Path(__file__).resolve().parent
+    initialize_data_root(
+        data_root, program_root / "conf.yaml", StringIO(), program_root=program_root
+    )
+
+
 def _exit_with_error(_: BaseException) -> None:
     """The error is already logged; a failed start must not end like a normal stop."""
 
@@ -841,9 +857,8 @@ def run(console_log_level: str):
     else:
         check_frontend_submodule(lang)
 
-    # Sync user config with default config
     try:
-        upgrade_manager.sync_user_config()
+        sync_startup_config()
     except Exception as e:
         logger.error(f"Error syncing user config: {e}")
 
