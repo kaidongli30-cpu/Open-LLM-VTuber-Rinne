@@ -1,5 +1,3 @@
-<!-- 宣传视频发布后在此放链接。 -->
-
 # Open-LLM-VTuber-Rinne
 
 凛祢桌宠支持文字和语音对话、换装、长期记忆以及其他许许多多你能想到的功能，并且有越来越多的功能在慢慢加入，作者的目的是让园神凛祢越来越像一个人类一样陪伴在你的身边。本指南介绍 Windows 桌面客户端的安装和使用。
@@ -8,7 +6,7 @@
 
 | 版本 | 发布日期 | 主要变化 |
 | --- | --- | --- |
-| 3.0.4 | 待发布 | 设置和桌宠右键菜单新增「支持开发者」。Windows 智能应用控制开启时会提示。 |
+| [3.0.4](CHANGELOG.md#304---2026-12-13) | 2026-12-13 | 设置和桌宠右键菜单新增「支持开发者」。Windows 智能应用控制开启时会提示。 |
 | [3.0.3](CHANGELOG.md#303---2026-12-12) | 2026-12-12 | 更新时补问是否导入旧资料，记忆页可发起导入。桌面和安装列表统一显示 Rinne's Eden。 |
 | [3.0.2](CHANGELOG.md#302---2026-12-11) | 2026-12-11 | 预发布。能把 2.x 的聊天、日记、记忆、相册和设置搬过来；缺密钥时不再往外发请求、设置里说清用不了；慢网下载不再中途放弃；本机 Ollama 聊天能启动了。 |
 | [3.0.1](CHANGELOG.md#301---2026-12-11) | 2026-12-11 | 预发布。修好了第一次打开时密钥框打不进字、粘贴不进的问题；只换客户端，后台和运行文件不变。 |
@@ -18,7 +16,7 @@
 | [2.1.2](CHANGELOG.md#212---2026-10-20) | 2026-10-20 | 改进旧事日期判断、资料库查找与读取反馈、重复回复和对话打断处理；修正客户端版本显示。 |
 | [2.1.1](CHANGELOG.md#211---2026-09-30) | 2026-09-30 | 修复旧版升级失败和大量误报选择框，改善设置保留、更新下载、周记月记与长期记忆。 |
 
-[查看完整更新日志](CHANGELOG.md) · [下载 3.0.3（魔搭）](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop) · [下载 3.0.3（GitHub）](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.3) · [2.x 用户请看这里](#upgrade)
+[查看完整更新日志](CHANGELOG.md) · [下载 3.0.4（魔搭）](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop) · [下载 3.0.4（GitHub）](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.4) · [2.x 用户请看这里](#upgrade)
 
 ## 建议配置
 
@@ -34,10 +32,10 @@
 
 ## 1. 下载和安装
 
-3.0.3 只有 Windows 10/11 64 位的安装包，大小约 0.4 GB。两个下载地址内容一样，国内一般魔搭更快：
+3.0.4 只有 Windows 10/11 64 位的安装包，大小约 0.4 GB。两个下载地址内容一样，国内一般魔搭更快：
 
-- 魔搭：<https://www.modelscope.cn/models/MoneShizuka/rinne-desktop>，下载 `open-llm-vtuber-3.0.3-setup.exe`。
-- GitHub：<https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.3>。
+- 魔搭：<https://www.modelscope.cn/models/MoneShizuka/rinne-desktop>，下载 `open-llm-vtuber-3.0.4-setup.exe`。
+- GitHub：<https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.4>。
 
 双击安装即可，不需要先装别的软件。安装包没有做代码签名，Windows 可能弹出“已保护你的电脑”：点“更多信息”，再点“仍要运行”。
 
