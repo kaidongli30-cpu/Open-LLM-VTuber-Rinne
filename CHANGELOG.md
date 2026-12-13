@@ -5,6 +5,8 @@
 - 设置和桌宠右键菜单新增「支持开发者」，可以在同一页阅读开发者留言和查看微信赞赏码。
 - Windows 智能应用控制开启时，安装和更新会提示，客户端启动后也会显示可关闭的提示。
 - 更新安装说明，列出最低和推荐配置。
+- QQ 私聊插件更新：不用再发 over，停 10 秒她就会回；回复会带凛祢表情包；她也会主动找你（默认开，用的是你自己的模型额度，插件设置里能关）。
+  The QQ direct-message plugin replies after 10 seconds of silence, so you no longer need to send `over`. Replies include Rinne stickers, and she can message you first. Proactive messages are on by default and use your own model quota. You can turn them off in the plugin settings.
 
 ## [3.0.3] - 2026-12-12
 
