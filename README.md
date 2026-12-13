@@ -151,5 +151,5 @@ uv run run_server.py
 
 <img src="docs/images/wechat-reward.jpg" alt="微信赞赏码" width="256">
 
-作者：<img src="docs/images/avatar-moneshizuka.png" alt="" width="26" height="26" align="middle"> MoneShizuka（いざよい＿みく）、<img src="docs/images/avatar-claude.png" alt="" width="26" height="26" align="middle"> Claude（Anthropic）、<img src="docs/images/avatar-codex.png" alt="" width="26" height="26" align="middle"> Codex（OpenAI）<br>
+作者：<img src="docs/images/avatar-moneshizuka.png" alt="" width="26" height="26" align="middle"> MoneShizuka（いざよい_みく）、<img src="docs/images/avatar-claude.png" alt="" width="26" height="26" align="middle"> Claude（Anthropic）、<img src="docs/images/avatar-codex.png" alt="" width="26" height="26" align="middle"> Codex（OpenAI）<br>
 <sub>头像图：@hhxk233（Claude、Codex）、@date_a_sketch（MoneShizuka）</sub>
