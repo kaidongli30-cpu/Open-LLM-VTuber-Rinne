@@ -312,9 +312,9 @@ async def run_request(request, relay, judge, *, record_usage=None):
             for cleaner in (_strip_leading_internal_analysis, _strip_answer_number_prefix,
                             _strip_provider_control_tokens, _strip_message_time_context_echo):
                 raw = cleaner(raw)
-            if "？" in raw or "?" in raw:
-                if judge is None:
-                    raise ProactiveBrainError("question_judge_unavailable")
+            # The legacy guard can call the main model again. With no judge,
+            # keep the proactive draft and continue through normal formatting.
+            if judge is not None and ("？" in raw or "?" in raw):
                 judge_token = judge.push_trace_sink(question_rows.append) if callable(getattr(judge, "push_trace_sink", None)) else None
                 view = request.view
                 view._question_judge_llm = judge
