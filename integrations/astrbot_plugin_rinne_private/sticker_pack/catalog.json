@@ -1,0 +1,305 @@
+{
+  "version": 1,
+  "items": [
+    {
+      "name": "yes",
+      "file": "library/yes.gif",
+      "sha256": "7a54f1dbef89aab742d4cf89c5df4ff398cab8e8d5d9911be129ba433286bd92",
+      "bytes": 1446627,
+      "width": 500,
+      "height": 500,
+      "frames": 34,
+      "description": "她微笑着闭眼点头，显得愉悦而赞同。",
+      "dropped": false,
+      "precheck": {
+        "status": "passed",
+        "line_sha256": "2ac8f68a749e774d871c64e1e7926efaf2003bc629973bc0675e81ab0ad0922d"
+      }
+    },
+    {
+      "name": "中指",
+      "file": "library/中指.gif",
+      "sha256": "83ecdae9f5a21a333a80cb9f193c7072c52e89359d79c5aacbdf2eed46c00e10",
+      "bytes": 1548316,
+      "width": 500,
+      "height": 500,
+      "frames": 34,
+      "description": "她神情不爽且嫌弃地向前竖起中指。",
+      "dropped": false,
+      "precheck": {
+        "status": "passed",
+        "line_sha256": "cfea58e15cb658ad093a7784f208d929d42178584c7dbfa490f2953cf0a2b8ca"
+      }
+    },
+    {
+      "name": "吃薯片",
+      "file": "library/吃薯片.gif",
+      "sha256": "279ff1cc2166508a605fc1394739dfc765d6edf8d2bda1344221d613a712d489",
+      "bytes": 1495370,
+      "width": 500,
+      "height": 500,
+      "frames": 34,
+      "description": "她眼神呆呆地放空，一脸满足地嚼着薯片。",
+      "dropped": false,
+      "precheck": {
+        "status": "passed",
+        "line_sha256": "266168ce3e107879bf86edca53c093ca7f22d6218a49df29b0bc7ab6f757ff66"
+      }
+    },
+    {
+      "name": "吐舌",
+      "file": "library/吐舌.gif",
+      "sha256": "42a74ebe7a128e61e253aa71f1450f57237cb56577434ef6ff60fbcb0d278c02",
+      "bytes": 1519010,
+      "width": 500,
+      "height": 500,
+      "frames": 34,
+      "description": "她双手握拳俏皮吐舌，神情调皮得意。",
+      "dropped": false,
+      "precheck": {
+        "status": "passed",
+        "line_sha256": "1f4928e39ac5bb0a943d2be4981655f12757d0e0077de7f1d7b3c525371f0822"
+      }
+    },
+    {
+      "name": "启动",
+      "file": "library/启动.gif",
+      "sha256": "e98e6bbd3222a3e296c4c0ea53111b9c0624ff8e60f00a2fad83a80930da8a61",
+      "bytes": 604490,
+      "width": 500,
+      "height": 500,
+      "frames": 28,
+      "description": "她展示手机发现余额为零，神情十分震惊。",
+      "dropped": false,
+      "precheck": {
+        "status": "passed",
+        "line_sha256": "a499b2741b5e0ef49c222f22c6ec33a2d6e86ca0431297eda62931285bf08e5c"
+      }
+    },
+    {
+      "name": "喝奶茶",
+      "file": "library/喝奶茶.gif",
+      "sha256": "3fef5cd5f50d4687c23e708dc7cc56484984840d0ae28e7edbbe4bc00bb01092",
+      "bytes": 1472203,
+      "width": 500,
+      "height": 500,
+      "frames": 34,
+      "description": "她闭眼吸了一口珍珠奶茶，显得惬意又满足。",
+      "dropped": false,
+      "precheck": {
+        "status": "passed",
+        "line_sha256": "38e9575be2edc7face51adf7a76fa31040bd9f91bedfed1db7ba2e36557a16a5"
+      }
+    },
+    {
+      "name": "噗呲",
+      "file": "library/噗呲.gif",
+      "sha256": "770286324660b744d4c8a3e8835f4699027c9bce73ee32441acb6ed756b4698b",
+      "bytes": 1480419,
+      "width": 500,
+      "height": 500,
+      "frames": 34,
+      "description": "她捂着嘴眯眼偷笑，感到十分好笑与开心。",
+      "dropped": false,
+      "precheck": {
+        "status": "passed",
+        "line_sha256": "81950b491ce27cfc573719445053bfc347ed1b1345d885980d1df8acf9be773c"
+      }
+    },
+    {
+      "name": "害羞",
+      "file": "library/害羞.gif",
+      "sha256": "6825c197c4281395d369a81450b2ee676ad47361430d44fb72a3f37f573c163d",
+      "bytes": 1703746,
+      "width": 500,
+      "height": 500,
+      "frames": 34,
+      "description": "她双手捂嘴害羞眨眼，身旁飘出爱心。",
+      "dropped": false,
+      "precheck": {
+        "status": "passed",
+        "line_sha256": "a3df8506d84f0197cbe38528c2f1942995400f59eac9d61af61f25e7cdc6922f"
+      }
+    },
+    {
+      "name": "思考",
+      "file": "library/思考.gif",
+      "sha256": "cbc4c1bdabd83e253908674bfc1e45de379b7dc1c79dc5d4a6d9b60fb300ad12",
+      "bytes": 2987329,
+      "width": 500,
+      "height": 500,
+      "frames": 34,
+      "description": "她在数学公式前发呆思考，神态茫然困惑。",
+      "dropped": false,
+      "precheck": {
+        "status": "passed",
+        "line_sha256": "459d547160b39328223a8dec576c5e1ad1f762251b4faf8ba4e5e38f6b982eab"
+      }
+    },
+    {
+      "name": "我擦",
+      "file": "library/我擦.gif",
+      "sha256": "2821821a663a45ab2f24a6f142e696ebe7a9e776b79457adc6836f9ac96c27ea",
+      "bytes": 1574486,
+      "width": 500,
+      "height": 500,
+      "frames": 34,
+      "description": "她鼓着脸一脸不爽地拿着抹布在擦拭。",
+      "dropped": false,
+      "precheck": {
+        "status": "passed",
+        "line_sha256": "ba5c3b36ce387e346eb6d08c49aed9ee28f456ee5b5bcc8d7375fb1741ea2068"
+      }
+    },
+    {
+      "name": "扣脸",
+      "file": "library/扣脸.gif",
+      "sha256": "5fcff192761b1049c76897f335fc1a50a448a33f7cdbc474f8254a8e1671dc9d",
+      "bytes": 1511640,
+      "width": 500,
+      "height": 500,
+      "frames": 34,
+      "description": "她用手指抠着脸，流着冷汗尴尬地苦笑。",
+      "dropped": false,
+      "precheck": {
+        "status": "passed",
+        "line_sha256": "b80f22d8675a78a84e044f5b6c0749495b3b434de9c8d69cdfa154f7ccdcf706"
+      }
+    },
+    {
+      "name": "扶墙",
+      "file": "library/扶墙.gif",
+      "sha256": "905afbf0ec901b0eeb2c5d5e995e1886ab5f47bd5d83e0a494b4d3f7c007e729",
+      "bytes": 708725,
+      "width": 500,
+      "height": 500,
+      "frames": 34,
+      "description": "她扶着墙探出头，神情羞怯又小心翼翼。",
+      "dropped": false,
+      "precheck": {
+        "status": "passed",
+        "line_sha256": "66e99515fee620152fde73fb4b2c3d36d6e83906f82d690deb4451d512b0cb2e"
+      }
+    },
+    {
+      "name": "抱抱",
+      "file": "library/抱抱.gif",
+      "sha256": "c27ea5e5b490cbdbf3a9d0149e56b2cbbe0b282389856902919c178c92372ae7",
+      "bytes": 1756958,
+      "width": 500,
+      "height": 500,
+      "frames": 34,
+      "description": "她微笑着向前张开双手拥抱，神态温柔亲切。",
+      "dropped": false,
+      "precheck": {
+        "status": "passed",
+        "line_sha256": "9343ab96bfa7e77ff8b92d65f1518ed9a7971f51b7947d8abb929292002e1e38"
+      }
+    },
+    {
+      "name": "捏脸",
+      "file": "library/捏脸.gif",
+      "sha256": "dd8791dc42a563b850240058aa00afa1c89ce52e0c468f2614f85911cc2bbe3d",
+      "bytes": 1522330,
+      "width": 500,
+      "height": 500,
+      "frames": 34,
+      "description": "她被双手挤捏脸颊，闭眼含泪十分委屈。",
+      "dropped": false,
+      "precheck": {
+        "status": "passed",
+        "line_sha256": "518c8ca938e73b98e8fd832f2aaf01afcad03e22bf9b55bd26ece99cf3ffd8b6"
+      }
+    },
+    {
+      "name": "捏鼻",
+      "file": "library/捏鼻.gif",
+      "sha256": "0af2ab79cdb46e92dea4416ef85bccacaf3d8bb315fc03e3b98f7f7cdedc1e29",
+      "bytes": 1504132,
+      "width": 500,
+      "height": 500,
+      "frames": 34,
+      "description": "她捏着鼻子闭上眼，神色嫌弃又难受。",
+      "dropped": false,
+      "precheck": {
+        "status": "passed",
+        "line_sha256": "18486247840b9e505c3b2ed11c04aa4b93be910c1b6c795b1c829dbf607929ef"
+      }
+    },
+    {
+      "name": "无语",
+      "file": "library/无语.gif",
+      "sha256": "31256966010af556bf67ad69eea2c744b6818e1a5203dd84326ddcad6c3f3f33",
+      "bytes": 1289370,
+      "width": 500,
+      "height": 500,
+      "frames": 34,
+      "description": "她皱眉后退并冒出省略号，显得尴尬无语。",
+      "dropped": false,
+      "precheck": {
+        "status": "passed",
+        "line_sha256": "56a1b925e270a22e66eb111fb8a505048b72ce3b027b1a35f453de4b6b8995b1"
+      }
+    },
+    {
+      "name": "比x",
+      "file": "library/比x.gif",
+      "sha256": "2ad537ffea60d781984a3a9ccb413c0c80bd1f68d30f25df031df61fef3b0581",
+      "bytes": 1612022,
+      "width": 500,
+      "height": 500,
+      "frames": 34,
+      "description": "她撇着嘴交叉手指比叉，神情不满又嫌弃。",
+      "dropped": false,
+      "precheck": {
+        "status": "passed",
+        "line_sha256": "24cc7bf043361e19b241957886ca7c0d421ed71b30b6405a329584678becb17c"
+      }
+    },
+    {
+      "name": "浇水",
+      "file": "library/浇水.gif",
+      "sha256": "9fb560b3eb4d23154f2fa7a7225fbc0f85adf016dd55f27be900263ebbea037d",
+      "bytes": 1276428,
+      "width": 500,
+      "height": 500,
+      "frames": 34,
+      "description": "她面带开心的笑容，拿着水壶浇水。",
+      "dropped": false,
+      "precheck": {
+        "status": "passed",
+        "line_sha256": "fcf85585030a4d6e074f6b7e066a744c340662542e380356f9a4c1ad60508966"
+      }
+    },
+    {
+      "name": "纸箱",
+      "file": "library/纸箱.gif",
+      "sha256": "dd932390c967f898cd3e65245b5b27f32fd3982580321fae610e01bff433c81c",
+      "bytes": 1356158,
+      "width": 500,
+      "height": 500,
+      "frames": 34,
+      "description": "她从求收养纸箱里探出头，神情委屈可怜。",
+      "dropped": false,
+      "precheck": {
+        "status": "passed",
+        "line_sha256": "5bd0fdcc3ee972475afab5fead41a7e66b09c62276a2f36f148be5838f146199"
+      }
+    },
+    {
+      "name": "阴险",
+      "file": "library/阴险.gif",
+      "sha256": "f0fceb17abf22bc18bbb8ad5745d1563f4b48f9b3a8da3394411b0212fe784dc",
+      "bytes": 1713859,
+      "width": 500,
+      "height": 500,
+      "frames": 34,
+      "description": "她带着阴险微笑逼近，脸色逐渐变暗。",
+      "dropped": false,
+      "precheck": {
+        "status": "passed",
+        "line_sha256": "680bb25f1de33b88b613d60a0752c2b919aaca7cef65a780b6eabf32261c937a"
+      }
+    }
+  ]
+}

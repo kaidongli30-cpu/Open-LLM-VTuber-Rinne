@@ -1,6 +1,6 @@
 # 在 QQ 与凛祢对话
 
-先按主 [README](../README.md) 完成后端、语音和桌面客户端安装，确认桌面端能回复。QQ 有两种接法：官方 QQ Bot 适合纯文字私聊；NapCat／AstrBot 接个人 QQ 小号，支持文字、语音、图片和文档，发送单独一条 `over` 才会让凛祢回复。两种方式都使用同一套凛祢后端和本地记忆，但要分别配置，不能把官方 Bot 的 OpenID 当作个人 QQ 号。
+先按主 [README](../README.md) 完成后端、语音和桌面客户端安装，确认桌面端能回复。QQ 有两种接法：官方 QQ Bot 适合纯文字私聊；NapCat／AstrBot 接个人 QQ 小号，支持文字、语音、图片和文档，停下约 10 秒她就回复，会带表情包，也会主动给你发消息。两种方式都使用同一套凛祢后端和本地记忆，但要分别配置，不能把官方 Bot 的 OpenID 当作个人 QQ 号。
 
 以下命令都在 **PowerShell** 中执行。个人 QQ 通道的监护脚本需要 [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows)；安装后，在项目文件夹地址栏输入 `pwsh` 并回车。路径 `D:\RinneQQ` 只是示例；换成自己有空间的文件夹。不要把账号、密码、Token、二维码、聊天记录或运行数据放进 Git 仓库。
 
@@ -76,8 +76,10 @@ Copy-Item -Path .\integrations\astrbot_plugin_rinne_private\* -Destination $plug
 再次运行 `& $astrbotExe run`，在 AstrBot 后台启用插件，并填写：
 
 - `allowed_sender_id`：唯一允许与小号对话的**主 QQ 号**，只填数字；
-- `data_root`：`D:\RinneQQ\data\qq_private`，改成自己的实际路径；
+- `data_root`：启动时 `-DataRoot` 目录下的 `qq_private`，例如 `D:\RinneQQ\data\qq_private`；
 - `bridge_url`：`http://127.0.0.1:12394/agent/private/v1/turn`。
+
+表情包和主动消息默认打开，可以在同一页面关掉。主动消息在凌晨 3 点到 9 点（电脑本地时间）和桌宠窗口开着时不发。
 
 插件配置会保存在 `$astrbotInstance\data\config\astrbot_plugin_rinne_private_config.json`。确认该文件存在，再停止手动运行的 AstrBot 和 NapCat。小号登录数据、主号白名单、媒体缓存、聊天输入和日志都留在自己电脑上。
 
@@ -89,13 +91,17 @@ Copy-Item -Path .\integrations\astrbot_plugin_rinne_private\* -Destination $plug
 .\tools\start_private_qq.ps1 -RuntimeRoot $qqRuntime -DataRoot $qqData -OpenRecoveryPage
 ```
 
-启动器会在本机运行独立的 QQ 后端 `12394`、AstrBot `6185/6199`、NapCat `6099` 和扫码页 `12395`；不会占用桌面后端的 `12393`。默认只在本机打开扫码页，不建立公网隧道。出现 `ready` 后，用主号给小号发消息，再单独发一条 `over`。`/status` 看缓存条数；`/cancel` 清空尚未提交的内容；`/end` 封存本次 QQ 聊天，下次消息另开记录。
+启动器会在本机运行独立的 QQ 后端 `12394`、AstrBot `6185/6199`、NapCat `6099` 和扫码页 `12395`；不会占用桌面后端的 `12393`。默认只在本机打开扫码页，不建立公网隧道。出现 `ready` 后，用主号给小号发消息，停下约 10 秒她就回复（单独发 `over` 马上回复）。`/status` 看状态和开关；`/cancel` 清空尚未提交的内容；`/drop` 停用刚发的表情包；`/end` 封存本次 QQ 聊天，下次消息另开记录。
+
+可选：装了 [Ollama](https://ollama.com/) 时运行一次 `ollama pull qwen3.5:4b-q4_K_M`，她会先看你的话说完没有再回复。
 
 如果桌面端用 `RINNE_DATA_ROOT` 指向了独立的记忆目录，在启动命令后加 `-ConversationDataRoot '你的绝对记忆目录'`，让 QQ 与桌面共用同一份记忆；QQ 运行缓存仍由 `-DataRoot` 单独保存。停用时执行：
 
 ```powershell
 .\tools\stop_private_qq.ps1 -DataRoot $qqData
 ```
+
+更新仓库代码后，先运行上面的停用命令，再重新运行启动命令，插件会自动换成新版。
 
 `restart_private_qq_brain.ps1 -DataRoot $qqData` 只重启 QQ 后端和 AstrBot，不停止 NapCat 登录。要在登录 Windows 后自动监护，先确认手动启动正常，再运行 `register_private_qq_guardian.ps1 -RuntimeRoot $qqRuntime -DataRoot $qqData`；用 `unregister_private_qq_guardian.ps1` 移除该计划任务。
 
