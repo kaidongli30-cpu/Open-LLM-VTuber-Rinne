@@ -88,7 +88,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/readme/expressions.png" alt="凛祢的几种表情：平时、温柔地笑、开心、惊讶、张望" width="100%">
+  <img src="docs/images/readme/expressions.png" alt="凛祢的两种表情：平时和开心" width="460">
   <br>
   <sub>说话时，她会跟着当下的情绪换表情。</sub>
 </p>
