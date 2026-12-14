@@ -82,9 +82,9 @@
 ## 她的样子
 
 <p align="center">
-  <img src="docs/images/readme/wardrobe.jpg" alt="凛祢的五套衣服：夏季校服、粉色睡衣、藏青水手服、牛角扣棉服、荷叶边泳装" width="100%">
+  <img src="docs/images/readme/wardrobe.jpg" alt="凛祢的六套衣服：夏季校服、冬季校服、红色开衫、粉色睡衣、藏青水手服、牛角扣棉服" width="100%">
   <br>
-  <sub>9 套衣服里的 5 套。左一是游戏里的夏季校服，后四套是作者原创（按 CC BY-NC 4.0 授权）。衣服在「设置 › 形象与换装」里换，她说完话才会换。</sub>
+  <sub>9 套衣服里的 6 套。左边三套是游戏里的衣服，右边三套是作者原创（按 CC BY-NC 4.0 授权）。衣服在「设置 › 形象与换装」里换，她说完话才会换。</sub>
 </p>
 
 <p align="center">
