@@ -136,12 +136,12 @@
 
 ```mermaid
 flowchart LR
-    you(["你"]) -->|"打字、说话、摄像头、屏幕"| client["桌面客户端<br/>Electron · 桌宠模式和窗口模式"]
-    phone(["手机 QQ（可选）"]) <--> qq["NapCat + AstrBot 插件<br/>或 QQ 官方机器人"]
+    you(["你"]) -->|"打字、说话<br/>摄像头、屏幕"| client["桌面客户端<br/>Electron"]
+    phone(["手机 QQ<br/>（可选）"]) <--> qq["QQ 接入<br/>NapCat + AstrBot<br/>或 QQ 官方机器人"]
     client <--> backend["凛祢后台<br/>Python · FastAPI"]
     qq <--> backend
-    backend --> local["在你电脑上运行<br/>GPT-SoVITS 声音 · SenseVoice 听写<br/>bge 记忆检索 · 聊天、日记和记忆"]
-    backend <-->|"聊天、搜索、整理记忆"| llm["大模型服务<br/>DeepSeek（默认）、中转站或官方接口"]
+    backend --> local["在你电脑上运行<br/>GPT-SoVITS 声音<br/>SenseVoice 听写<br/>bge 记忆检索<br/>聊天、日记和记忆"]
+    backend <-->|"聊天、搜索<br/>整理记忆"| llm["大模型服务<br/>DeepSeek（默认）<br/>中转站或官方接口"]
 ```
 
 后台基于开源项目 [Open-LLM-VTuber](https://github.com/Open-LLM-VTuber/Open-LLM-VTuber)，桌面客户端的源码在[前端仓库](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend)。
