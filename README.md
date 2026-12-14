@@ -1,3 +1,5 @@
+<p align="center"><b>中文</b> | <a href="README_en.md">English</a></p>
+
 <p align="center">
   <img src="docs/images/readme/banner.png" alt="凛祢桌宠 Rinne's Eden：一个会记住你的桌宠" width="100%">
 </p>
