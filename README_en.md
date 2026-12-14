@@ -30,7 +30,7 @@
 <p align="center">
   <img src="docs/images/readme/screenshot-main.png" alt="The Rinne's Eden 3.0 main window: chat on the left, Rinne on the right" width="88%">
   <br>
-  <sub>The 3.0 main window: chat on the left, Rinne on the right. Switch to pet mode and she sits in a corner of your desktop.</sub>
+  <sub>The 3.0 main window (the interface is in Chinese): chat on the left, Rinne on the right. Switch to pet mode and she sits in a corner of your desktop.</sub>
 </p>
 
 ## What is this
@@ -101,9 +101,9 @@ The app's interface and the full user guide are in Chinese. She speaks Japanese:
 ## How she remembers you
 
 <p align="center">
-  <a href="docs/images/readme/memory-flow.png"><img src="docs/images/readme/memory-flow.png" alt="Flowchart of the Rinne's Eden long-term memory system" width="78%"></a>
+  <a href="docs/images/readme/memory-flow-en.png"><img src="docs/images/readme/memory-flow-en.png" alt="Flowchart of the Rinne's Eden long-term memory system" width="78%"></a>
   <br>
-  <sub>The long-term memory pipeline, drawn from this repository's code. Labels are in Chinese; click to enlarge.</sub>
+  <sub>The long-term memory pipeline, drawn from this repository's code. Click to enlarge.</sub>
 </p>
 
 A day of memory goes like this:
@@ -139,7 +139,7 @@ The memory system is the biggest part of this project: 89 Python modules and abo
 ## How it's built
 
 <p align="center">
-  <img src="docs/images/readme/architecture.png" alt="How Rinne's Eden fits together: you talk to Rinne's backend through the desktop client or QQ on your phone; voice, speech recognition and memory retrieval run on your computer, while chat and memory work go to the LLM service you choose" width="100%">
+  <img src="docs/images/readme/architecture-en.png" alt="How Rinne's Eden fits together: you talk to Rinne's backend through the desktop client or QQ on your phone; voice, speech recognition and memory retrieval run on your computer, while chat and memory work go to the LLM service you choose" width="100%">
 </p>
 
 The backend is based on the open-source project [Open-LLM-VTuber](https://github.com/Open-LLM-VTuber/Open-LLM-VTuber). The desktop client's source code is in the [frontend repository](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend).
