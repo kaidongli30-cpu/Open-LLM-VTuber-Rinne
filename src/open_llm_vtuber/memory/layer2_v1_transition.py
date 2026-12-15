@@ -306,6 +306,40 @@ def _archive(root, name):
     return target, expected
 
 
+def _drop_repeated_archive(history, run_id):
+    """After a failed try, remove its archive if it only repeats the live files.
+
+    The archive is there to go back to the old version. While the live files are
+    still exactly what it holds there is nothing to go back to, and a try at every
+    start would pile up one full copy per start. Whatever goes wrong here is only
+    logged: it never changes how the try is filed.
+    """
+
+    archive_root = history / "layer2_v1_archive"
+    target = archive_root / run_id
+    try:
+        # What an earlier removal could not finish.
+        for leftover in archive_root.glob(".discarded-*"):
+            shutil.rmtree(leftover, ignore_errors=True)
+        if not target.is_dir():
+            return
+        held = runtime._read_json(target / "manifest.json")["files"]
+        if _inventory(history / "layer2") != held:
+            return
+        # Set aside first: a removal that stops half way must not leave a folder that
+        # still looks like an archive.
+        gone = archive_root / (".discarded-" + run_id)
+        target.rename(gone)
+        shutil.rmtree(gone)
+        logger.info("[Layer2] v1_transition_archive_removed {}", run_id)
+    except Exception as error:
+        logger.warning(
+            "[Layer2] v1_transition_archive_not_removed {} {}",
+            run_id,
+            type(error).__name__,
+        )
+
+
 def _normalize(text):
     return "".join(
         char
@@ -769,6 +803,8 @@ def run_v1_transition(memory_day, history, config_path, settings):
                 root / "runs" / run_id,
             )
         except Exception as error:
+            # Whatever the cause, the copy is of no use while nothing has changed.
+            _drop_repeated_archive(history, run_id)
             if getattr(error, "fatal_trial", False):
                 raise
             category = transition_failure_category(error)

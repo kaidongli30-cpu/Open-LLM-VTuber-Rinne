@@ -46,6 +46,10 @@ NON_COUNTING_CATEGORIES = frozenset(
 # Failures that usually go away without the reader changing any setting (money added,
 # connection back, service calmer): every start asks again, not only the first of a day.
 RETRY_AT_EVERY_START = frozenset({"balance", "network", "service"})
+# Codes of a model that stopped at its output limit with only part of an answer: the
+# second layer's v2 pipeline, its older tool-call path and the diary compaction. The
+# local Ollama event writer's own code is not among them; that path keeps its wording.
+TRUNCATED_CODES = ("v2_output_truncated", "provider_output_truncated")
 
 
 def transition_success_text():
@@ -328,6 +332,9 @@ def _failure_reason(kind, code, error_type, status, provider, message=""):
         )
     if code in {"diary_missing", "diary_missing_or_empty"}:
         return "那天的日记没写出来"
+    # The model wrote part of an answer and stopped at its output limit.
+    if not local_events and code.startswith(TRUNCATED_CODES):
+        return f"{service}这次没把结果写完整，下次开机会自己再试"
     if not local_events and (status in _REFUSED or status == 413):
         words = _their_words(message)
         kind_of_refusal = "too_long" if status == 413 else refusal_kind(status, message)
