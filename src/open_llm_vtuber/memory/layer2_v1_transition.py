@@ -26,13 +26,14 @@ from .layer2_limits import pending_diaries
 from .layer2_timeline import VERSION as TIMELINE_VERSION
 from .memory_status_report import (
     NON_COUNTING_CATEGORIES,
+    RETRY_AT_EVERY_START,
     provider_words,
     transition_failure_category,
 )
 
 
-# Tries that count: the model answered badly, refused the content, or the program
-# broke. A wrong model name, key, balance or connection never uses one up.
+# Tries that count: the model answered badly or not to the end, refused the content,
+# or the program broke. A wrong model name, key, balance or connection never does.
 MAX_ATTEMPTS = 3
 # Tries written by a release with another value here are kept in attempts.json but
 # no longer count, so a new release can give every reader a fresh start.
@@ -692,6 +693,20 @@ def _migrate(memory_day, history, config_path, settings, loaded, run_id, run_dir
     )
 
 
+def _waits_for_tomorrow(todays, facts):
+    """Whether today's tries say the service is not to be asked again until tomorrow."""
+
+    if any(item.get("counts", True) for item in todays):
+        # A try that used up a chance: nothing the reader does today changes that.
+        return True
+    if todays[-1]["category"] in RETRY_AT_EVERY_START:
+        # Money, connection and a busy service mend by themselves, so every start asks.
+        return False
+    # Refused for a reason only the reader can fix: wait until the settings change or
+    # are saved again.
+    return todays[-1].get("settings_fingerprint") == facts
+
+
 def run_v1_transition(memory_day, history, config_path, settings):
     root = history / "layer2_v1_transition"
     with runtime._daily_lock(root, "transition"):
@@ -722,12 +737,7 @@ def run_v1_transition(memory_day, history, config_path, settings):
         if len(counted) >= MAX_ATTEMPTS:
             raise _blocked(current[-1], "v1_transition_exhausted", "stopped")
         todays = [item for item in current if item["day"] == today]
-        if todays and (
-            any(item.get("counts", True) for item in todays)
-            or todays[-1].get("settings_fingerprint") == facts
-        ):
-            # A counted try waits for tomorrow. So does a try that did not count, until
-            # the reader changes the settings or saves them again.
+        if todays and _waits_for_tomorrow(todays, facts):
             raise _blocked(todays[-1], "v1_transition_waiting", "retry")
         run_id = f"{memory_day}_{uuid4().hex[:12]}"
         # Until it is known why it failed, a try counts: it may already have cost money.

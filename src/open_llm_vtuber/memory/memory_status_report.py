@@ -43,6 +43,9 @@ NON_COUNTING_CATEGORIES = frozenset(
         "diary_missing",
     }
 )
+# Failures that usually go away without the reader changing any setting (money added,
+# connection back, service calmer): every start asks again, not only the first of a day.
+RETRY_AT_EVERY_START = frozenset({"balance", "network", "service"})
 
 
 def transition_success_text():
@@ -106,12 +109,11 @@ def transition_failure_category(exception):
         code, error_type, status
     ):
         return "network"
-    if (
-        status == 429
-        or (status is not None and status >= 500)
-        or code.startswith("v2_output_truncated")
-    ):
+    if status == 429 or (status is not None and status >= 500):
         return "service"
+    # The model already wrote (and was paid for) an answer that did not fit.
+    if code.startswith("v2_output_truncated"):
+        return "truncated"
     if code in {"diary_missing", "diary_missing_or_empty"}:
         return "diary_missing"
     if code.startswith("v1_transition_archive_") or isinstance(cause, OSError):
@@ -175,17 +177,19 @@ def transition_texts(category, transition="retry", model="", message="", source=
             ),
         )
     if category == "balance":
-        return "DeepSeek 说账户余额不够了", "充值后明天会自动再试，不算次数"
+        return "DeepSeek 说账户余额不够了", "充值后重新打开凛祢就会再试，不算次数"
     if category == "network":
         return (
             "连不上 DeepSeek（网络或代理的问题）",
-            "检查一下网络和代理，明天会自动再试，不算次数",
+            "检查一下网络和代理，重新打开凛祢就会再试，不算次数",
         )
     if category == "service":
         return (
-            "DeepSeek 那边暂时太忙，或者这次没把结果写完整",
-            "明天会自动再试，不算次数",
+            "DeepSeek 那边暂时太忙",
+            "过一会儿重新打开凛祢就会再试，不算次数",
         )
+    if category == "truncated":
+        return "DeepSeek 这次没把结果写完整", "这次算一次机会，明天会再试"
     if category == "storage":
         return (
             "读取或保存个人背景文件时出了问题",
