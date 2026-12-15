@@ -35,13 +35,20 @@ from .memory_llm_fallback import (
     may_send_request,
     official_request_fields,
 )
+from .provider_message import MAX_BODY_BYTES, provider_error_message
 
 
 DEFAULT_CONFIG_PATH = Path("conf.yaml")
 
 
 class DailyChildEventProviderError(RuntimeError):
-    """A provider request failed before event validation or publication."""
+    """A provider request failed before event validation or publication.
+
+    ``provider_message`` is the service's own sentence about an HTTP error, with
+    key-like pieces removed; it is empty when there is none.
+    """
+
+    provider_message = ""
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -358,7 +365,9 @@ def _post_json(
         with response_context as response:
             raw = response.read()
     except urllib.error.HTTPError as exc:
-        raise DailyChildEventProviderError(f"provider_http_error:{exc.code}") from exc
+        error = DailyChildEventProviderError(f"provider_http_error:{exc.code}")
+        error.provider_message = _http_error_message(exc)
+        raise error from exc
     except (
         urllib.error.URLError,
         http.client.IncompleteRead,
@@ -378,6 +387,18 @@ def _post_json(
         raise DailyChildEventProviderError("provider_response_root_not_object")
     _write_json(response_path, value)
     return value
+
+
+def _http_error_message(exc: urllib.error.HTTPError) -> str:
+    """What the service wrote about the error: its reply only, never our request."""
+
+    try:
+        return provider_error_message(exc.read(MAX_BODY_BYTES))
+    except Exception:
+        return ""
+    finally:
+        with contextlib.suppress(Exception):
+            exc.close()
 
 
 def _text_from_openai_response(value: dict[str, Any]) -> str:

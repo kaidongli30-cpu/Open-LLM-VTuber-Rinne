@@ -4264,10 +4264,11 @@ class ModelCaller:
                 if getattr(exc, "fatal_trial", False):
                     raise
                 last_error = exc
-                save_json(
-                    attempt_dir / "error.json",
-                    dict(error_type=type(exc).__name__, reason=str(exc)),
-                )
+                record = dict(error_type=type(exc).__name__, reason=str(exc))
+                if getattr(exc, "provider_message", ""):
+                    # The service's own sentence about the refusal, already key-free.
+                    record["provider_message"] = exc.provider_message
+                save_json(attempt_dir / "error.json", record)
                 if attempt < max_attempts:
                     time.sleep(min(attempt * 2, 5))
         code = (

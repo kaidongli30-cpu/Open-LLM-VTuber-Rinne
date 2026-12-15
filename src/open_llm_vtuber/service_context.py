@@ -1,3 +1,4 @@
+import contextlib
 import os
 import json
 from typing import Callable
@@ -46,6 +47,21 @@ from .config_manager import (
     read_yaml,
     validate_config,
 )
+
+
+@contextlib.contextmanager
+def _starting(piece: str):
+    """Remember which part was starting when it fails, so a failed start can name it."""
+
+    try:
+        yield
+    except Exception as error:
+        try:
+            if not getattr(error, "init_piece", None):
+                error.init_piece = piece
+        except Exception:
+            pass
+        raise
 
 
 def _safe_character_config_log_fields(character_config) -> dict[str, str]:
@@ -403,7 +419,8 @@ class ServiceContext:
         self.init_live2d(config.character_config.live2d_model_name)
 
         # init asr from character config
-        self.init_asr(config.character_config.asr_config)
+        with _starting("asr"):
+            self.init_asr(config.character_config.asr_config)
 
         headless_private_bridge = _headless_private_bridge_enabled()
         if headless_private_bridge:
@@ -412,10 +429,12 @@ class ServiceContext:
             )
         else:
             # init tts from character config
-            self.init_tts(config.character_config.tts_config)
+            with _starting("tts"):
+                self.init_tts(config.character_config.tts_config)
 
             # init vad from character config
-            self.init_vad(config.character_config.vad_config)
+            with _starting("vad"):
+                self.init_vad(config.character_config.vad_config)
 
         basic_memory_config = (
             config.character_config.agent_config.agent_settings.basic_memory_agent
@@ -445,22 +464,26 @@ class ServiceContext:
             self.tool_adapter = ToolAdapter(server_registery=self.mcp_server_registery)
 
         # Initialize MCP Components before initializing Agent
-        await self._init_mcp_components(
-            effective_use_mcpp,
-            effective_enabled_servers,
-        )
+        with _starting("mcp"):
+            await self._init_mcp_components(
+                effective_use_mcpp,
+                effective_enabled_servers,
+            )
 
         # init agent from character config
-        await self.init_agent(
-            config.character_config.agent_config,
-            config.character_config.persona_prompt,
-        )
-        warm_up_flash_recall(config.character_config)
+        with _starting("agent"):
+            await self.init_agent(
+                config.character_config.agent_config,
+                config.character_config.persona_prompt,
+            )
+        with _starting("recall"):
+            warm_up_flash_recall(config.character_config)
 
         if not headless_private_bridge:
-            self.init_translate(
-                config.character_config.tts_preprocessor_config.translator_config
-            )
+            with _starting("translate"):
+                self.init_translate(
+                    config.character_config.tts_preprocessor_config.translator_config
+                )
         
         try:
             # 确定历史记录文件夹路径

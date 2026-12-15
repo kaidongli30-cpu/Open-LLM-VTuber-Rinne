@@ -62,6 +62,7 @@ from src.open_llm_vtuber.memory.startup_chat_history_archive import (
 from src.open_llm_vtuber.client_launch import (
     CLIENT_PROTOCOL_VERSION,
     client_stage,
+    context_failure_event,
     diary_review_options,
     diary_review_positions,
     emit_client_event,
@@ -1051,6 +1052,8 @@ def run(console_log_level: str):
         logger.info("Server context initialized successfully.")
     except Exception as e:
         logger.error(f"Failed to initialize server context: {e}")
+        # Tell the client which part did not start, so it can say what to do.
+        emit_client_event("fatal", **context_failure_event(e))
         sys.exit(1)  # Exit if initialization fails
 
     # Run the Uvicorn server

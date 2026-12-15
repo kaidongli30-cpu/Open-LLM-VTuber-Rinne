@@ -85,6 +85,31 @@ def client_stage(stage: str, **payload: Any) -> None:
     emit_client_event("stage", stage=stage, **payload)
 
 
+def context_failure_event(error: BaseException) -> dict[str, str]:
+    """The ``reason`` and ``piece`` of a ``fatal`` event for a context that did not start.
+
+    A DLL that cannot be loaded means a runtime piece of the program is damaged or
+    missing; any other failure is reported as a failed start of the named part.
+    ``piece`` is the part that was starting (``asr``, ``tts``, ``vad``, ...), or
+    ``unknown``. Both values are plain strings, as the client requires.
+    """
+
+    chain: list[BaseException] = []
+    current: BaseException | None = error
+    while current is not None and current not in chain and len(chain) < 8:
+        chain.append(current)
+        current = current.__cause__ or current.__context__
+    dll_failed = any("DLL load failed" in str(item) for item in chain)
+    piece = next(
+        (str(item.init_piece) for item in chain if getattr(item, "init_piece", None)),
+        "unknown",
+    )
+    return {
+        "reason": "runtime_dll_failed" if dll_failed else "context_init_failed",
+        "piece": piece,
+    }
+
+
 def server_port_override(
     environment: Mapping[str, str] | None = None,
 ) -> int | None:

@@ -30,6 +30,25 @@ POLL_SECONDS = 15 * 60
 MIN_REFRESH_SECONDS = 60
 LEASE_SECONDS = 45
 HTTP_TIMEOUT = (5, 10)
+# Why a reading failed, in words the reader can use. Each ends by saying chat is fine.
+# "密钥无效" and "连不上" keep their old words: the client translates those two itself.
+ERROR_TIMEOUT = "查询等太久没回音，稍后会再试，不影响聊天"
+ERROR_NO_QUERY = "这家服务不提供用量查询，不影响聊天"
+ERROR_BUSY = "服务那边暂时忙或出错，稍后会再试，不影响聊天"
+ERROR_UNREADABLE = "服务返回的内容看不懂，不影响聊天"
+ERROR_NO_BALANCE = "服务返回的内容里没有余额这一项，不影响聊天"
+ERROR_OTHER = "查询时出了意外，不影响聊天"
+ERROR_NOT_YET = "还没查询过，不影响聊天"
+
+
+def _status_error(status):
+    if status in (404, 405, 501):
+        return ERROR_NO_QUERY
+    if status == 429 or status >= 500:
+        return ERROR_BUSY
+    return f"服务返回了意外的状态（{status}），不影响聊天"
+
+
 # Third-party page, 2026-11-06, 推测; USD per million tokens.
 TERRA_INPUT_USD = 1
 TERRA_CACHED_USD = 0.05
@@ -196,7 +215,7 @@ class UsageMeter:
                 if response.status_code in {401, 403}:
                     return None, None, "密钥无效"
                 if response.status_code != 200:
-                    return None, None, "读不到"
+                    return None, None, _status_error(response.status_code)
                 data = response.json()
                 if source["kind"] == "relay":
                     return _number(data["total_usage"]) / RELAY_DISPLAY_UNITS_PER_CNY, "cny", None
@@ -205,15 +224,17 @@ class UsageMeter:
                     for row in infos:
                         if row.get("currency") == currency:
                             return _number(row["total_balance"]), currency.lower(), None
-                return None, None, "读不到"
+                return None, None, ERROR_NO_BALANCE
             finally:
                 response.close()
         except requests.Timeout:
-            return None, None, "超时"
+            return None, None, ERROR_TIMEOUT
         except requests.ConnectionError:
             return None, None, "连不上"
-        except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError):
-            return None, None, "读不到"
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return None, None, ERROR_UNREADABLE
+        except requests.RequestException:
+            return None, None, ERROR_OTHER
 
     def _refresh_sync(self, force):
         changed = False
@@ -223,7 +244,7 @@ class UsageMeter:
                 state = self._load()
                 saved = state["sources"].setdefault(identity, dict(kind=source["kind"], key_id=source["key_id"],
                                                                   part=source["part"], currency="cny",
-                                                                  status="error", error="读不到"))
+                                                                  status="error", error=ERROR_NOT_YET))
                 attempt = saved.get("attempt_at")
                 lease = saved.get("lease_until")
                 last_read = saved.get("read_at")
@@ -378,7 +399,7 @@ class UsageMeter:
         for (kind, currency), entries in groups.items():
             active = [entry for entry in entries if entry[3]]
             successful = [entry for entry in entries if entry[1].get("read_at")]
-            errors = [entry[1].get("error", "读不到") for entry in active if entry[1].get("status") == "error"]
+            errors = [entry[1].get("error", ERROR_NOT_YET) for entry in active if entry[1].get("status") == "error"]
             since = [entry[2]["since"] for entry in entries if entry[2].get("since")]
             reads = [entry[1]["read_at"] for entry in active if entry[1].get("read_at")]
             item = dict(id=kind, label="中转站" if kind == "relay" else "DeepSeek",
@@ -401,7 +422,7 @@ class UsageMeter:
         for identity, source in self.sources.items():
             if identity not in state["sources"] and (source["kind"], "cny") not in represented:
                 item = dict(id=source["kind"], label="中转站" if source["kind"] == "relay" else "DeepSeek",
-                            spent=0.0, status="error", error="读不到", since=None, read_at=None)
+                            spent=0.0, status="error", error=ERROR_NOT_YET, since=None, read_at=None)
                 if source["kind"] == "deepseek":
                     item["balance"] = None
                 cny.append(item)
@@ -512,7 +533,7 @@ class UsageMeter:
                     else:
                         errors.append(f"{item['label']}：{item['error']}")
             if all(item["status"] == "error" and not item.get("read_at") for item in cny["items"]):
-                lines.append("今天花费：读不到（" + "；".join(errors) + "）")
+                lines.append("今天花费：没查到（" + "；".join(errors) + "）")
             else:
                 line = f"今天花费（凌晨3点起）：¥{cny['total']:.2f}｜" + " · ".join(details)
                 lines.append(line + ("（" + "；".join(errors) + "）" if errors else ""))

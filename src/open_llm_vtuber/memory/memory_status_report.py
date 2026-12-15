@@ -11,10 +11,14 @@ from tempfile import NamedTemporaryFile
 from loguru import logger
 
 from ..official_route.record_storage import process_lock
+from .provider_message import refusal_kind, scrub_provider_text
 
 
 RECORD_HINT = "详情在 logs 文件夹的「记忆整理记录.txt」最上面一段。"
-UNKNOWN = "整理时出了点问题，下次开机会自己再试"
+UNKNOWN = "整理时程序出了意外，没能完成，下次开机会自己再试（出错的细节记在 logs 文件夹的日志里）"
+# Where the client keeps the model of each memory job (settings > models and keys).
+MODEL_SETTINGS = "「设置 › 模型与密钥 › 高级 › 记忆系统模型」"
+KEY_SETTINGS = "「设置 › 模型与密钥」"
 DEFAULT_STEPS = {
     "write_diary": "写日记",
     "diary": "日记压缩",
@@ -23,45 +27,83 @@ DEFAULT_STEPS = {
     "weekly": "写周记",
     "monthly": "写月记",
 }
-V1_TRANSITION_REASONS = {
-    "network": "暂时连不上 DeepSeek，请检查网络或代理",
-    "balance": "DeepSeek 的余额不足",
-    "settings": "第二层需要可用的 DeepSeek 配置",
-    "service": "DeepSeek 暂时忙或没有返回完整结果",
-    "storage": "读取或保存个人背景时出了问题",
-    "unknown": "这次的整理结果没通过检查",
-}
+# Failures that never use up one of the three tries: nothing was wrong with the
+# old background itself, and the request was refused before anything was written.
+NON_COUNTING_CATEGORIES = frozenset(
+    {
+        "model_name",
+        "key",
+        "settings",
+        "balance",
+        "network",
+        "service",
+        "storage",
+        "request",
+        "too_long",
+        "diary_missing",
+    }
+)
 
 
 def transition_success_text():
     return "旧的个人背景已经接到新版，以后每天照新规矩整理。"
 
 
+def _is_connection_failure(code, error_type, status):
+    return (
+        status == 408
+        or code.split(":", 1)[0]
+        in {"provider_connection_error", "provider_connection_failed"}
+        or bool(
+            {code, error_type}
+            & {
+                "TimeoutError",
+                "Timeout",
+                "ReadTimeout",
+                "ConnectTimeout",
+                "URLError",
+                "ConnectionError",
+                "ProxyError",
+                "ConnectionRefusedError",
+                "ConnectionResetError",
+            }
+        )
+    )
+
+
+# 4xx answers that refuse the request itself (the model name, the address, the content).
+_REFUSED = (400, 404, 405, 410, 422)
+
+
+def provider_words(exception):
+    """The service's own sentence about the error, key-free, or an empty string."""
+
+    cause = getattr(exception, "memory_model_error", None) or exception
+    return scrub_provider_text(getattr(cause, "provider_message", "") or "")
+
+
 def transition_failure_category(exception):
     cause = getattr(exception, "memory_model_error", None) or exception
     raw = str(cause)
     status = _http_status(raw, cause)
-    code = _error_code(raw, type(cause).__name__)
+    error_type = type(cause).__name__
+    code = _error_code(raw, error_type)
     if status == 402:
         return "balance"
     if (
         status in (401, 403)
-        or code
-        in {
-            "api_key_missing",
-            "missing_openai_api_key",
-            "v1_transition_deepseek_required",
-        }
+        or code in {"api_key_missing", "missing_openai_api_key"}
         or raw == "Selected cloud provider has no usable API key"
     ):
+        return "key"
+    if code == "v1_transition_deepseek_required":
         return "settings"
-    if (
-        status == 408
-        or isinstance(cause, (ConnectionError, TimeoutError))
-        or (
-            "连不上"
-            in _failure_reason("layer2", code, type(cause).__name__, status, None)
-        )
+    if status == 413:
+        return "too_long"
+    if status in _REFUSED:
+        return refusal_kind(status, provider_words(exception))
+    if isinstance(cause, (ConnectionError, TimeoutError)) or _is_connection_failure(
+        code, error_type, status
     ):
         return "network"
     if (
@@ -70,9 +112,111 @@ def transition_failure_category(exception):
         or code.startswith("v2_output_truncated")
     ):
         return "service"
-    if isinstance(cause, OSError):
+    if code in {"diary_missing", "diary_missing_or_empty"}:
+        return "diary_missing"
+    if code.startswith("v1_transition_archive_") or isinstance(cause, OSError):
         return "storage"
+    if code == "v1_transition_source_changed":
+        return "changed"
+    # The model answered, but what it wrote did not pass the checks.
+    if code.startswith(("v1_transition_", "v2_")):
+        return "rejected"
     return "unknown"
+
+
+def _their_words(message, lead="它的原话"):
+    words = scrub_provider_text(message, 80)
+    return f"（{lead}：{words}）" if words else ""
+
+
+def _change_model(source, change):
+    """Where the reader changes the personal background's model name, and how.
+
+    The settings page only has a row for it when the reader filled the job's own
+    model in (``source`` "custom"); otherwise the name sits in the settings file.
+    """
+
+    if source == "custom":
+        return f"到{MODEL_SETTINGS}里，把「个人背景」的「模型名称」{change}"
+    return f"把设置文件 conf.yaml 里 layer2_memory_generation 下面的 model 一行{change}"
+
+
+def transition_texts(category, transition="retry", model="", message="", source=""):
+    """What happened and what to do, for the old-to-new personal background step.
+
+    Returns ``(reason, action)``. Whether the failure used up a try is part of the
+    action, because that is what the reader wants to know next.
+    """
+
+    if transition == "stopped":
+        return "个人背景连着 3 次没接上新版，先停下了", "更新到新版后会自动再试"
+    saved = "保存后重新打开凛祢就会再试，不算次数"
+    words = _their_words(message)
+    model = " ".join(str(model or "").split())[:60]
+    if category == "model_name":
+        return (
+            f"DeepSeek 说没有“{model}”这个模型"
+            if model
+            else "DeepSeek 说设置里写的模型名不对",
+            f"{_change_model(source, '改成 deepseek-flash')}，{saved}",
+        )
+    if category == "key":
+        return (
+            "DeepSeek 不认设置里的密钥，或者还没填密钥",
+            f"到{KEY_SETTINGS}里检查 DeepSeek 密钥（在「记忆系统模型」里给个人背景单独填过密钥的，也看一下那里），{saved}",
+        )
+    if category == "settings":
+        return (
+            "个人背景现在只能用 DeepSeek 整理，设置里用的是别的服务",
+            (
+                f"到{MODEL_SETTINGS}里把「个人背景」改成 DeepSeek 的地址，或者清空那一行，{saved}"
+                if source == "custom"
+                else f"把设置文件 conf.yaml 里 layer2_memory_generation 下面的 provider_config_name 一行改成 deepseek_llm，{saved}"
+            ),
+        )
+    if category == "balance":
+        return "DeepSeek 说账户余额不够了", "充值后明天会自动再试，不算次数"
+    if category == "network":
+        return (
+            "连不上 DeepSeek（网络或代理的问题）",
+            "检查一下网络和代理，明天会自动再试，不算次数",
+        )
+    if category == "service":
+        return (
+            "DeepSeek 那边暂时太忙，或者这次没把结果写完整",
+            "明天会自动再试，不算次数",
+        )
+    if category == "storage":
+        return (
+            "读取或保存个人背景文件时出了问题",
+            "看看磁盘有没有写满、文件有没有被别的程序占着，明天会自动再试，不算次数",
+        )
+    if category == "diary_missing":
+        return "那天的日记没写出来", "日记写好后明天会自动再试，不算次数"
+    if category == "content":
+        return f"DeepSeek 拒收了这次要整理的内容{words}", "这次算一次机会，明天会再试"
+    if category == "too_long":
+        return (
+            f"要整理的内容超过了这个模型一次能读的长度{words}",
+            f"{_change_model(source, '换成一个能读更长内容的模型')}，{saved}",
+        )
+    if category == "request":
+        return (
+            f"DeepSeek 拒绝了这次请求{words}",
+            "如果是设置写错了，改好后重新打开凛祢就会再试，不算次数；没改的话明天也会再试",
+        )
+    if category == "changed":
+        return (
+            "整理的时候个人背景或日记被改动了，这次的结果没用上",
+            "这次算一次机会，明天会再试",
+        )
+    if category == "rejected":
+        return "模型这次写出来的结果不合格，没用上", "明天会再试"
+    words = _their_words(message, "错误提示")
+    return (
+        f"整理时程序出了意外{words}",
+        "这次算一次机会，明天会再试；出错的细节记在 logs 文件夹的日志里",
+    )
 
 
 IMPACTS = {
@@ -100,9 +244,12 @@ class MemoryFailure:
     reason: str
     impact: str
     code: str
+    # What the reader can do about it, and whether it comes back by itself.
+    action: str = ""
 
     def description(self):
-        return f"{self.task}没成：{self.reason}。{self.impact}。{RECORD_HINT}"
+        action = f"{self.action}。" if self.action else ""
+        return f"{self.task}没成：{self.reason}。{self.impact}。{action}{RECORD_HINT}"
 
 
 @contextmanager
@@ -156,7 +303,7 @@ def _http_status(raw, source):
     return int(match[1]) if match else None
 
 
-def _failure_reason(kind, code, error_type, status, provider):
+def _failure_reason(kind, code, error_type, status, provider, message=""):
     # Older event results did not name the provider; the default was Ollama.
     local_events = kind == "events" and provider in (None, "ollama_llm")
     deepseek = provider == "deepseek_llm" or (provider is None and kind == "layer2")
@@ -171,31 +318,31 @@ def _failure_reason(kind, code, error_type, status, provider):
         return f"{service}的余额不够了"
     if status == 429 or (isinstance(status, int) and 500 <= status <= 599):
         return local if local_events else f"{service}那边太忙或出错了"
-    if (
-        status == 408
-        or code.split(":", 1)[0]
-        in {
-            "provider_connection_error",
-            "provider_connection_failed",
-        }
-        or {code, error_type}
-        & {
-            "TimeoutError",
-            "Timeout",
-            "ReadTimeout",
-            "ConnectTimeout",
-            "URLError",
-            "ConnectionError",
-            "ProxyError",
-            "ConnectionRefusedError",
-            "ConnectionResetError",
-        }
-    ):
+    if _is_connection_failure(code, error_type, status):
         return (
             local if local_events else f"连不上{connection_target}（网络或代理的问题）"
         )
     if code in {"diary_missing", "diary_missing_or_empty"}:
         return "那天的日记没写出来"
+    if not local_events and (status in _REFUSED or status == 413):
+        words = _their_words(message)
+        kind_of_refusal = "too_long" if status == 413 else refusal_kind(status, message)
+        if kind_of_refusal == "model_name":
+            return (
+                f"{service}说设置里写的模型名不对{words}，"
+                f"到{MODEL_SETTINGS}里检查这一项用的模型名称，改成它支持的，下次开机会自己再试"
+            )
+        if kind_of_refusal == "content":
+            return f"{service}拒收了要整理的内容{words}，下次开机会再试"
+        if kind_of_refusal == "too_long":
+            return (
+                f"要整理的内容超过了模型一次能读的长度{words}，"
+                f"换一个能读更长内容的模型后，下次开机会自己再试"
+            )
+        return f"{service}拒绝了这次请求{words}，如果是设置写错了，改好后下次开机会自己再试"
+    words = _their_words(message, "错误提示")
+    if words and not local_events:
+        return f"{service}回了没处理过的话{words}，这次没能完成，下次开机会自己再试"
     return UNKNOWN
 
 
@@ -225,7 +372,12 @@ def _translate(kind, result, exception):
         or DEFAULT_STEPS[kind]
     )
     provider = getattr(exception, "memory_provider", None) or result.get("provider")
-    reason = _failure_reason(kind, code, error_type, status, provider)
+    # The service's own sentence travels in the worker's result file as well.
+    message = provider_words(exception) or scrub_provider_text(
+        result.get("provider_message") or ""
+    )
+    reason = _failure_reason(kind, code, error_type, status, provider, message)
+    action = ""
     if code in {"diary_missing", "diary_missing_or_empty"} and kind != "write_diary":
         step = "读日记"
     elif code == "v2_manual_edit_unparseable":
@@ -255,13 +407,20 @@ def _translate(kind, result, exception):
     if kind == "layer2" and transition in {"retry", "stopped"}:
         from .layer2_v2 import READER_NAME
 
-        category = result.get("v1_transition_reason") or getattr(
-            exception, "v1_transition_reason", None
+        def detail(name):
+            return result.get(f"v1_transition_{name}") or getattr(
+                exception, f"v1_transition_{name}", None
+            )
+
+        reason, action = transition_texts(
+            detail("reason") or "unknown",
+            transition,
+            detail("model") or "",
+            detail("message") or message,
+            detail("source") or "",
         )
-        reason = V1_TRANSITION_REASONS.get(category, V1_TRANSITION_REASONS["unknown"])
-        tail = "明天再试" if transition == "retry" else "已停止自动尝试"
-        impact = f"凛祢继续读{READER_NAME}的旧个人背景，聊天不受影响，{tail}"
-    return MemoryFailure(TASK_NAMES[kind], step, reason, impact, code)
+        impact = f"凛祢继续读{READER_NAME}的旧个人背景，聊天不受影响"
+    return MemoryFailure(TASK_NAMES[kind], step, reason, impact, code, action)
 
 
 def translate_failure(kind, result=None, exception=None):
@@ -295,11 +454,18 @@ def add_failure_details(kind, result, exception=None):
         provider = getattr(exception, "memory_provider", None)
         if provider:
             result["provider"] = provider
+        message = provider_words(exception)
+        if message:
+            result["provider_message"] = message
         if kind == "layer2" and getattr(exception, "layer2_bootstrap", False):
             result["bootstrap"] = True
         if kind == "layer2" and getattr(exception, "v1_transition", None):
             result["v1_transition"] = exception.v1_transition
             result["v1_transition_reason"] = exception.v1_transition_reason
+            for name in ("model", "message", "source"):
+                value = getattr(exception, f"v1_transition_{name}", "")
+                if value:
+                    result[f"v1_transition_{name}"] = value
     except Exception:
         logger.error("[记忆整理] 补写失败结果时出错")
     return result
@@ -363,7 +529,9 @@ class MemoryStatusReport:
                 for label, text in (
                     ("原因", failure.reason),
                     ("影响", failure.impact),
+                    ("怎么办", failure.action),
                 )
+                if text
             )
         return lines
 
@@ -522,12 +690,6 @@ def report_failure(report, kind, result=None, *, exception=None, memory_day=None
             failure.step,
             failure.code,
         )
-        record_note = ""
-        if kind == "layer2" and result and result.get("v1_transition") == "stopped":
-            if path := result.get("v1_transition_attempts_path"):
-                record_note = (
-                    f"想再试一次：先解决上面的原因，再删掉 {path}，第二天会自动再试。"
-                )
         record_step(
             report,
             kind,
@@ -535,7 +697,6 @@ def report_failure(report, kind, result=None, *, exception=None, memory_day=None
             FAILED_TEXT.get(kind, ""),
             memory_day=memory_day,
             failure=failure,
-            record_note=record_note,
         )
         return failure.description()
     except Exception:

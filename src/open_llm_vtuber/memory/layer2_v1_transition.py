@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import stat
@@ -10,6 +11,7 @@ import unicodedata
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from loguru import logger
@@ -22,10 +24,19 @@ from .layer2_context import _read_editable_current_context, load_layer2_publicat
 from .layer2_door_diary import read_diary
 from .layer2_limits import pending_diaries
 from .layer2_timeline import VERSION as TIMELINE_VERSION
-from .memory_status_report import transition_failure_category
+from .memory_status_report import (
+    NON_COUNTING_CATEGORIES,
+    provider_words,
+    transition_failure_category,
+)
 
 
+# Tries that count: the model answered badly, refused the content, or the program
+# broke. A wrong model name, key, balance or connection never uses one up.
 MAX_ATTEMPTS = 3
+# Tries written by a release with another value here are kept in attempts.json but
+# no longer count, so a new release can give every reader a fresh start.
+RETRY_GENERATION = "2026-12-16"
 ORIGIN = "v1_background"
 EVIDENCE_KIND = "旧个人背景"
 RESTORE = """怎么退回旧版
@@ -151,14 +162,108 @@ duplicate（已有重合证据）或 not_background（非背景）。保留时 r
 
 
 class V1TransitionError(runtime.Layer2RuntimeError):
-    def __init__(self, code, status, category):
+    def __init__(self, code, status, category, model="", message="", source=""):
         super().__init__(code)
         self.v1_transition = status
         self.v1_transition_reason = category
+        # The model name the settings had, and the service's own sentence, if any.
+        self.v1_transition_model = model
+        self.v1_transition_message = message
+        # Where that model name was set: "custom" (the settings page's own row for
+        # this job) or "file" (the settings file, which the page does not edit).
+        self.v1_transition_source = source
 
 
 def _local_day():
     return datetime.now().astimezone().date().isoformat()
+
+
+def _address_label(url):
+    """Where requests go: no user name, password or query, which could hold a secret."""
+
+    if not url:
+        return ""
+    try:
+        parsed = urlsplit(str(url))
+        port = f":{parsed.port}" if parsed.port else ""
+        return (
+            f"{parsed.scheme}://{parsed.hostname or ''}{port}{parsed.path.rstrip('/')}"
+        )
+    except ValueError:
+        return "invalid"
+
+
+def settings_fingerprint(config_path, settings):
+    """What the model settings looked like, for telling whether the reader changed them.
+
+    It holds the service, address, model name, proxy host, whether a key is filled in,
+    and when the settings file was last saved. It never holds the key, nor anything
+    computed from the key.
+    """
+
+    facts = dict(
+        provider="", base_url="", model="", proxy="", key_present=False, model_source=""
+    )
+    try:
+        cloud, safe = runtime._settings_for_cloud(Path(config_path), settings)
+        custom = isinstance(safe, dict) and safe.get("memory_model") == "custom"
+        facts.update(
+            model_source="custom" if custom else "file",
+            provider=str(getattr(cloud, "llm_provider", "") or ""),
+            base_url=_address_label(getattr(cloud, "base_url", "")),
+            model=" ".join(str(getattr(cloud, "model", "") or "").split())[:80],
+            proxy=_address_label(getattr(cloud, "proxy_url", None)),
+            key_present=bool(str(getattr(cloud, "llm_api_key", "") or "").strip()),
+        )
+    except Exception as error:
+        # Settings that cannot be loaded (no key, broken file): say what kind, not why.
+        facts["unusable"] = type(error).__name__
+    try:
+        facts["settings_saved_ns"] = Path(config_path).stat().st_mtime_ns
+    except OSError:
+        facts["settings_saved_ns"] = 0
+    return facts
+
+
+def _read_attempts(attempts_path):
+    """The recorded tries; a file that cannot be read is set aside, not left blocking."""
+
+    try:
+        if not attempts_path.is_file():
+            return []
+        attempts = runtime._read_json(attempts_path)["attempts"]
+        if not isinstance(attempts, list) or any(
+            not isinstance(item, dict)
+            or not isinstance(item.get("day"), str)
+            or not isinstance(item.get("category"), str)
+            for item in attempts
+        ):
+            raise ValueError("v1_transition_attempts_invalid")
+        return attempts
+    except (OSError, ValueError, KeyError, runtime.Layer2RuntimeError):
+        pass
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    try:
+        os.replace(
+            attempts_path, attempts_path.with_name(f"attempts.unreadable-{stamp}.json")
+        )
+    except OSError:
+        raise V1TransitionError(
+            "v1_transition_attempts_unreadable", "retry", "storage"
+        ) from None
+    logger.warning("[Layer2] v1_transition_attempts_set_aside")
+    return []
+
+
+def _blocked(attempt, code, status):
+    return V1TransitionError(
+        code,
+        status,
+        attempt["category"],
+        attempt.get("model", ""),
+        attempt.get("provider_message", ""),
+        (attempt.get("settings_fingerprint") or {}).get("model_source", ""),
+    )
 
 
 def _inventory(root):
@@ -606,46 +711,45 @@ def run_v1_transition(memory_day, history, config_path, settings):
                 memory_day, history, config_path, settings
             )
         attempts_path = root / "attempts.json"
-        try:
-            attempts = (
-                runtime._read_json(attempts_path)["attempts"]
-                if attempts_path.is_file()
-                else []
-            )
-            if not isinstance(attempts, list) or any(
-                not isinstance(item, dict)
-                or not isinstance(item.get("day"), str)
-                or not isinstance(item.get("category"), str)
-                for item in attempts
-            ):
-                raise ValueError("v1_transition_attempts_invalid")
-        except (OSError, ValueError, KeyError, runtime.Layer2RuntimeError):
-            raise V1TransitionError(
-                "v1_transition_attempts_unreadable", "stopped", "storage"
-            ) from None
+        attempts = _read_attempts(attempts_path)
         today = _local_day()
-        if len(attempts) >= MAX_ATTEMPTS or any(
-            item["day"] == today for item in attempts
+        facts = settings_fingerprint(config_path, settings)
+        # Only tries written under this generation count; older ones stay in the file.
+        current = [
+            item for item in attempts if item.get("generation") == RETRY_GENERATION
+        ]
+        counted = [item for item in current if item.get("counts", True)]
+        if len(counted) >= MAX_ATTEMPTS:
+            raise _blocked(current[-1], "v1_transition_exhausted", "stopped")
+        todays = [item for item in current if item["day"] == today]
+        if todays and (
+            any(item.get("counts", True) for item in todays)
+            or todays[-1].get("settings_fingerprint") == facts
         ):
-            exhausted = len(attempts) >= MAX_ATTEMPTS
-            raise V1TransitionError(
-                "v1_transition_exhausted" if exhausted else "v1_transition_waiting",
-                "stopped" if exhausted else "retry",
-                attempts[-1]["category"],
-            )
+            # A counted try waits for tomorrow. So does a try that did not count, until
+            # the reader changes the settings or saves them again.
+            raise _blocked(todays[-1], "v1_transition_waiting", "retry")
         run_id = f"{memory_day}_{uuid4().hex[:12]}"
+        # Until it is known why it failed, a try counts: it may already have cost money.
         attempt = dict(
-            day=today, memory_day=memory_day, run_id=run_id, category="unknown"
+            day=today,
+            memory_day=memory_day,
+            run_id=run_id,
+            category="unknown",
+            counts=True,
+            generation=RETRY_GENERATION,
+            settings_fingerprint=facts,
+            model=facts["model"],
         )
         attempts.append(attempt)
         try:
             runtime._write_json_atomic(attempts_path, {"attempts": attempts})
         except OSError:
             raise V1TransitionError(
-                "v1_transition_attempts_unwritable", "stopped", "storage"
+                "v1_transition_attempts_unwritable", "retry", "storage"
             ) from None
         try:
-            return _migrate(
+            result = _migrate(
                 memory_day,
                 history,
                 config_path,
@@ -659,7 +763,12 @@ def run_v1_transition(memory_day, history, config_path, settings):
                 raise
             category = transition_failure_category(error)
             attempt["category"] = category
+            attempt["counts"] = category not in NON_COUNTING_CATEGORIES
             attempt["error_type"] = type(error).__name__
+            # The service's own sentence, key-free. Never the request or its headers.
+            message = provider_words(error)
+            if message:
+                attempt["provider_message"] = message
             # Store only structured codes. HTTP exceptions can carry credentials.
             code = str(error) if isinstance(error, runtime.Layer2RuntimeError) else ""
             if re.fullmatch(r"[a-z_0-9:]+", code):
@@ -668,7 +777,27 @@ def run_v1_transition(memory_day, history, config_path, settings):
                 runtime._write_json_atomic(attempts_path, {"attempts": attempts})
             except OSError:
                 logger.error("[Layer2] v1_transition_attempt_update_failed")
-            status = "stopped" if len(attempts) >= MAX_ATTEMPTS else "retry"
+            used = sum(
+                1
+                for item in attempts
+                if item.get("generation") == RETRY_GENERATION
+                and item.get("counts", True)
+            )
+            status = "stopped" if used >= MAX_ATTEMPTS else "retry"
             raise V1TransitionError(
-                attempt.get("code", "v1_transition_failed"), status, category
+                attempt.get("code", "v1_transition_failed"),
+                status,
+                category,
+                attempt["model"],
+                message,
+                facts["model_source"],
             ) from None
+        # It went through. This try did not use up a chance, whatever it was filed as
+        # while it ran.
+        attempt["category"] = "published"
+        attempt["counts"] = False
+        try:
+            runtime._write_json_atomic(attempts_path, {"attempts": attempts})
+        except OSError:
+            logger.error("[Layer2] v1_transition_attempt_update_failed")
+        return result
