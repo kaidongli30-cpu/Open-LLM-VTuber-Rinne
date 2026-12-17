@@ -27,6 +27,8 @@ system_config:
 
 # 默认角色的配置
 character_config:
+  # 凛祢回复、字幕和新记忆的语言。zh 中文，en 英文，ja 日文。语音始终使用日语。
+  reply_language: 'zh'
   conf_name: 'rinne'
   conf_uid: 'rinne_01' # 升级旧用户时保持此 ID，可继续读取原有记忆
   live2d_model_name: 'rinne' # 导入游戏资源后由本地渲染器显示
