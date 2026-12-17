@@ -1,5 +1,6 @@
 import asyncio
 import re
+from dataclasses import replace
 from typing import Optional, Union, Any, List, Dict
 import numpy as np
 import json
@@ -101,6 +102,8 @@ async def process_agent_output(
     tts_manager: TTSTaskManager,
     translate_engine: Optional[Any] = None,
     output_mode: ConversationOutputMode = ConversationOutputMode.DESKTOP,
+    *,
+    follows_text: bool = False,
 ) -> str:
     """Process agent output with character information and optional translation"""
     output.display_text.name = character_config.character_name
@@ -117,6 +120,11 @@ async def process_agent_output(
                 tts_manager,
                 translate_engine,
                 output_mode,
+                space_sentences=(
+                    output_mode is ConversationOutputMode.DESKTOP
+                    and getattr(character_config, "reply_language", "zh") == "en"
+                ),
+                follows_text=follows_text,
             )
         elif isinstance(output, AudioOutput):
             full_response = await handle_audio_output(
@@ -145,6 +153,9 @@ async def handle_sentence_output(
     tts_manager: TTSTaskManager,
     translate_engine: Optional[Any] = None,
     output_mode: ConversationOutputMode = ConversationOutputMode.DESKTOP,
+    *,
+    space_sentences: bool = False,
+    follows_text: bool = False,
 ) -> str:
     """Handle sentence output type with optional translation support"""
     full_response = ""
@@ -164,6 +175,14 @@ async def handle_sentence_output(
             )
             tts_text = sanitize(tts_text) if isinstance(tts_text, str) else tts_text
         logger.debug("Processing output: {}", text_log_fields(tts_text))
+
+        if space_sentences:
+            # The renderer and history writer both concatenate this display text.
+            # Prefix continuations so neither the start nor end needs trimming.
+            shown = display_text.text.strip()
+            if shown and (follows_text or full_response):
+                shown = " " + shown
+            display_text = replace(display_text, text=shown)
 
         full_response += display_text.text
         if output_mode is ConversationOutputMode.TEXT_ONLY:

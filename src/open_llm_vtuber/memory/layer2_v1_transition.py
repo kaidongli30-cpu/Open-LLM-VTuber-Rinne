@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from loguru import logger
 
+from ..reply_language import reply_language_from_conf
 from . import layer2_degradation as degradation
 from . import layer2_runtime as runtime
 from . import layer2_v2 as v2
@@ -653,6 +654,7 @@ def _migrate(memory_day, history, config_path, settings, loaded, run_id, run_dir
     if cloud.llm_provider != "deepseek_llm":
         raise runtime.Layer2RuntimeError("v1_transition_deepseek_required")
     caller = v2.ModelCaller(cloud, settings.reasoning_effort)
+    caller.language = reply_language_from_conf(config_path)
     accepted, first_failures, failures, blocked = _classify(
         caller, lines, memory_day, as_of, run_dir
     )

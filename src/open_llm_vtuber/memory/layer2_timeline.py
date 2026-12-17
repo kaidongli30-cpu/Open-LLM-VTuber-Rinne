@@ -13,6 +13,7 @@ from pathlib import Path
 
 from loguru import logger
 
+from ..reply_language import normalize_reply_language
 from . import layer2_aging as aging
 from . import layer2_degradation as degradation
 from . import layer2_door_diary as diary
@@ -44,6 +45,17 @@ _UNRESOLVED_CONDITION = re.compile(
 )
 _ANNIVERSARY_DATE = re.compile(
     r"(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]"
+)
+_EN_MONTH = (
+    r"Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
+    r"Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?"
+)
+_EN_DAY = r"(?:[12][0-9]|3[01]|0?[1-9])(?:st|nd|rd|th)?"
+_EN_BODY_DATE = re.compile(
+    rf"\b(?:(?:as of|on|by|from|to|until|through|before|after|since)\s+)?"
+    rf"(?:\d{{4}}-\d{{2}}-\d{{2}}|(?:{_EN_MONTH})\.?\s+{_EN_DAY}(?:,?\s+\d{{4}})?"
+    rf"|{_EN_DAY}\s+(?:{_EN_MONTH})(?:\s+\d{{4}})?)\b",
+    re.IGNORECASE,
 )
 _ISO_EVENT_DATE = re.compile(r"(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)")
 
@@ -237,7 +249,7 @@ def _needs_agreement_repair(original, agreement, siblings):
     )
 
 
-def repair_split_agreements(state, current, directory):
+def repair_split_agreements(state, current, directory, *, language="zh"):
     by_id = {fact["fact_id"]: fact for fact in state["facts"]}
     repaired = []
     audit_path = Path(directory) / "agreement-repair-audit.json"
@@ -259,7 +271,7 @@ def repair_split_agreements(state, current, directory):
         ):
             continue
         try:
-            repair = aging.unsplit_agreement(by_id, fid, current)
+            repair = aging.unsplit_agreement(by_id, fid, current, language=language)
         except (KeyError, ValueError) as exc:
             v.runtime._write_json_atomic(
                 audit_path,
@@ -303,6 +315,7 @@ def _shared_event_evidence(fact, memory, source_date):
 
 
 def sort_events(state, current, caller, directory, *, fact_ids=None):
+    language = normalize_reply_language(getattr(caller, "language", None))
     by_id = {f["fact_id"]: f for f in state["facts"]}
     classification = state.get("classification_v8_done")
     fallback = (
@@ -437,7 +450,7 @@ def sort_events(state, current, caller, directory, *, fact_ids=None):
                     else:
                         mid = v.next_id("mem", start, state["memories"], "memory_id")
                         original = v.fallback_memory_text(fact["statement"])
-                        title = _event_clauses(original)[0]
+                        title = _event_clauses(original, language=language)[0]
                         memory = v._blank_memory(
                             mid,
                             start,
@@ -453,8 +466,9 @@ def sort_events(state, current, caller, directory, *, fact_ids=None):
                             source_fact_ids=[fid],
                             source_dates=fact.get("source_dates") or [start],
                             evidence_history=copy.deepcopy(fact["evidence_history"]),
-                            reading_line=background_event_fallback(memory, current)
-                            or None,
+                            reading_line=background_event_fallback(
+                                memory, current, language=language
+                            ) or None,
                             line_mode="近",
                             line_written_on=v.iso(current),
                         )
@@ -839,7 +853,7 @@ def advance(state, current, caller, examples, directory, *, history=None, read_d
         )
 
 
-def assemble(state, current, *, previous_rows=()):
+def assemble(state, current, *, previous_rows=(), language="zh"):
     lines = []
     anniversary = state["anniversaries"]["line"]
     if anniversary:
@@ -860,7 +874,7 @@ def assemble(state, current, *, previous_rows=()):
     ]
     lines.extend(held)
     for memory in memories:
-        text = short_fallback(memory, current)
+        text = short_fallback(memory, current, language=language)
         if not text:
             continue
         date = v.date_label(memory["date_start"], memory["date_end"], current)
@@ -965,18 +979,33 @@ def apply_manual_door_edits(state, added, removed, current, changes):
     return rows
 
 
-def short_fallback(memory, current):
+def _localized_sentence(text, language):
+    punctuation = {
+        "en": {"。": ".", "！": "!", "？": "?"},
+        "ja": {".": "。", "!": "！", "?": "？"},
+    }[language]
+    if text[-1] in punctuation:
+        return text[:-1] + punctuation[text[-1]]
+    if text.endswith((".", "。", "！", "？", "!", "?")):
+        return text
+    return text + ("." if language == "en" else "。")
+
+
+def short_fallback(memory, current, *, language="zh"):
     if memory.get("origin") == "background_event":
         reading = (memory.get("reading_line") or "").strip()
-        if reading and not reading.endswith(("。", "！", "？", "!", "?")):
-            reading += "。"
+        if reading:
+            if language != "zh":
+                reading = _localized_sentence(reading, language)
+            elif not reading.endswith(("。", "！", "？", "!", "?")):
+                reading += "。"
         if (
             reading
             and not memory.get("line_stale")
-            and _valid_event_line(reading, memory, current)
+            and _valid_event_line(reading, memory, current, language=language)
         ):
             return reading
-        return background_event_fallback(memory, current)
+        return background_event_fallback(memory, current, language=language)
     for source in (memory.get("reading_line"), memory.get("happened"), memory["title"]):
         if not source:
             continue
@@ -988,14 +1017,23 @@ def short_fallback(memory, current):
     return ""
 
 
-def _without_body_dates(text):
+def _body_date_pattern(language):
+    if language == "en":
+        return _EN_BODY_DATE
+    if language == "ja":
+        return re.compile(rf"(?:{v.BODY_DATE.pattern})(?:には|から|まで|より|に|の|は)?、?")
+    return v.BODY_DATE
+
+
+def _without_body_dates(text, *, language="zh"):
     edge = r"[\s，、；：,;:~～\-—]"
+    dates = _body_date_pattern(language)
 
     def remove_date(match):
         if match.lastgroup == "date":
             return ""
         bracket = match[0]
-        parts = v.BODY_DATE.split(bracket[1:-1])
+        parts = dates.split(bracket[1:-1])
         if len(parts) == 1:
             return bracket
         remaining = "".join(parts)
@@ -1007,34 +1045,41 @@ def _without_body_dates(text):
             remaining = re.sub(edge + "+$", "", remaining)
         return bracket[0] + remaining + bracket[-1]
 
-    return re.sub(
-        rf"（[^（）()]*）|\([^（）()]*\)|(?P<date>{v.BODY_DATE.pattern})",
+    result = re.sub(
+        rf"（[^（）()]*）|\([^（）()]*\)|(?P<date>{dates.pattern})",
         remove_date,
         text,
+        flags=dates.flags,
     )
+    if language == "en" and result != text:
+        result = re.sub(r"[ \t]+([,;:.!?])", r"\1", result)
+        result = re.sub(r"[ \t]{2,}", " ", result).lstrip(" ,")
+        return result[:1].upper() + result[1:]
+    return result
 
 
-def _event_clauses(text):
-    text = _without_body_dates(v.fallback_memory_text(text))
+def _event_clauses(text, *, language="zh"):
+    text = _without_body_dates(v.fallback_memory_text(text), language=language)
+    edge = " ，、。：；！？." if language == "en" else " ，、。：；！？"
     return [
-        part.strip(" ，、。：；！？")
+        part.strip(edge)
         for part in re.split(r"[，。；！？,;!?\n]+", text)
-        if part.strip(" ，、。：；！？")
+        if part.strip(edge)
     ] or [""]
 
 
-def _valid_event_line(text, memory, current):
+def _valid_event_line(text, memory, current, *, language="zh"):
     return not (
         v.memory_text_errors(text, memory, current, timeline=True)
-        or v.BODY_DATE.search(text)
+        or _body_date_pattern(language).search(text)
         or v.reader_user_word(text)
         or v.person_word(text)
         or v.obsolete_words(text)
     )
 
 
-def background_event_fallback(memory, current):
-    text = _without_body_dates(v.fallback_memory_text(memory["happened"]))
+def background_event_fallback(memory, current, *, language="zh"):
+    text = _without_body_dates(v.fallback_memory_text(memory["happened"]), language=language)
     text = re.split(r"[。！？!?\n]", text, maxsplit=1)[0].strip(" ，、：；")
     ends = [
         len(text),
@@ -1042,8 +1087,13 @@ def background_event_fallback(memory, current):
     ]
     for end in ends:
         body = text[:end].rstrip(" ，、：；")
-        if body and _valid_event_line(body + "。", memory, current):
-            return body + "。"
+        if not body:
+            continue
+        sentence = (
+            body + "。" if language == "zh" else _localized_sentence(body, language)
+        )
+        if _valid_event_line(sentence, memory, current, language=language):
+            return sentence
     return ""
 
 
@@ -1063,6 +1113,7 @@ def reshape_once(
     from . import layer2_plans, layer2_row_rewrites
 
     directory = Path(directory)
+    language = normalize_reply_language(getattr(caller, "language", None))
     if (rewrite_document is None) != (rewrite_reference is None):
         raise v.runtime.Layer2RuntimeError("rewrite_inputs_missing")
     identity = hashlib.sha256(
@@ -1118,7 +1169,7 @@ def reshape_once(
                 else dict(skipped=True)
             )
         elif step == "event_sort":
-            repairs = repair_split_agreements(state, current, path)
+            repairs = repair_split_agreements(state, current, path, language=language)
             audit = sort_events(state, current, caller, path)
             audit["agreement_repairs"] = repairs
         elif step == "plan_retention":
@@ -1157,7 +1208,7 @@ def reshape_once(
                 )
                 output["blocks"].append(rendered)
                 metrics[str(block)] = metric
-            output["blocks"].append(assemble(state, current))
+            output["blocks"].append(assemble(state, current, language=language))
             output["blocks"].sort(key=lambda block: block["block"])
             projection, audit = output, dict(blocks=metrics)
         else:

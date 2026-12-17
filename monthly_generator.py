@@ -24,6 +24,11 @@ from src.open_llm_vtuber.memory.memory_llm_fallback import (
     resolve_memory_llm,
 )
 from src.open_llm_vtuber.data_paths import character_history_root
+from src.open_llm_vtuber.reply_language import (
+    localize_messages,
+    prose_character_limit,
+    reply_language_from_conf,
+)
 from src.open_llm_vtuber.memory.diary_review import diary_approval_status
 from src.open_llm_vtuber.memory.openai_compatible_stream import (
     request_chat_completion_text,
@@ -50,6 +55,7 @@ from src.open_llm_vtuber.memory.periodic_theme_pipeline import (
     duplicate_evidence_clauses,
     filter_candidates_by_continuity,
     is_explicit_no_theme_response,
+    periodic_overview,
     remove_duplicate_evidence_clauses,
     remove_theme_mentions,
     render_periodic_themes,
@@ -310,7 +316,7 @@ def _request_monthly_text(messages: list[dict[str, str]], temperature: float) ->
     remember_key(settings.api_key)
     payload = {
         "model": settings.model,
-        "messages": messages,
+        "messages": localize_messages(messages, reply_language_from_conf()),
         "max_tokens": memory_config.MONTHLY_MAX_TOKENS,
         "temperature": temperature,
         "stream": True,
@@ -576,7 +582,8 @@ def _require_unique_monthly_evidence(
 
 def _require_monthly_card_lengths(cards: tuple[ThemeCard, ...]) -> None:
     errors: list[str] = []
-    summary_limit, state_limit = MONTHLY_CARD_LIMITS
+    language = reply_language_from_conf()
+    summary_limit, state_limit = (prose_character_limit(limit, language) for limit in MONTHLY_CARD_LIMITS)
     for card in cards:
         if len(card.summary) > summary_limit:
             errors.append(
@@ -983,8 +990,7 @@ def _recover_monthly_revision(
                         continue
                 kept.append(card)
             if len(kept) == len(cards):
-                titles = "、".join(card.title for card in kept)
-                overview = f"这个月，我最需要记住的脉络是：{titles}。"
+                overview = periodic_overview([card.title for card in kept], False, reply_language_from_conf())
                 sections = [
                     f"【{card.title}｜关键日期：{card.dates}】\n\n{card.summary}"
                     for card in kept

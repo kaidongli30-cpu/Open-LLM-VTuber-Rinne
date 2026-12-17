@@ -32,6 +32,7 @@ from ..data_paths import (
     config_path as default_config_path,
     resolve_character_history_root,
 )
+from ..reply_language import localize_written_prompt, memory_name_rule, reply_language_from_conf
 from .daily_child_event_providers import (
     DailyChildEventGenerationResult,
     _try_unload_ollama,
@@ -228,11 +229,23 @@ def _append_log(path: Path, message: str) -> None:
         handle.write(f"{timestamp} {message}\n")
 
 
-def _load_prompts(memory_day: str, diary_text: str) -> tuple[str, str]:
+def _load_prompts(memory_day: str, diary_text: str, language="zh") -> tuple[str, str]:
     system = SYSTEM_PROMPT_PATH.read_text(encoding="utf-8")
     task = TASK_PROMPT_PATH.read_text(encoding="utf-8")
+    task = localize_written_prompt(task, language, add_rule=False, scale_prose=True)
     task = task.replace("{MEMORY_DAY}", memory_day).replace("{DIARY_TEXT}", diary_text)
     return system, task
+
+
+def localize_event_prompt(system, language):
+    system = localize_written_prompt(system, language)
+    if language == "zh":
+        return system
+    return system + memory_name_rule(language) + (
+        "\n正文使用自然的目标语言，引用与依据原文照抄。"
+        "type 必须逐字写「事件」或「瞬间」，不得翻译。"
+        "decision 仍用定义中的英文枚举值。引用保留原格式的中文引号「」。\n"
+    )
 
 
 def generate_with_ollama(
@@ -273,7 +286,8 @@ def _require_nonempty_string(value: Any, label: str) -> str:
 
 
 def validate_model_response(
-    text: str, memory_day: str, *, min_memories: int = 1, max_memories: int = 5
+    text: str, memory_day: str, *, min_memories: int = 1, max_memories: int = 5,
+    language="zh",
 ) -> dict[str, Any]:
     """Parse JSON without heuristic repairs and validate every published field."""
 
@@ -310,6 +324,8 @@ def validate_model_response(
             field: _require_nonempty_string(item[field], f"memory_{index}.{field}")
             for field in MEMORY_FIELDS
         }
+        if language == "ja" and normalized["type"] == "瞬間":
+            normalized["type"] = "瞬间"
         if normalized["type"] not in {"\u4e8b\u4ef6", "\u77ac\u95f4"}:
             raise ValidationError(f"memory_{index}.type_invalid")
         normalized_memories.append(normalized)
@@ -994,7 +1010,9 @@ def run_daily_child_event(
             f"model={settings.model}",
         )
         diary_text = diary_path.read_text(encoding="utf-8")
-        system_prompt, task_prompt = _load_prompts(memory_day, diary_text)
+        language = reply_language_from_conf(config_path)
+        system_prompt, task_prompt = _load_prompts(memory_day, diary_text, language)
+        system_prompt = localize_event_prompt(system_prompt, language)
         started = time.monotonic()
         try:
             if settings.prompt_version == "v24":
@@ -1004,7 +1022,8 @@ def run_daily_child_event(
                 staging.mkdir(parents=True, exist_ok=False)
                 try:
                     manifest = stage_v24(memory_day, history, staging, run_dir,
-                                         writer_settings(settings, config_path), generator)
+                                         writer_settings(settings, config_path), generator,
+                                         **({"language": language} if language != "zh" else {}))
                     if target.exists():
                         raise PublicationConflict("date_appeared_during_run")
                     _publish_staged_date(staging, target, publication_gate)
@@ -1073,7 +1092,7 @@ def run_daily_child_event(
             elapsed = time.monotonic() - started
             if not (run_dir / "response.txt").exists():
                 _write_text(run_dir / "response.txt", response_text)
-            normalized = validate_model_response(response_text, memory_day)
+            normalized = validate_model_response(response_text, memory_day, language=language)
             _write_json(run_dir / "normalized_result.json", normalized)
             staging = worker_staging_path(events_root, memory_day, publication_gate)
             staging.mkdir(parents=True, exist_ok=False)

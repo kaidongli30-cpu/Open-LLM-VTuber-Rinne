@@ -28,6 +28,7 @@ from .flash_event_match import (
     normalized,
     points_to_previous,
     weak_fragment,
+    without_participant_terms,
     without_spoken_fillers,
 )
 from .flash_event_time import time_cue, without_calendar_words
@@ -64,6 +65,20 @@ _CARD_PROMPT = """【忽然闪过的几件旧事｜你自己的记忆，不是�
 
 {events}"""
 
+_LOCAL_CARD_PROMPTS = {
+    "en": (
+        "[Old memories that just came to mind. Internal context only.]\n"
+        "Mention only a memory that actually matches what the user just said. Answer the current "
+        "question first. If a memory fits, weave in one or two relevant details naturally. "
+        "Keep the date to yourself unless asked or it matters. Do not add facts or mention this note.\n\n{events}"
+    ),
+    "ja": (
+        "【ふと思い出した昔のこと｜内部メモ】\n"
+        "ユーザーの今の話と本当につながる思い出だけを使う。まず今の話に答え、"
+        "合う場合だけ関係のあることを一つか二つ、自然に添える。"
+        "聞かれたときや日付が大事なときだけ日付を言う。事実を足したり、このメモに触れたりしない。\n\n{events}"
+    ),
+}
 
 def card_keys(title: str, scene: str, names: tuple[str, ...]) -> list[str]:
     from jieba import posseg
@@ -125,12 +140,18 @@ class EventCard:
             "\n".join(body[first : len(body) - end]),
         )
 
-    def summary_line(self, memory_day: date, summary: str) -> str:
+    def summary_line(self, memory_day: date, summary: str, language="zh") -> str:
         days = (memory_day - self.day).days
+        if language == "en":
+            return f"{days} {'day' if days == 1 else 'days'} ago ({self.day.isoformat()}): {summary}"
+        if language == "ja":
+            return f"{days}日前（{self.day.month}月{self.day.day}日）：{summary}"
         return f"{days} 天前（{self.day.month}月{self.day.day}日）：{summary}"
 
-    def render(self, memory_day: date) -> str:
-        return _CARD_PROMPT.format(events=self.summary_line(memory_day, self.title))
+    def render(self, memory_day: date, language="zh") -> str:
+        return _LOCAL_CARD_PROMPTS.get(language, _CARD_PROMPT).format(
+            events=self.summary_line(memory_day, self.title, language)
+        )
 
 
 @dataclass(frozen=True)
@@ -176,10 +197,10 @@ def history_messages(root: Path) -> Iterator[HistoryMessage]:
 class RecallIndex:
     """Read-only snapshot used by a turn while the next snapshot builds."""
 
-    def __init__(self, history_root: Path, names: tuple[str, ...] = ()):
+    def __init__(self, history_root: Path, names: tuple[str, ...] = (), language="zh"):
         self.cards_by_key: dict[str, list[EventCard]] = defaultdict(list)
-        self.episodes = EventMatchIndex(names)
-        self.hints = HintMatchIndex(self.episodes.excluded)
+        self.episodes = EventMatchIndex(names, language)
+        self.hints = HintMatchIndex(self.episodes.excluded, language)
         self.semantic_sources: dict[EventCard, tuple[Path, FlashHint | None]] = {}
         self.semantic: FlashSemanticIndex | None = None
         self.semantic_state = "unavailable"
@@ -201,7 +222,7 @@ class RecallIndex:
             if not valid_day:
                 skipped[folder] += len(paths)
                 continue
-            entries = read_day_hints(cards_dir.parent)
+            entries = read_day_hints(cards_dir.parent, language=language)
             for path in paths:
                 try:
                     card = EventCard.read(path)
@@ -436,6 +457,8 @@ def _word_candidates(index, text, previous, follows, day, cue, semantic_support=
 
 
 def _rank(index: RecallIndex, text: str, previous_text, day: date) -> list[CardMatch]:
+    language = index.hints.language
+    text = without_participant_terms(text, language)
     cue = time_cue(text, day)
     follows = points_to_previous(text)
     if clearly_new(text) and not cue.reference:
@@ -452,6 +475,8 @@ def _rank(index: RecallIndex, text: str, previous_text, day: date) -> list[CardM
             prior = (prior,)
         previous = _PLACEHOLDER.sub(" ", prior[0]) if prior else ""
         earlier = _PLACEHOLDER.sub(" ", prior[1]) if len(prior) > 1 else ""
+        previous = without_participant_terms(previous, language)
+        earlier = without_participant_terms(earlier, language)
 
     ranked = _word_candidates(index, text, previous, follows, day, cue)
     if index.semantic is None or not (intent or ranked):
@@ -607,7 +632,8 @@ def _handout(
         )
     cards = tuple(match.card for match in selected)
     opened = tuple(dict.fromkeys(key for match in selected for key in match.keys))
-    lines = "\n".join(card.summary_line(day, hints.summary(card)) for card in cards)
+    language = hints.language
+    lines = "\n".join(card.summary_line(day, hints.summary(card), language) for card in cards)
     previous = ledger.last_handed
     ledger.save({**previous, **{card.identifier: stamp for card in cards}})
     if log_handout:
@@ -621,7 +647,7 @@ def _handout(
         keys=opened,
         card=cards[0],
         days_before=(day - cards[0].day).days,
-        prompt=_CARD_PROMPT.format(events=lines),
+        prompt=_LOCAL_CARD_PROMPTS.get(language, _CARD_PROMPT).format(events=lines),
         match=selected[0],
         candidates=selected,
     )
@@ -685,7 +711,7 @@ class FlashRecall:
             with self._index_lock:
                 self._scanning = False
 
-    def refresh(self, day: date, names: tuple[str, ...]) -> RecallIndex | None:
+    def refresh(self, day: date, names: tuple[str, ...], language="zh") -> RecallIndex | None:
         try:
             mtime = self._events.stat().st_mtime_ns
         except FileNotFoundError:
@@ -698,7 +724,7 @@ class FlashRecall:
                     Thread(target=self._scan_sources, name="flash-recall-scan", daemon=True).start()
                 except RuntimeError:
                     self._scanning = False
-            signature = (day, mtime, names, self._source_revision, self._embedding)
+            signature = (day, mtime, names, self._source_revision, self._embedding, language)
             if signature != self._signature:
                 self._index = None
                 self._signature = signature
@@ -725,7 +751,7 @@ class FlashRecall:
     def _build(self, signature) -> None:
         index = None
         try:
-            index = RecallIndex(self._root, signature[2])
+            index = RecallIndex(self._root, signature[2], signature[5])
             if signature[4] is not None and index.semantic_sources:
                 index.semantic_state = "pending"
                 index.body_state = "pending"
@@ -778,10 +804,12 @@ class FlashRecall:
         stamp: datetime,
         names: tuple[str, ...],
         previous_text: Callable[[], str | tuple[str, ...]] | None = None,
+        *,
+        language="zh",
     ) -> RecallDecision:
         if not _PLACEHOLDER.sub(" ", text).strip():
             return RecallDecision("skipped", "empty_input")
-        index = self.refresh(memory_day_for_timestamp(datetime.now()), names)
+        index = self.refresh(memory_day_for_timestamp(datetime.now()), names, language)
         if index is None:
             return RecallDecision("skipped", "index_not_ready")
         return decide(
@@ -815,6 +843,7 @@ def warm_up(character_config) -> None:
         service.refresh(
             memory_day_for_timestamp(datetime.now()),
             (character_config.character_name, character_config.human_name),
+            getattr(character_config, "reply_language", "zh"),
         )
     except Exception as exc:
         logger.warning("[一闪念] 启动建表失败：{}", type(exc).__name__)
@@ -862,7 +891,8 @@ def recall_for_turn(
         config = character_config.agent_config.agent_settings.basic_memory_agent.long_term_memory_retrieval
         service.configure_embedding(config)
         return service.for_turn(
-            text, stamp, (character_config.character_name, character_config.human_name), previous_text
+            text, stamp, (character_config.character_name, character_config.human_name), previous_text,
+            language=getattr(character_config, "reply_language", "zh"),
         )
     except Exception as exc:
         logger.warning("[一闪念] 本轮跳过：{}", type(exc).__name__)

@@ -27,6 +27,14 @@ from .agent_runtime.read_only_config import (
 from .data_paths import character_history_root, config_path
 from .memory.flash_recall import warm_up as warm_up_flash_recall
 from .memory.memory_llm_fallback import is_usable_api_key
+from .reply_language import (
+    EN_TO_JA_SYSTEM_PROMPT,
+    apply_reply_language,
+    normalize_reply_language,
+    set_current_reply_language,
+    translation_needed,
+)
+from .translate.japanese_readings import JapaneseReadings
 
 from .asr.asr_factory import ASRFactory
 from .tts.tts_factory import TTSFactory
@@ -141,6 +149,7 @@ class ServiceContext:
         # translate_engine can be none if translation is disabled
         self.vad_engine: VADInterface | None = None
         self.translate_engine: TranslateInterface | None = None
+        self._translate_reply_language: str = "zh"
 
         self.mcp_server_registery: ServerRegistry | None = None
         self.tool_adapter: ToolAdapter | None = None
@@ -475,6 +484,7 @@ class ServiceContext:
             await self.init_agent(
                 config.character_config.agent_config,
                 config.character_config.persona_prompt,
+                **self._reply_language_options(config.character_config),
             )
         with _starting("recall"):
             warm_up_flash_recall(config.character_config)
@@ -482,7 +492,8 @@ class ServiceContext:
         if not headless_private_bridge:
             with _starting("translate"):
                 self.init_translate(
-                    config.character_config.tts_preprocessor_config.translator_config
+                    config.character_config.tts_preprocessor_config.translator_config,
+                    **self._reply_language_options(config.character_config),
                 )
         
         try:
@@ -563,19 +574,44 @@ class ServiceContext:
         else:
             logger.info("VAD already initialized with the same config.")
 
-    async def init_agent(self, agent_config: AgentConfig, persona_prompt: str) -> None:
+    def _reply_language_options(self, next_character) -> dict[str, str]:
+        target = getattr(next_character, "reply_language", "zh")
+        previous = getattr(self.character_config, "reply_language", "zh")
+        if previous == target == "zh":
+            return {}
+        return {"reply_language": target}
+
+    async def init_agent(
+        self,
+        agent_config: AgentConfig,
+        persona_prompt: str,
+        reply_language: str | None = None,
+    ) -> None:
         """Initialize or update the LLM engine based on agent configuration."""
         logger.info(f"Initializing Agent: {agent_config.conversation_agent_choice}")
+
+        current_language = normalize_reply_language(
+            getattr(self.character_config, "reply_language", None)
+        )
+        reply_language = (
+            current_language
+            if reply_language is None
+            else normalize_reply_language(reply_language)
+        )
 
         if (
             self.agent_engine is not None
             and agent_config == self.character_config.agent_config
             and persona_prompt == self.character_config.persona_prompt
+            and reply_language == current_language
         ):
             logger.debug("Agent already initialized with the same config.")
             return
 
-        system_prompt = await self.construct_system_prompt(persona_prompt)
+        set_current_reply_language(reply_language)
+        system_prompt = await self.construct_system_prompt(
+            apply_reply_language(persona_prompt, reply_language)
+        )
 
         # Pass avatar to agent factory
         avatar = self.character_config.avatar or ""  # Get avatar from config
@@ -611,17 +647,34 @@ class ServiceContext:
             logger.error("Failed to initialize agent: {}", type(e).__name__)
             raise
 
-    def init_translate(self, translator_config: TranslatorConfig) -> None:
+    def init_translate(
+        self,
+        translator_config: TranslatorConfig,
+        reply_language: str | None = None,
+    ) -> None:
         """Initialize or update the translation engine based on the configuration."""
 
+        if reply_language is None:
+            reply_language = getattr(self.character_config, "reply_language", None)
+        reply_language = normalize_reply_language(reply_language)
+        if not translation_needed(reply_language):
+            provider = getattr(translator_config, translator_config.translate_provider, None)
+            glossary_config = provider.model_dump() if hasattr(provider, "model_dump") else provider
+            self.translate_engine = JapaneseReadings(config=glossary_config)
+            self._translate_reply_language = reply_language
+            return
         if not translator_config.translate_audio:
             logger.debug("Translation is disabled.")
+            if self._translate_reply_language != "zh":
+                self.translate_engine = None
+                self._translate_reply_language = reply_language
             return
 
         if (
             not self.translate_engine
             or self.character_config.tts_preprocessor_config.translator_config
             != translator_config
+            or getattr(self, "_translate_reply_language", "zh") != reply_language
         ):
             logger.info(
                 f"Initializing Translator: {translator_config.translate_provider}"
@@ -639,14 +692,22 @@ class ServiceContext:
                     provider_config, self.character_config
                 )
 
+            if reply_language == "en" and isinstance(provider_config, dict):
+                provider_config = {**provider_config, "source_lang": "en", "target_lang": "ja"}
+                if translator_config.translate_provider in ("deepseek", "ollama_local"):
+                    provider_config.update(system_prompt=EN_TO_JA_SYSTEM_PROMPT, system_prompt_path=None)
+
             self.translate_engine = TranslateFactory.get_translator(
                 translator_config.translate_provider,
                 provider_config
             )
+            if reply_language == "en":
+                self.translate_engine = JapaneseReadings(self.translate_engine, provider_config)
 
             self.character_config.tts_preprocessor_config.translator_config = (
                 translator_config
             )
+            self._translate_reply_language = reply_language
         else:
             logger.info("Translation already initialized with the same config.")
 

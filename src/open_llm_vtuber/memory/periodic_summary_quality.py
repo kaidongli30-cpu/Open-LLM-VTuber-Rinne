@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from ..reply_language import prose_character_limit, reply_language_from_conf
 from .periodic_theme_pipeline import (
     NO_CONTINUOUS_MONTH_BODY,
     NO_CONTINUOUS_WEEK_BODY,
@@ -51,7 +52,9 @@ def review_periodic_summary(
     if body.strip() in {NO_CONTINUOUS_WEEK_BODY, NO_CONTINUOUS_MONTH_BODY}:
         return PeriodicSummaryReview()
 
-    character_limit = 4500 if memory_kind == "周记" else 5000
+    character_limit = prose_character_limit(
+        4500 if memory_kind == "周记" else 5000, reply_language_from_conf()
+    )
     if enforce_length and len(body) > character_limit:
         issues.append(
             f"正文有{len(body)}个字符，超过{memory_kind}当前{character_limit}字符的验收上限；"

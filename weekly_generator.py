@@ -24,6 +24,10 @@ from src.open_llm_vtuber.memory.memory_llm_fallback import (
     resolve_memory_llm,
 )
 from src.open_llm_vtuber.data_paths import character_history_root
+from src.open_llm_vtuber.reply_language import (
+    localize_messages,
+    reply_language_from_conf,
+)
 from src.open_llm_vtuber.memory.diary_review import diary_approval_status
 from src.open_llm_vtuber.memory.openai_compatible_stream import (
     request_chat_completion_text,
@@ -221,7 +225,7 @@ def _request_weekly_text(messages: list[dict[str, str]], temperature: float) -> 
     remember_key(settings.api_key)
     payload = {
         "model": settings.model,
-        "messages": messages,
+        "messages": localize_messages(messages, reply_language_from_conf()),
         "max_tokens": memory_config.WEEKLY_MAX_TOKENS,
         "temperature": temperature,
         "stream": True,

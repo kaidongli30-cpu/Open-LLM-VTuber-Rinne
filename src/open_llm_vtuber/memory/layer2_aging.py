@@ -571,7 +571,7 @@ def _merge_fact_evidence(target, sources):
                 target["evidence_history"].append(copy.deepcopy(item))
 
 
-def unsplit_agreement(facts, original_id, current, *, updated_id=None):
+def unsplit_agreement(facts, original_id, current, *, updated_id=None, language="zh"):
     """Restore an untouched split, or append its condition to the edited child."""
     from . import layer2_v2 as v
 
@@ -613,9 +613,10 @@ def unsplit_agreement(facts, original_id, current, *, updated_id=None):
         target["previous_statements"].append(
             dict(statement=target["statement"], until=str(current), reason="unsplit")
         )
-        target["statement"] = (
-            target["statement"].removesuffix("。") + "；" + retired[0]["statement"]
-        )
+        statement = target["statement"]
+        separator = {"en": "; ", "ja": "、"}.get(language, "；")
+        first = statement.removesuffix("。") if language == "zh" else statement.rstrip(".!?。！？")
+        target["statement"] = first + separator + retired[0]["statement"]
     _merge_fact_evidence(target, retired)
     for child in retired:
         v._retire(child, current, "unsplit", "unsplit", target["fact_id"])

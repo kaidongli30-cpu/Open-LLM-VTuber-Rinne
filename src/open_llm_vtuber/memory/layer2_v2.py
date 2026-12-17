@@ -23,6 +23,10 @@ from pathlib import Path
 from jsonschema import Draft202012Validator
 from loguru import logger
 
+from ..reply_language import (
+    MEMORY_USER_NAMES, localize_written_prompt, memory_name_rule,
+    normalize_reply_language, reply_language_from_conf,
+)
 from . import layer2_degradation as degradation
 from . import layer2_promise_dates as promise_dates
 from . import layer2_runtime as runtime
@@ -1135,12 +1139,16 @@ class LedgerProblems(dict):
         self.quote_issues = {}
 
 
-def reason_mismatch(reason, own_text, other_texts):
+def reason_mismatch(reason, own_text, other_texts, *, language="zh"):
     """Return the other ID only for strong cross-item evidence and zero own overlap."""
 
     def fragments(text):
         for name in ("用户", "用户", "凛祢"):
             text = text.replace(name, "")
+        if language == "en":
+            text = re.sub(r"\b(?:(?:the )?user|rinne)\b", "", text, flags=re.I)
+        elif language == "ja":
+            text = text.replace("ユーザー", "").replace("凜祢", "")
         text = "".join(c for c in text if c.isalnum())
         return {text[i : i + 2] for i in range(len(text) - 1)}
 
@@ -1172,6 +1180,7 @@ def validate_ledger_update(
     accept_duplicate=False,
     accept_long_statement=False,
     premise_parts=None,
+    language="zh",
 ):
     result = copy.deepcopy(result)
     validate_schema(
@@ -1217,7 +1226,14 @@ def validate_ledger_update(
                     and op["kind"] != "底线"
                 ):
                     errors.append("boundary_kind_changed")
-                if not op["statement"].startswith("用户"):
+                statement = op["statement"]
+                user_name = MEMORY_USER_NAMES[language]
+                starts_with_user = (
+                    re.match(r"^The user\b", statement) is not None
+                    if language == "en"
+                    else statement.startswith(user_name)
+                )
+                if not starts_with_user:
                     errors.append("statement_must_start_user")
                 if obsolete_words(op["statement"]):
                     errors.append("obsolete_words")
@@ -1282,6 +1298,7 @@ def validate_ledger_update(
                             for other, f in facts.items()
                             if other != fid
                         },
+                        language=language,
                     )
                 ):
                     errors.append("retire_reason_mismatch")
@@ -1458,6 +1475,7 @@ def problem_messages(
     facts=(),
     memories=(),
     timeline=False,
+    language="zh",
 ):
     """Keep diagnostic codes local; give the model actionable Chinese feedback."""
     messages = []
@@ -1513,6 +1531,7 @@ def problem_messages(
                         for key, f in known.items()
                         if key != fid
                     },
+                    language=language,
                 )
                 messages.append(
                     f"{fid} 的退役理由说的像是 {other} 那条：理由要说这一条自己为什么不再成立；不是这一条要退役，就别退它"
@@ -1561,7 +1580,7 @@ def problem_messages(
                     else "没有可核对的证据；附上至少五个字、与日记原文一致的证据"
                 )
             elif code == "statement_must_start_user":
-                text = "说法要以“用户”开头"
+                text = f"说法要以“{MEMORY_USER_NAMES[language]}”开头"
             elif code == "named_resident_update_forbidden":
                 text = (
                     f"{fid} 是带〔常驻〕的行，不能更新。把它从 updated_facts 里拿掉；"
@@ -1794,6 +1813,7 @@ def call_ledger_update(
     included_diary_days=None,
 ):
     run_dir = Path(run_dir)
+    language = normalize_reply_language(getattr(caller, "language", None))
     diary_days = max(1, len(included_diary_days or ()))
     memory_limit = MAX_NEW_MEMORIES * diary_days
     definition = ledger_update_schema(diary_days) if diary_days >= 2 else None
@@ -1829,6 +1849,7 @@ def call_ledger_update(
         queue,
         included_diary_days=included_diary_days,
         premise_parts=archived,
+        language=language,
     )
     from . import layer2_aging as aging
 
@@ -1863,7 +1884,7 @@ def call_ledger_update(
         result = _call_ledger_packet(
             caller,
             prompt("ledger_update", examples_text),
-            _repair_task(task, result, issues, state=state, current=current),
+            _repair_task(task, result, issues, state=state, current=current, language=language),
             run_dir / "ledger_update/content_retry/attempts",
             definition,
             format_audit,
@@ -1879,6 +1900,7 @@ def call_ledger_update(
             accept_duplicate=True,
             accept_long_statement=True,
             premise_parts=archived,
+            language=language,
         )
     if retried:
         repair_paths = {
@@ -1902,6 +1924,7 @@ def call_ledger_update(
                 accept_duplicate=True,
                 accept_long_statement=True,
                 premise_parts=archived,
+                language=language,
             )
         kept = []
         kept_paths = set()
@@ -2674,8 +2697,11 @@ def call_memory_lines(state, current, memory_ids, caller, examples_text, run_dir
                 if timeline and m.get("origin") == "background_event":
                     from .layer2_timeline import background_event_fallback
 
+                    language = normalize_reply_language(getattr(caller, "language", None))
                     m.update(
-                        reading_line=background_event_fallback(m, current) or None,
+                        reading_line=background_event_fallback(
+                            m, current, language=language
+                        ) or None,
                         line_mode="近",
                     )
                 elif m["reading_line"] is None:
@@ -3531,11 +3557,11 @@ def call_block_render(
     return value, metrics
 
 
-def assemble_memories(state, current, *, previous_rows=()):
+def assemble_memories(state, current, *, previous_rows=(), language="zh"):
     if state.get("memory_timeline_version"):
         from .layer2_timeline import assemble
 
-        return assemble(state, current, previous_rows=previous_rows)
+        return assemble(state, current, previous_rows=previous_rows, language=language)
     lines = []
     if state["anniversaries"]["line"]:
         lines.append(
@@ -3652,7 +3678,8 @@ def initial_render(state, as_of, caller, examples_text, run_dir):
         )
         projection["blocks"].append(block)
         metrics["blocks"][str(b)] = m
-    projection["blocks"].append(assemble_memories(state, as_of))
+    language = normalize_reply_language(getattr(caller, "language", None))
+    projection["blocks"].append(assemble_memories(state, as_of, language=language))
     projection["blocks"].sort(key=lambda b: b["block"])
     return _finish(state, projection, metrics, as_of)
 
@@ -3802,8 +3829,9 @@ def process_day(
         metrics["blocks"][str(b)] = m
     with failure_stage("排版第 4 栏"):
         previous_rows = _projection_map(projection).get(4, {}).get("lines", ())
+        language = normalize_reply_language(getattr(caller, "language", None))
         output["blocks"].append(
-            assemble_memories(state, current_day, previous_rows=previous_rows)
+            assemble_memories(state, current_day, previous_rows=previous_rows, language=language)
         )
     output["blocks"].sort(key=lambda b: b["block"])
     due = set(ledger_metrics["review_due_ids"])
@@ -4048,12 +4076,13 @@ class ModelOutputLength(runtime.Layer2RuntimeError):
 
 
 class ModelCaller:
-    def __init__(self, settings, reasoning_effort="high", before_request=None):
+    def __init__(self, settings, reasoning_effort="high", before_request=None, *, language="zh"):
         if runtime.cloud_runner.claude_transport.enabled(settings):
             raise runtime.Layer2RuntimeError("v2_provider_not_supported")
         self.settings = settings
         self.reasoning_effort = reasoning_effort
         self.before_request = before_request
+        self.language = language
         self.attempt_count = 0
         self.format_extras_removed = 0
         self._evidence_source = None
@@ -4073,6 +4102,8 @@ class ModelCaller:
         tool_name=None,
     ):
         settings = self.settings
+        system_prompt = localize_written_prompt(system_prompt, self.language)
+        system_prompt += memory_name_rule(self.language)
         definition = schema(kind) if definition is None else definition
         url = runtime.cloud_runner._request_url_for_settings(settings)
         name = tool_name or TOOL_NAMES[kind]
@@ -4644,8 +4675,10 @@ def run_daily_layer2_update_v2(memory_day, history_root, config_path, settings):
             },
         )
         try:
+            language = reply_language_from_conf(config_path)
             caller = ModelCaller(
                 cloud_settings, settings.reasoning_effort,
+                **({"language": language} if language != "zh" else {}),
                 **({"before_request": _bound_bootstrap_request} if bootstrap else {}),
             )
             edited = (

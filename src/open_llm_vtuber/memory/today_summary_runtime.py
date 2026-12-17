@@ -14,6 +14,7 @@ from loguru import logger
 from .memory_llm_fallback import may_send_request
 from .message_time_context import memory_day_for_timestamp
 from .openai_compatible_stream import request_chat_completion_text
+from ..reply_language import localize_messages, reply_language_from_conf
 from .today_life_summary import (
     SUMMARY_PROMPT_VERSION,
     SummaryValidationError,
@@ -34,7 +35,7 @@ def request_summary_text(messages, provider: dict[str, Any], settings, *, review
     model = settings.model or provider["model"]
     payload = {
         "model": model,
-        "messages": messages,
+        "messages": localize_messages(messages, reply_language_from_conf()),
         "temperature": 0.2,
         "max_tokens": settings.max_output_tokens,
         "thinking": {

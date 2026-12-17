@@ -8,6 +8,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 from ..config_manager.daily_child_event import DailyChildEventGenerationConfig
+from ..reply_language import localize_written_prompt
 from ..config_manager.utils import read_yaml
 from .daily_child_event_providers import (
     DailyChildEventGenerationResult,
@@ -35,12 +36,12 @@ class DayFormatSkip(ValueError):
     """Both allowed attempts failed the strict trial schema."""
 
 
-def validate_trial_response(text, day):
+def validate_trial_response(text, day, language="zh"):
     raw = json.loads(text)
     removed = isinstance(raw, dict) and raw.get('type') == 'json_object'
     if removed:
         del raw['type']
-    return validate_model_response(json.dumps(raw, ensure_ascii=False), day), int(removed)
+    return validate_model_response(json.dumps(raw, ensure_ascii=False), day, language=language), int(removed)
 
 
 def write_json(path, value):
@@ -149,22 +150,23 @@ def recent_titles(day, new_root, formal_root):
     return titles
 
 
-def generate_day(day, diary, recent, frequencies, count, call):
+def generate_day(day, diary, recent, frequencies, count, call, *, language="zh"):
     from .child_event_hooks import _quotes, check_event, quote_feedback, remove_unmatched_quotes
     system = (PROMPT_ROOT / 'child_event_system_v24.txt').read_text(encoding='utf8')
     task = (PROMPT_ROOT / 'child_event_task_v24.txt').read_text(encoding='utf8')
+    task = localize_written_prompt(task, language, add_rule=False, scale_prose=True)
     task = task.replace('{MEMORY_DAY}', day).replace('{DIARY_TEXT}', diary)
     task = task.replace('{RECENT_TITLES}', json.dumps(recent, ensure_ascii=False))
     sources = _quotes(diary)[0]
     task = task.replace('{ALLOWED_QUOTES}', json.dumps(sources, ensure_ascii=False) if sources else '今天不要用引号')
     result = call(system, task, 0)
     try:
-        normalized, removed = validate_trial_response(result.text, day)
+        normalized, removed = validate_trial_response(result.text, day, language)
     except (ValueError, RuntimeError) as exc:
         result = call(system, task + '\n上次输出未通过严格 JSON 检查：' + str(exc)
                       + '\n按原要求重写一次，只输出规定的根字段。', 1)
         try:
-            normalized, removed = validate_trial_response(result.text, day)
+            normalized, removed = validate_trial_response(result.text, day, language)
         except (ValueError, RuntimeError) as final:
             raise DayFormatSkip(str(final)) from final
         stripped = 0
@@ -188,7 +190,7 @@ def generate_day(day, diary, recent, frequencies, count, call):
         ], ensure_ascii=False)
         retry = call(system, retry_task, 1)
         try:
-            repaired_day, retry_removed = validate_trial_response(retry.text, day)
+            repaired_day, retry_removed = validate_trial_response(retry.text, day, language)
             removed += retry_removed
             repaired = repaired_day['memories']
             if len(repaired) != len(failed):

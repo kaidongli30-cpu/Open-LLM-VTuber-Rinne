@@ -88,7 +88,7 @@ def call_writer(day, system, task, run_dir, settings, caller=generate_with_provi
     )
 
 
-def stage_v24(day, history, staging, run_dir, settings, generator=None, caller=None):
+def stage_v24(day, history, staging, run_dir, settings, generator=None, caller=None, *, language="zh"):
     run_dir.mkdir(parents=True, exist_ok=True)
     log = run_dir / "run.log"
     segmented = configure_segmentation(history)
@@ -104,6 +104,7 @@ def stage_v24(day, history, staging, run_dir, settings, generator=None, caller=N
     used = []
 
     def call(system, task, attempt):
+        system = daily.localize_event_prompt(system, language)
         call_dir = run_dir / str(attempt)
         call_dir.mkdir(parents=True, exist_ok=True)
         if generator:
@@ -138,6 +139,7 @@ def stage_v24(day, history, staging, run_dir, settings, generator=None, caller=N
         frequencies,
         count,
         call,
+        **({"language": language} if language != "zh" else {}),
     )
     daily._write_json(run_dir / "normalized.json", normalized)
     daily._write_json(run_dir / "validation.json", validation)

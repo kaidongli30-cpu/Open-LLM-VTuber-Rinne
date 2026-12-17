@@ -1,6 +1,7 @@
 # config_manager/character.py
 from pydantic import Field, field_validator
 from typing import Dict, ClassVar, Literal
+from ..reply_language import configured_reply_language
 from .i18n import I18nMixin, Description
 from .asr import ASRConfig
 from .tts import TTSConfig
@@ -37,6 +38,15 @@ class CharacterConfig(I18nMixin):
     human_name: str = Field(default="Human", alias="human_name")
     avatar: str = Field(default="", alias="avatar")
     persona_prompt: str = Field(..., alias="persona_prompt")
+    reply_language: Literal["zh", "en", "ja"] = Field(
+        default="zh", alias="reply_language"
+    )
+
+    @field_validator("reply_language", mode="before")
+    @classmethod
+    def normalize_language(cls, value: object) -> str:
+        return configured_reply_language(value)
+
     diary_generation: DiaryGenerationConfig = Field(
         default_factory=DiaryGenerationConfig
     )
@@ -77,6 +87,10 @@ class CharacterConfig(I18nMixin):
         ),
         "persona_prompt": Description(
             en="Persona prompt. The persona of your character.", zh="角色人设提示词"
+        ),
+        "reply_language": Description(
+            en="Language of the character's replies and subtitles: zh, en or ja (the voice stays Japanese)",
+            zh="角色回复和字幕的语言：zh、en 或 ja（语音始终是日语）",
         ),
         "diary_generation": Description(
             en="Diary draft generation settings", zh="日记初稿生成设置"

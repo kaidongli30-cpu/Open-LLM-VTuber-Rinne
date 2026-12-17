@@ -18,6 +18,22 @@ if TYPE_CHECKING:
 _CLAUSES = re.compile(r"[^，。！？；、,;!?\n]+")
 _CHINESE = re.compile(r"[一-鿿]+")
 _PRODUCT = re.compile(r"[a-z][a-z0-9_+.#-]*")
+_EN_WORD = re.compile(r"[a-z][a-z0-9_+#-]*")
+_JA_RUN = re.compile(r"[一-鿿ぁ-ゖァ-ヺー]+")
+_EN_STOP = frozenset(
+    "about also and are been but can could did does for from had has have her here him his how "
+    "into its just like me might more my now one only our out said she should some than that the "
+    "their them then there these they this those through too use was were what when where which "
+    "who will with would you your not remember yesterday today".split()
+)
+_JA_STOP = frozenset("について しました していた だった と思う のこと それは これは あれは という でした いった".split())
+_PARTICIPANT_TERMS = re.compile(
+    r"(?<![a-z0-9])(?:rinne|(?:the\s+)?user|darling|dear(?:est)?|honey|sweetheart|"
+    r"sweetie|babe|baby|(?:my\s+)?(?:wife|love))(?![a-z0-9])|"
+    r"ユーザー|ユ一ザ一|使用者|凜祢|凛祢|りんね|リンネ|ダーリン|ハニー|奥さん|"
+    r"親愛なる|あなた|用户|亲爱的?|老婆",
+    re.IGNORECASE,
+)
 _QUANTITY = re.compile(
     r"(?<![a-z0-9])\d+(?:\.\d+)?(?:千万|百万|十万|万|千|日元|元|块钱)(?![a-z0-9])"
 )
@@ -67,7 +83,28 @@ def content_word(tag: str) -> bool:
     return tag.startswith(("n", "v", "a", "eng"))
 
 
-def _terms(text: str, excluded: frozenset[str]):
+def without_participant_terms(text: str, language: str) -> str:
+    return text if language == "zh" else _PARTICIPANT_TERMS.sub(" ", text)
+
+
+def _terms(text: str, excluded: frozenset[str], language="zh"):
+    if language != "zh":
+        text = without_participant_terms(without_calendar_words(text), language)
+        words = {
+            word: "eng" for word in _EN_WORD.findall(text)
+            if len(word) >= 3 and word not in _EN_STOP and word not in excluded
+            and not weak_fragment(word)
+        }
+        if language == "ja":
+            for run in _JA_RUN.findall(text):
+                for i in range(len(run) - 2):
+                    word = run[i : i + 3]
+                    if word not in _JA_STOP and word not in excluded:
+                        words[word] = "n"
+            # Two kanji often name a concrete subject by themselves.
+            words.update((word, "n") for word in _CHINESE.findall(text)
+                         if len(word) == 2 and word not in excluded)
+        return words
     from jieba import get_FREQ, posseg
 
     text = without_spoken_fillers(without_calendar_words(text))
@@ -134,7 +171,8 @@ class CardMatch:
 
 
 class EventMatchIndex:
-    def __init__(self, names: tuple[str, ...]):
+    def __init__(self, names: tuple[str, ...], language="zh"):
+        self.language = language
         self.excluded = _STOP.union(normalized(name) for name in names if name)
         self.passages: list[tuple[EventCard, frozenset[str]]] = []
         self.titles: dict[EventCard, frozenset[str]] = {}
@@ -146,11 +184,11 @@ class EventMatchIndex:
             line for line in card.body.splitlines()
             if not line.startswith(("事件名称：", "时间：", "景："))
         )
-        title = frozenset(_terms(normalized(card.title), self.excluded))
+        title = frozenset(_terms(normalized(card.title), self.excluded, self.language))
         self.titles[card] = title
         seen = set()
         for terms in (title, *(
-            frozenset(_terms(passage, self.excluded))
+            frozenset(_terms(passage, self.excluded, self.language))
             for passage in _passages(normalized(body))
         )):
             if not terms:
@@ -174,7 +212,7 @@ class EventMatchIndex:
         common_limit = min(30, max(3, size // 18))
         distinctive_limit = min(8, max(2, size // 75))
         for passage in _passages(normalized(text)):
-            query = _terms(passage, self.excluded)
+            query = _terms(passage, self.excluded, self.language)
             reference = bool(_REFERENCE.search(passage))
             continuing = bool(_CONTINUING.search(passage))
             if _CATEGORY.search(passage) or _OTHER_OWNER.search(passage):
@@ -245,7 +283,7 @@ class EventMatchIndex:
             return None
         # References borrow the previous topic only if the current turn also
         # contains one of the terms that supported that same card.
-        query_terms = _terms(query, self.excluded)
+        query_terms = _terms(query, self.excluded, self.language)
         linked = tuple(
             word for word in match.keys
             if word in query_terms and query_terms[word] != "quantity"

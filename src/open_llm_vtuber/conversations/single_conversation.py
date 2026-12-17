@@ -863,6 +863,7 @@ async def process_single_conversation(
                         tts_manager=tts_manager,
                         translate_engine=context.translate_engine,
                         output_mode=output_mode,
+                        follows_text=bool(full_response),
                     )
                     response_text = (
                         str(response_part) if response_part is not None else ""

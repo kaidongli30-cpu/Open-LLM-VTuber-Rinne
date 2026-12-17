@@ -9,6 +9,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..reply_language import normalize_reply_language, prose_character_limit
+
 HINT_FILE = "提起说法.json"
 HINT_VERSION = 1
 SUMMARY_MAX_CHARS = 60
@@ -20,6 +22,7 @@ class FlashHint:
     sha256: str
     summary: str | None
     mentions: tuple[str, ...]
+    language: str = "zh"
 
 
 def short_line(value: object, limit: int) -> bool:
@@ -31,7 +34,7 @@ def short_line(value: object, limit: int) -> bool:
     )
 
 
-def read_day_hints(day_path: Path) -> dict[str, FlashHint]:
+def read_day_hints(day_path: Path, *, language="zh") -> dict[str, FlashHint]:
     try:
         payload = json.loads((day_path / HINT_FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -50,18 +53,19 @@ def read_day_hints(day_path: Path) -> dict[str, FlashHint]:
             entry.get("summary"),
             entry.get("mentions"),
         )
+        row_language = normalize_reply_language(entry.get("language", language))
         if (
             "/" not in filename
             and "\\" not in filename
             and isinstance(digest, str)
             and _SHA256.fullmatch(digest)
-            and (summary is None or short_line(summary, SUMMARY_MAX_CHARS))
+            and (summary is None or short_line(summary, prose_character_limit(SUMMARY_MAX_CHARS, row_language)))
             and isinstance(mentions, list)
             and 3 <= len(mentions) <= 6
-            and all(short_line(mention, 24) for mention in mentions)
+            and all(short_line(mention, prose_character_limit(24, row_language)) for mention in mentions)
             and len(set(mentions)) == len(mentions)
         ):
-            entries[filename] = FlashHint(digest, summary, tuple(mentions))
+            entries[filename] = FlashHint(digest, summary, tuple(mentions), row_language)
     return entries
 
 

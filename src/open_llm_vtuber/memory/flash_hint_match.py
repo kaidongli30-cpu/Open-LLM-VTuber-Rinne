@@ -8,7 +8,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .flash_event_match import CardMatch, _terms, content_word, normalized, without_spoken_fillers
+from .flash_event_match import (
+    CardMatch, _terms, content_word, normalized, without_participant_terms, without_spoken_fillers,
+)
 from .flash_event_time import without_calendar_words
 
 if TYPE_CHECKING:
@@ -20,8 +22,10 @@ _SHORT_REFERENCE = re.compile(r"(?:那[天次]|那[家件个笔回本把份张�
 _REFERENCE_CUE = re.compile(r"那[家件个笔回本把份张条间][一-鿿]{1,2}|那[天次]")
 
 
-def _indexed_text(text: str) -> str:
-    return without_spoken_fillers(normalized(without_calendar_words(text)))
+def _indexed_text(text: str, language: str = "zh") -> str:
+    return without_participant_terms(
+        without_spoken_fillers(normalized(without_calendar_words(text))), language
+    )
 
 
 def _trigrams(text: str, excluded: frozenset[str]):
@@ -33,8 +37,8 @@ def _trigrams(text: str, excluded: frozenset[str]):
     }
 
 
-def _features(text: str, excluded: frozenset[str]):
-    return set(_terms(text, excluded)), _trigrams(text, excluded)
+def _features(text: str, excluded: frozenset[str], language="zh"):
+    return set(_terms(text, excluded, language)), _trigrams(text, excluded)
 
 
 def _compact(text: str) -> str:
@@ -59,8 +63,9 @@ class _Phrase:
 
 
 class HintMatchIndex:
-    def __init__(self, excluded: frozenset[str]):
+    def __init__(self, excluded: frozenset[str], language="zh"):
         self.excluded = excluded
+        self.language = language
         self.paths: dict[EventCard, tuple[Path, int, int]] = {}
         self.summaries: dict[EventCard, str] = {}
         self.phrases: list[_Phrase] = []
@@ -69,6 +74,13 @@ class HintMatchIndex:
         self.exact_frequency: Counter[str] = Counter()
         self.references: dict[str, set[EventCard]] = defaultdict(set)
 
+    def _compact(self, text):
+        if self.language == "ja":
+            return re.sub(r"[^一-鿿ぁ-ゖァ-ヺーa-z0-9]", "", text)
+        if self.language == "en":
+            return " " + " ".join(_RUN.findall(text)) + " "
+        return _compact(text)
+
     def add(self, card: EventCard, path: Path, summary: str | None, mentions: tuple[str, ...]) -> None:
         stat = path.stat()
         self.paths[card] = (path, stat.st_mtime_ns, stat.st_size)
@@ -76,12 +88,12 @@ class HintMatchIndex:
             self.summaries[card] = summary
         seen, exact = set(), set()
         for phrase in dict.fromkeys((*mentions, summary or "")):
-            text = _indexed_text(phrase)
-            compact = _compact(text)
+            text = _indexed_text(phrase, self.language)
+            compact = self._compact(text)
             if _SHORT_REFERENCE.fullmatch(compact):
                 self.references[compact].add(card)
                 continue
-            words, trigrams = _features(text, self.excluded)
+            words, trigrams = _features(text, self.excluded, self.language)
             if not words and not trigrams:
                 continue
             features = words | trigrams
@@ -110,11 +122,11 @@ class HintMatchIndex:
     def match(self, text, previous, day, common_cue=None, semantic_support=frozenset()) -> list[CardMatch]:
         if not self.phrases:
             return []
-        text = _indexed_text(text[:800])
-        previous = _indexed_text(previous[-320:])
+        text = _indexed_text(text[:800], self.language)
+        previous = _indexed_text(previous[-320:], self.language)
         best = self._match_phrases(text, previous, day, common_cue, semantic_support)
         if previous and _REFERENCE_CUE.search(text):
-            compact = _compact(text)
+            compact = self._compact(text)
             referenced = {
                 card: reference for reference, cards in self.references.items()
                 if reference in compact for card in cards
@@ -129,15 +141,15 @@ class HintMatchIndex:
         return [match for match in best.values() if self._current(match.card)]
 
     def _match_phrases(self, text: str, previous: str, day, common_cue, semantic_support=frozenset()) -> dict[EventCard, CardMatch]:
-        tags = _terms(text, self.excluded)
+        tags = _terms(text, self.excluded, self.language)
         query_words, query_characters = set(tags), _trigrams(text, self.excluded)
-        compact = _compact(text)
+        compact = self._compact(text)
         limit = max(3, min(24, len(self.paths) // 25))
         features = {key for key in query_words | query_characters if self.frequency[key] <= limit}
         positions = {position for key in features for position in self.postings.get(key, ())}
         if not positions:
             return {}
-        prior_words, prior_characters = _features(previous, self.excluded)
+        prior_words, prior_characters = _features(previous, self.excluded, self.language)
         best = {}
         evidence = defaultdict(set)
         confirmed = set()

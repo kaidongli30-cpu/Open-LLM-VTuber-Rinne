@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 from typing import Callable
 
+from ..reply_language import reply_language_from_conf
 
 _THEME_BLOCK = re.compile(r"<theme>\s*(.*?)\s*</theme>", re.DOTALL | re.I)
 _THEME_TAG = re.compile(r"</?theme\b", re.I)
@@ -605,23 +606,53 @@ def _sentence(text: str) -> str:
     return text if text[-1] in "。！？!?…" else f"{text}。"
 
 
+def periodic_overview(titles, weekly, language):
+    if language == "en":
+        interval = "week" if weekly else "month"
+        return f"What I want to remember from this {interval}: {', '.join(titles)}."
+    if language == "ja":
+        interval = "今週" if weekly else "今月"
+        return f"{interval}、心に留めておきたいことは{'、'.join(titles)}。"
+    interval = "这一周" if weekly else "这个月"
+    return f"{interval}，我最需要记住的脉络是：{'、'.join(titles)}。"
+
+
 def render_periodic_themes(
     cards: tuple[ThemeCard, ...],
     *,
     memory_kind: str,
     period_end_label: str,
     period_label: str = "",
+    language=None,
 ) -> str:
     """Render every accepted theme; there is deliberately no theme-count cap."""
 
     weekly = memory_kind == "周记"
     interval = "这一周" if weekly else "这个月"
+    language = language or reply_language_from_conf()
     if not cards:
         return (
             NO_CONTINUOUS_WEEK_BODY
             if memory_kind == "周记"
             else NO_CONTINUOUS_MONTH_BODY
         )
+
+    if language != "zh":
+        overview = periodic_overview([card.title for card in cards], weekly, language)
+        sections = [
+            f"【{card.title}｜关键日期：{card.dates}】\n\n"
+            + (" " if language == "en" else "").join(
+                text for text in (
+                    (
+                        "This theme changed in a way worth remembering. The original diaries hold the details."
+                        if language == "en" else "覚えておきたい変化があった。詳しくはその日の日記に残してある。"
+                    ) if _PRIVATE_ACTION_REPLAY.search(card.summary) else card.summary,
+                    card.emotion, card.latest_state,
+                ) if text
+            )
+            for card in cards
+        ]
+        return "\n\n".join([overview, *sections])
 
     titles = "、".join(
         _ground_title_to_latest_state(card.title, card.latest_state) for card in cards

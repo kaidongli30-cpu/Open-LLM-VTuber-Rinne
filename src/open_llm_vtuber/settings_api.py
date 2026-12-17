@@ -46,6 +46,7 @@ from .official_route.model_profiles import (
     configuration_issue,
 )
 from .official_route.record_storage import process_lock
+from .reply_language import REPLY_LANGUAGES, normalize_reply_language
 from .settings_yaml import parse, replace_value
 from .mcpp.server_names import search_enabled, set_search_enabled
 from .usage_today import _key
@@ -57,6 +58,7 @@ LLMS = AGENT + ("llm_configs",)
 OFFICIAL = BMA + ("official_route",)
 MEDIA = AGENT + ("media_analysis",)
 PATHS = {
+    "reply_language": ("character_config", "reply_language"),
     "deepseek_key": LLMS + ("deepseek_llm", "llm_api_key"),
     "relay_key": LLMS + ("openai_compatible_llm", "llm_api_key"),
     "gemini_key": MEDIA + ("api_key",),
@@ -672,6 +674,7 @@ class SettingsAPI:
             for field, path in PATHS.items()
             if not field.endswith("_key")
         }
+        values["reply_language"] = normalize_reply_language(values["reply_language"])
         defaults = OpenAIOfficialRouteConfig()
         if _get(data, OFFICIAL + ("openai",)) is None:
             values["openai_model"] = defaults.model
@@ -792,6 +795,8 @@ class SettingsAPI:
                         "openai_compatible_llm",
                     ):
                         raise ValueError("invalid_provider")
+                elif field == "reply_language" and value not in REPLY_LANGUAGES:
+                    raise ValueError("invalid_reply_language")
                 text = replace_value(
                     text,
                     PATHS[field],
