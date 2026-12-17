@@ -1,4 +1,4 @@
-<p align="center"><a href="README.md">中文</a> | <b>English</b></p>
+<p align="center"><a href="README.md">中文</a> | <b>English</b> | <a href="README.JP.md">日本語</a></p>
 
 <p align="center">
   <img src="docs/images/readme/banner.png" alt="Rinne's Eden: a desktop companion that remembers you" width="100%">
