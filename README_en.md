@@ -1,7 +1,7 @@
 <p align="center"><a href="README.md">中文</a> | <b>English</b> | <a href="README.JP.md">日本語</a></p>
 
 <p align="center">
-  <img src="docs/images/readme/banner.png" alt="Rinne's Eden: a desktop companion that remembers you" width="100%">
+  <img src="docs/images/readme/banner-en.png" alt="Rinne's Eden: a desktop companion who remembers you" width="100%">
 </p>
 
 <h1 align="center">Rinne's Eden</h1>
@@ -86,13 +86,13 @@ The app's interface and the full user guide are in Chinese. She speaks Japanese:
 ## Her look
 
 <p align="center">
-  <img src="docs/images/readme/wardrobe.jpg" alt="Six of Rinne's outfits: summer uniform, winter uniform, red cardigan, pink pajamas, navy sailor uniform and duffle coat" width="100%">
+  <img src="docs/images/readme/wardrobe-en.jpg" alt="Six of Rinne's outfits: summer uniform, winter uniform, cardigan, pajamas, sailor uniform and coat" width="100%">
   <br>
   <sub>6 of her 9 outfits. The three on the left come from the game; the three on the right are the author's original designs (CC BY-NC 4.0). Change outfits in 设置 › 形象与换装 (Settings › Appearance and Outfits); she changes once she has finished speaking.</sub>
 </p>
 
 <p align="center">
-  <img src="docs/images/readme/expressions.png" alt="Two of Rinne's expressions: calm and happy" width="460">
+  <img src="docs/images/readme/expressions-en.png" alt="Two of Rinne's expressions: calm and happy" width="460">
   <br>
   <sub>When she talks, her expression follows her mood.</sub>
 </p>
@@ -178,7 +178,7 @@ Ways to support Rinne:
 Every step in detail, the FAQ and the advanced settings are in the [Chinese guide](README.md#guide). The promo video also includes a very short install tutorial:
 
 <p align="center">
-  <a href="https://www.bilibili.com/video/BV141CyzaECP"><img src="docs/images/readme/video-card.png" alt="Watch the Rinne's Eden 3.0 promo video on Bilibili" width="600"></a>
+  <a href="https://www.bilibili.com/video/BV141CyzaECP"><img src="docs/images/readme/video-card-en.png" alt="Watch the Rinne's Eden 3.0 promo video on Bilibili" width="600"></a>
 </p>
 
 <a id="license"></a>

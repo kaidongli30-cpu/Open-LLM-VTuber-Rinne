@@ -1,7 +1,7 @@
 <p align="center"><a href="README.md">中文</a> | <a href="README_en.md">English</a> | <b>日本語</b></p>
 
 <p align="center">
-  <img src="docs/images/readme/banner.png" alt="Rinne's Eden：あなたのことを覚えているデスクトップマスコット" width="100%">
+  <img src="docs/images/readme/banner-ja.png" alt="Rinne's Eden：あなたのことを覚えているデスクトップマスコット" width="100%">
 </p>
 
 <h1 align="center">Rinne's Eden</h1>
@@ -86,13 +86,13 @@
 ## 凜祢の姿
 
 <p align="center">
-  <img src="docs/images/readme/wardrobe.jpg" alt="凜祢の6着の服：夏の制服、冬の制服、赤いカーディガン、ピンクのパジャマ、紺のセーラー服、ダッフルコート" width="100%">
+  <img src="docs/images/readme/wardrobe-ja.jpg" alt="凜祢の6着の服：夏制服、冬制服、カーディガン、パジャマ、セーラー服、コート" width="100%">
   <br>
   <sub>9着のうちの6着です。左の3着はゲームの衣装、右の3着は作者のオリジナル（CC BY-NC 4.0）です。着替えは「设置 › 形象与换装」（設定 › 姿と着替え）から。凜祢が話し終えてから着替えます。</sub>
 </p>
 
 <p align="center">
-  <img src="docs/images/readme/expressions.png" alt="凜祢の2つの表情：ふだんの顔とうれしい顔" width="460">
+  <img src="docs/images/readme/expressions-ja.png" alt="凜祢の2つの表情：ふだんの顔とうれしい顔" width="460">
   <br>
   <sub>話すとき、凜祢はそのときの気持ちに合わせて表情を変えます。</sub>
 </p>
@@ -178,7 +178,7 @@
 各ステップの詳細、よくある質問、上級者向けの設定は、下の[使い方ガイド](#guide)にあります。紹介動画にも、ごく短いインストール手順が入っています。
 
 <p align="center">
-  <a href="https://www.bilibili.com/video/BV141CyzaECP"><img src="docs/images/readme/video-card.png" alt="bilibili で Rinne's Eden 3.0 の紹介動画を見る" width="600"></a>
+  <a href="https://www.bilibili.com/video/BV141CyzaECP"><img src="docs/images/readme/video-card-ja.png" alt="bilibili で Rinne's Eden 3.0 の紹介動画を見る" width="600"></a>
 </p>
 
 <a id="guide"></a>
