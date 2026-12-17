@@ -79,6 +79,7 @@ from . import child_event_hooks as hooks
 from . import daily_child_events as daily
 from .child_event_trial import DayFormatSkip
 from .child_event_v24 import recent_titles, writer_settings
+from ..reply_language import localize_written_prompt, reply_language_from_conf
 from .daily_child_event_providers import (
     DEADLINE_ERROR,
     DailyChildEventGenerationResult,
@@ -486,6 +487,9 @@ def _prompts(day, diary, recent, fields_first=False):
         encoding="utf8"
     )
     task = task.replace("{MEMORY_DAY}", day).replace("{DIARY_TEXT}", diary)
+    language = reply_language_from_conf()
+    system = localize_written_prompt(system, language)
+    task = localize_written_prompt(task, language, add_rule=False)
     task = task.replace("{RECENT_TITLES}", json.dumps(recent, ensure_ascii=False))
     sources = hooks._quotes(diary)[0]
     task = task.replace(

@@ -32,6 +32,7 @@ from .diary_three_step_inputs import (
     request_body,
 )
 from .memory_llm_fallback import deepseek_memory_settings, load_memory_model_override
+from ..reply_language import reply_language_from_conf
 
 ENDPOINT = "https://api.deepseek.com/chat/completions"
 TIMEOUT_SECONDS = 300
@@ -303,7 +304,7 @@ class DayJournal:
         )
 
 
-def _publish_day(day, diary_path, root, source, send):
+def _publish_day(day, diary_path, root, source, send, language="zh"):
     journal = DayJournal(root)
     # Freeze the exact input while resuming this day's persisted steps.
     blank_request = root / "blank_request.json"
@@ -339,7 +340,7 @@ def _publish_day(day, diary_path, root, source, send):
     replace_text(root / "sentence_record.json", record_json(record))
 
     user = build_write_user(day, material, record)
-    write = journal.stage(WRITE, request_body(WRITE, user), send)
+    write = journal.stage(WRITE, request_body(WRITE, user, language), send)
     if write["failure"]:
         _write_json(
             root / "status.json", {"failed_step": WRITE, "reason": write["failure"]}
@@ -352,7 +353,7 @@ def _publish_day(day, diary_path, root, source, send):
     replace_text(root / "draft.txt", draft)
 
     check = journal.stage(
-        CHECK, request_body(CHECK, build_check_user(day, user, draft)), send
+        CHECK, request_body(CHECK, build_check_user(day, user, draft), language), send
     )
     if check["failure"]:
         final = draft
@@ -437,7 +438,14 @@ def generate_three_step(
                     def send(body):
                         return client.send(session, body)
 
-                return _publish_day(day, diary_path, root, source, send)
+                return _publish_day(
+                    day,
+                    diary_path,
+                    root,
+                    source,
+                    send,
+                    reply_language_from_conf(conf_path),
+                )
     except DiaryBusy:
         logger.info("[日记] {} 已有生成进程，跳过本次请求。", day)
         return False

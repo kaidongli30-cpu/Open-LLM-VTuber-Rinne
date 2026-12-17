@@ -28,6 +28,7 @@ from typing import Any, Iterator
 
 from jsonschema import Draft202012Validator
 
+from ..reply_language import localize_written_prompt, reply_language_from_conf
 from ..config_manager import read_yaml, validate_config
 from ..config_manager.daily_child_event import DailyChildEventGenerationConfig
 from ..config_manager.layer2_memory import Layer2MemoryGenerationConfig
@@ -909,6 +910,7 @@ def _call_openai_projection_with_retries(
     background: dict[str, Any],
     review_date: date,
 ) -> tuple[dict[str, Any], dict[str, Any], Path, int, float]:
+    system_prompt = localize_written_prompt(system_prompt, reply_language_from_conf())
     started = time.monotonic()
     failures: list[dict[str, Any]] = []
     repair_base = None
@@ -1197,6 +1199,7 @@ def _call_rolling_patch_with_retries(
     current_day: date,
     reasoning_effort: str,
 ) -> tuple[dict[str, Any], dict[str, Any], Path, int, float]:
+    system_prompt = localize_written_prompt(system_prompt, reply_language_from_conf())
     started = time.monotonic()
     failures: list[dict[str, Any]] = []
     for attempt in range(1, 4):

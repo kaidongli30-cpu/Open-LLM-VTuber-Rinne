@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 import re
 
+from ..reply_language import localize_written_prompt
+
 MODEL = "deepseek-v4-flash"
 MAX_TOKENS = 98304
 READ, WRITE, CHECK = "read", "write", "check"
@@ -213,8 +215,13 @@ def build_check_user(day, write_user, draft):
     return write_user + f"\n\n【要检查的日记：{day}】\n" + draft + CHECK_END
 
 
-def request_body(stage, user):
+def request_body(stage, user, language="zh"):
     prompt = (PROMPT_DIR / PROMPTS[stage]).read_bytes()
+    if stage != READ and language != "zh":
+        # Reading the day stays in Chinese; the diary and its check follow the reply language.
+        prompt = localize_written_prompt(prompt.decode("utf-8"), language).encode(
+            "utf-8"
+        )
     payload = {"model": MODEL}
     if stage == READ:
         payload["temperature"] = 0.1

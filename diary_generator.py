@@ -69,6 +69,10 @@ from src.open_llm_vtuber.memory.layer2_context import (
     load_layer2_publication_as_of,
 )
 from src.open_llm_vtuber.memory.scene_state import SceneStateStore
+from src.open_llm_vtuber.reply_language import (
+    localize_written_prompt,
+    reply_language_from_conf,
+)
 from src.open_llm_vtuber.memory.memory_llm_fallback import (
     MemoryLLMSettings,
     apply_memory_model_override,
@@ -666,10 +670,17 @@ def call_llm_api(
     if not may_send_request(settings.api_url, settings.api_key):
         print(f"  [错误] {purpose}没有能用的钥匙，这次不写。")
         return ""
-    effective_system_prompt = system_prompt or DIARY_SYSTEM_PROMPT
+    language = reply_language_from_conf()
+    effective_system_prompt = localize_written_prompt(
+        system_prompt or DIARY_SYSTEM_PROMPT, language
+    )
     effective_max_tokens = max_tokens or DIARY_MAX_TOKENS
-    user_content = build_diary_user_content(
-        chat_text, date_label, context_text, user_content_override
+    user_content = localize_written_prompt(
+        build_diary_user_content(
+            chat_text, date_label, context_text, user_content_override
+        ),
+        language,
+        add_rule=False,
     )
 
     payload = {
@@ -1029,6 +1040,9 @@ def _writer_repair_request(
 def _required_terms_for_events(
     events: list[dict[str, Any]],
 ) -> dict[str, tuple[str, ...]]:
+    if reply_language_from_conf() != "zh":
+        # These protected words are Chinese; a diary in another language cannot contain them.
+        return {}
     relationship_terms = (
         "关系",
         "边界",
@@ -1622,12 +1636,14 @@ def _call_diary_writer_cached(
     """Keep the complete original outside formal diary filename scans."""
 
     settings = effective_llm_settings()
+    language = reply_language_from_conf()
     source = json.dumps(
         {"user": build_diary_user_content(
             chat_text, date_str, kwargs.get("context_text"), kwargs.get("user_content_override")
          ),
          "system": kwargs.get("system_prompt") or DIARY_SYSTEM_PROMPT,
-         "api_url": settings.api_url, "max_tokens": kwargs.get("max_tokens") or DIARY_MAX_TOKENS},
+         "api_url": settings.api_url, "max_tokens": kwargs.get("max_tokens") or DIARY_MAX_TOKENS,
+         **({} if language == "zh" else {"language": language})},
         ensure_ascii=False, sort_keys=True,
     )
     checkpoint = _checkpoint_path(
@@ -1781,9 +1797,14 @@ def generate_for_date(target_date: datetime):
             messages = load_messages_in_range(start, end)
             material = build_diary_source_context(target_date, messages)
             if not format_for_llm(messages).strip():
+                language = reply_language_from_conf(diary_conf_path)
                 return BlankDiaryInput(
-                    DIARY_SYSTEM_PROMPT,
-                    build_diary_user_content("", date_str, material),
+                    localize_written_prompt(DIARY_SYSTEM_PROMPT, language),
+                    localize_written_prompt(
+                        build_diary_user_content("", date_str, material),
+                        language,
+                        add_rule=False,
+                    ),
                 )
             return material
 

@@ -18,6 +18,7 @@ from urllib.parse import urlsplit, urlunsplit
 import requests
 
 from . import layer2_claude_yaml
+from ..reply_language import localize_written_prompt, reply_language_from_conf
 from .memory_llm_fallback import (
     OFFICIAL_ANTHROPIC_HOST,
     deepseek_request_fields,
@@ -466,7 +467,9 @@ def request_compaction(
     date.fromisoformat(memory_day)
     if not api_key or not api_key.strip() or not may_send_request(api_url, api_key):
         raise RecentDiaryCompactionError("api_key_missing")
-    system_prompt = PROMPT_PATH.read_text(encoding="utf-8").strip()
+    system_prompt = localize_written_prompt(
+        PROMPT_PATH.read_text(encoding="utf-8").strip(), reply_language_from_conf()
+    ).strip()
     user_prompt = (
         f"<memory_day>{memory_day}</memory_day>\n"
         "<summary_character_budget>"

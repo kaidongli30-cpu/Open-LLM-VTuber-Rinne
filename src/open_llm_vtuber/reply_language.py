@@ -36,6 +36,13 @@ EN_TO_JA_SYSTEM_PROMPT = (
     "忠实保持原句的信息、指代和语气，不增强、不削弱。"
 )
 
+_WRITTEN_RULE = (
+    "【书写语言】这次要写出的日记、标题、摘要、事件和记忆条目等自然语言内容一律用{name}写。"
+    "聊天记录、旧日记和旧记忆里的中文只当作材料来读，写进正文时也要写成{name}。"
+    "JSON 键名、事件编号、以 @@ 或 [ 开头的标记、固定的选项值和输出格式保持原样，不要翻译。"
+    "篇幅上限照原来的字符数计算。"
+)
+
 _current: ReplyLanguage = DEFAULT_REPLY_LANGUAGE
 
 
@@ -72,3 +79,65 @@ def set_current_reply_language(language: object) -> None:
 
 def current_reply_language() -> ReplyLanguage:
     return _current
+
+
+def reply_language_from_conf(conf_path: object = None) -> ReplyLanguage:
+    """Read character_config.reply_language for memory jobs that run apart from the server.
+
+    Anything missing or unreadable means 'zh', so a broken file never changes how memory is written.
+    """
+    try:
+        from pathlib import Path
+
+        import yaml
+
+        if conf_path is None:
+            from .data_paths import config_path
+
+            conf_path = config_path()
+            if not Path(conf_path).exists():
+                conf_path = Path(__file__).resolve().parents[2] / "conf.yaml"
+        data = yaml.safe_load(Path(str(conf_path)).read_text(encoding="utf-8-sig"))
+        character = data.get("character_config") if isinstance(data, dict) else None
+        if isinstance(character, dict):
+            return normalize_reply_language(character.get("reply_language"))
+    except Exception:
+        pass
+    return DEFAULT_REPLY_LANGUAGE
+
+
+def localize_written_prompt(
+    text: str, language: object, *, add_rule: bool = True
+) -> str:
+    """Point a Chinese memory-writing prompt at the chosen language; 'zh' returns it unchanged."""
+    language = normalize_reply_language(language)
+    if language == "zh":
+        return text
+    name = REPLY_LANGUAGE_NAMES_ZH[language]
+    localized = (
+        text.replace("用简体中文书写，不要用日语", f"用{name}书写")
+        .replace("具体中文名称", f"具体{name}名称")
+        .replace("中文字符", "字符")
+        .replace("简体中文", name)
+    )
+    if not add_rule:
+        return localized
+    return f"{localized.rstrip()}\n\n{_WRITTEN_RULE.format(name=name)}\n"
+
+
+def localize_messages(messages: list, language: object) -> list:
+    """Localize the system message of a chat request for memory writing; 'zh' returns it unchanged."""
+    language = normalize_reply_language(language)
+    if language == "zh":
+        return messages
+    localized = []
+    for message in messages:
+        if isinstance(message, dict) and message.get("role") == "system":
+            message = {
+                **message,
+                "content": localize_written_prompt(
+                    str(message.get("content", "")), language
+                ),
+            }
+        localized.append(message)
+    return localized
