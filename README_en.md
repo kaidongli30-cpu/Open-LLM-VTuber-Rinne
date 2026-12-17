@@ -58,7 +58,7 @@ The app's interface and the full user guide are in Chinese. She speaks Japanese:
     </td>
     <td width="50%" valign="top">
       <b>You decide what she remembers</b><br>
-      Diaries are the only thing that can enter her long-term memory, and each one counts only after you approve or edit it in the startup window. Everything is visible and editable on the memory page. Entries marked as permanent (〔常驻〕) are never changed by the program.
+      Every diary waits for your review. Once you approve it, it works its way, layer by layer, into the long-term memory system we built, so Rinne slowly comes to remember everything that happens between the two of you. You can see and edit everything on the memory page, which helps your Rinne remember each moment clearly and accurately.
     </td>
   </tr>
   <tr>
