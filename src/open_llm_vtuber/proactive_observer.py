@@ -3,6 +3,7 @@ import re
 import time
 from datetime import datetime
 from .data_paths import temp_root
+from .reply_language import REPLY_LANGUAGE_NAMES_ZH, current_reply_language
 
 
 class ProactiveObserver:
@@ -90,6 +91,11 @@ class ProactiveObserver:
 - 回复要简短自然，1-2句话以内
 - 绝对不要在每次回复时都说出当前的具体时间。只在用户主动询问时间时回答。
 """
+        language = current_reply_language()
+        if language != "zh":
+            prompt = prompt.replace(
+                "请用简体中文写出", f"请用{REPLY_LANGUAGE_NAMES_ZH[language]}写出"
+            )
         try:
             response = await self.agent_engine._llm.chat_completion(
                 messages=[

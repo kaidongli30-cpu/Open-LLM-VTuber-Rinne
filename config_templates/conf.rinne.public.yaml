@@ -35,6 +35,8 @@ character_config:
   character_name: 'SonogamiRinne'
   avatar: 'rinne.jpg'
   human_name: '用户'
+  # 凛祢回复和字幕用的语言：'zh' 中文，'en' 英文，'ja' 日文。语音始终是日语；选 'ja' 时不再经过翻译模型。
+  reply_language: 'zh'
 
   # ============== 提示词 ==============
 
