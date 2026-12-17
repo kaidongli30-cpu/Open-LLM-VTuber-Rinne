@@ -39,6 +39,11 @@ from .provider_message import MAX_BODY_BYTES, provider_error_message
 
 
 DEFAULT_CONFIG_PATH = Path("conf.yaml")
+# DeepSeek thinking counts reasoning tokens against max_tokens; give it a 64K
+# floor (matching layer2) without raising the shared max_output_tokens that
+# local Ollama passes as num_predict.
+_DEEPSEEK_THINKING_MIN_OUTPUT_TOKENS = 65536
+_TRUNCATED_FINISH_REASONS = frozenset({"length", "max_tokens", "max_output_tokens"})
 
 
 class DailyChildEventProviderError(RuntimeError):
@@ -401,6 +406,21 @@ def _http_error_message(exc: urllib.error.HTTPError) -> str:
             exc.close()
 
 
+def _check_openai_finish_reason(value: dict[str, Any]) -> None:
+    choices = value.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        return
+    reason = choices[0].get("finish_reason")
+    if isinstance(reason, str) and reason.strip().casefold() in _TRUNCATED_FINISH_REASONS:
+        raise DailyChildEventProviderError("provider_output_truncated")
+
+
+def _check_claude_stop_reason(value: dict[str, Any]) -> None:
+    reason = value.get("stop_reason")
+    if isinstance(reason, str) and reason.strip().casefold() == "max_tokens":
+        raise DailyChildEventProviderError("provider_output_truncated")
+
+
 def _text_from_openai_response(value: dict[str, Any]) -> str:
     choices = value.get("choices")
     if not isinstance(choices, list) or not choices:
@@ -613,6 +633,9 @@ def _generate_with_openai_compatible(
     payload.update(deepseek_request_fields(settings.model, settings.base_url))
     if think and "thinking" in payload:
         payload["thinking"] = {"type": "enabled"}
+        payload["max_tokens"] = max(
+            payload["max_tokens"], _DEEPSEEK_THINKING_MIN_OUTPUT_TOKENS
+        )
     _write_request_metadata(run_dir, settings, schema, payload)
     headers = {
         "Content-Type": "application/json",
@@ -630,6 +653,7 @@ def _generate_with_openai_compatible(
         run_dir / "response.json",
         proxy_url=settings.proxy_url,
     )
+    _check_openai_finish_reason(value)
     text = _text_from_openai_response(value)
     if not text.strip():
         raise DailyChildEventProviderError("provider_empty_response")
@@ -667,6 +691,7 @@ def _generate_with_claude(
         run_dir / "response.json",
         proxy_url=settings.proxy_url,
     )
+    _check_claude_stop_reason(value)
     text = _text_from_claude_response(value)
     if not text.strip():
         raise DailyChildEventProviderError("provider_empty_response")
