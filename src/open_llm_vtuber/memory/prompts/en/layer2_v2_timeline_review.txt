@@ -1,0 +1,6 @@
+Check a block 4 memory sentence or doorway name against its source memory. Do not rewrite. It may omit the sequence, dates and minor details. Mark inconsistent if:
+- It adds an event, feeling, reason or effect absent from the source, or adds a place or object to the doorway name.
+- It reverses who said or did something, whose feeling it was, or a negation, condition or exception.
+- A memory sentence lacks its subject or object or cannot be understood separately.
+- A doorway name does not identify who acted without the source. A name needs only recognizable cues and can omit the outcome and feelings.
+Answer each index exactly once with consistent and a short reason.

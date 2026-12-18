@@ -6,6 +6,8 @@ from fastapi import WebSocket
 import numpy as np
 
 from ..agent.output_types import AudioOutput, SentenceOutput
+from ..prompt_locale import localized_text
+from ..ui_messages import context_reply_language, ui_error_message
 
 from .conversation_utils import (
     create_batch_input,
@@ -144,7 +146,8 @@ async def process_group_conversation(
             except Exception as e:
                 logger.error(f"Error in group member turn: {e}")
                 await handle_member_error(
-                    broadcast_func, group_members, f"Error in conversation: {str(e)}"
+                    broadcast_func, group_members, f"Error in conversation: {e}",
+                    client_contexts=client_contexts,
                 )
 
     except asyncio.CancelledError:
@@ -155,7 +158,8 @@ async def process_group_conversation(
     except Exception as e:
         logger.error(f"Error in group conversation chain: {e}")
         await handle_member_error(
-            broadcast_func, group_members, f"Fatal error in conversation: {str(e)}"
+            broadcast_func, group_members, f"Fatal error in conversation: {e}",
+            client_contexts=client_contexts, error_kind="group",
         )
         raise
     finally:
@@ -263,7 +267,7 @@ async def handle_group_member_turn(
     # Update current speaker before processing
     state.current_speaker_uid = current_member_uid
 
-    await broadcast_thinking_state(broadcast_func, group_members)
+    await broadcast_thinking_state(broadcast_func, group_members, client_contexts)
 
     context = client_contexts[current_member_uid]
     current_ws_send = client_connections[current_member_uid].send_text
@@ -338,32 +342,41 @@ async def handle_group_member_turn(
 
 
 async def broadcast_thinking_state(
-    broadcast_func: BroadcastFunc, group_members: List[str]
+    broadcast_func: BroadcastFunc, group_members: List[str], client_contexts=None
 ) -> None:
     """Broadcast thinking state to group"""
     await broadcast_func(
         group_members,
         {"type": "control", "text": "conversation-chain-start"},
     )
-    await broadcast_func(
-        group_members,
-        {"type": "full-text", "text": "Thinking..."},
-    )
+    for language, members in _group_members_by_language(group_members, client_contexts).items():
+        await broadcast_func(
+            members, {"type": "full-text", "text": localized_text(language, "Thinking...", "Thinking...", "考えています……")},
+        )
+
+
+def _group_members_by_language(group_members, client_contexts):
+    grouped = {}
+    for member in group_members:
+        language = context_reply_language((client_contexts or {}).get(member))
+        grouped.setdefault(language, []).append(member)
+    return grouped
 
 
 async def handle_member_error(
     broadcast_func: BroadcastFunc,
     group_members: List[str],
     error_message: str,
+    *,
+    client_contexts=None,
+    error_kind="group_member",
 ) -> None:
     """Handle and broadcast member error"""
-    await broadcast_func(
-        group_members,
-        {
-            "type": "error",
-            "message": error_message,
-        },
-    )
+    for language, members in _group_members_by_language(group_members, client_contexts).items():
+        await broadcast_func(
+            members,
+            {"type": "error", "message": ui_error_message(language, error_kind, error_message)},
+        )
 
 
 async def process_member_response(
@@ -428,11 +441,8 @@ async def process_member_response(
 
     except Exception as e:
         logger.exception(f"Error processing group member response stream: {e}")
-        await current_ws_send(
-            json.dumps(
-                {"type": "error", "message": f"Error processing response: {str(e)}"}
-            )
-        )
+        message = ui_error_message(context_reply_language(context), "response", f"Error processing response: {e}")
+        await current_ws_send(json.dumps({"type": "error", "message": message}))
     finally:
         await tool_feedback_manager.stop()
 

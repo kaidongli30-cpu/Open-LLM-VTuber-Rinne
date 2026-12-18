@@ -18,7 +18,8 @@ from urllib.parse import urlsplit, urlunsplit
 import requests
 
 from . import layer2_claude_yaml
-from ..reply_language import localize_written_prompt, reply_language_from_conf
+from ..prompt_locale import format_memory_date, localized_prompt_path, localized_text
+from ..reply_language import prose_character_limit, prose_validation_limit, reply_language_from_conf
 from .memory_llm_fallback import (
     OFFICIAL_ANTHROPIC_HOST,
     deepseek_request_fields,
@@ -92,12 +93,16 @@ def _evidence_is_grounded(quote: str, diary_text: str) -> bool:
     )
 
 
-def _tool_schema() -> dict[str, Any]:
+def _tool_schema(language: str = "zh") -> dict[str, Any]:
     return {
         "type": "function",
         "function": {
             "name": TOOL_NAME,
-            "description": "提交有逐字证据支持的近期日记上下文。",
+            "description": localized_text(
+                language, "提交有逐字证据支持的近期日记上下文。",
+                "Submit recent diary context supported by verbatim evidence.",
+                "逐語引用の証拠で裏付けた最近の日記のコンテキストを送信します。",
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -115,7 +120,7 @@ def _tool_schema() -> dict[str, Any]:
                                 "memory_text": {
                                     "type": "string",
                                     "minLength": 8,
-                                    "maxLength": MAX_MEMORY_TEXT_CHARS,
+                                    "maxLength": prose_character_limit(MAX_MEMORY_TEXT_CHARS, language),
                                 },
                                 "evidence_quotes": {
                                     "type": "array",
@@ -312,8 +317,19 @@ def _stream_response_tool_arguments(response: requests.Response) -> dict[str, An
     return arguments
 
 
-def _render_summary(memory_day: str, items: list[dict[str, Any]]) -> str:
-    lines = [f"【近期记忆｜{memory_day}】"]
+def recent_diary_summary_heading(memory_day: str, language: str) -> str:
+    day = format_memory_date(date.fromisoformat(memory_day), language, with_year=True)
+    return localized_text(language, f"【近期记忆｜{memory_day}】",
+                          f"【Recent memory｜{day}】", f"【最近の記憶｜{day}】")
+
+
+def is_recent_diary_summary_heading(text: str, memory_day: str) -> bool:
+    return any(text.strip() == recent_diary_summary_heading(memory_day, language)
+               for language in ("zh", "en", "ja"))
+
+
+def _render_summary(memory_day: str, items: list[dict[str, Any]], language: str) -> str:
+    lines = [recent_diary_summary_heading(memory_day, language)]
     lines.extend(f"- {item['memory_text'].strip()}" for item in items)
     return "\n".join(lines)
 
@@ -353,10 +369,31 @@ def _request_native_claude_yaml(
     settings: SimpleNamespace,
     system_prompt: str,
     user_prompt: str,
+    language: str = "zh",
 ) -> dict[str, Any]:
     payload, url, _transport = layer2_claude_yaml.request(
         settings, system_prompt, user_prompt
     )
+    if language != "zh":
+        payload["system"] = system_prompt + localized_text(
+            language, "",
+            "\n\n【API output format, which takes precedence over the task's JSON wording】\n"
+            "Return one YAML object only, with no tool calls, explanations, or code fences. "
+            "The required fields, types, and content specified by output_json_schema still apply. "
+            "Express the object in YAML instead of JSON and do not encode objects or arrays as strings. "
+            "Use YAML lists for arrays, [] for empty arrays, null for empty values, and true/false for booleans. "
+            "Dates are strings. Use YAML |- blocks for natural-language strings such as statements, notes, summaries, and evidence quotes. "
+            "Preserve the original quotes and wording without rewriting or escaping. "
+            "Duplicate keys, aliases, and custom tags are forbidden. Stop after the complete output.",
+            "\n\n【APIの出力形式。タスクにJSON出力と書いてあってもこちらを優先】\n"
+            "YAMLオブジェクトを一つだけ返し、ツール呼び出し、説明、コードフェンスは使いません。"
+            "タスクのoutput_json_schemaで指定された欄、型、必須項目、内容は引き続き厳密に守ります。"
+            "オブジェクトはJSONではなくYAMLで記述し、オブジェクトや配列を文字列にしません。"
+            "配列にはYAMLのリスト、空配列には[]、空の値にはnull、真偽値にはtrue/falseを使います。"
+            "日付は文字列です。statement、notes、summary、証拠の引用など自然言語の文字列は"
+            "YAMLの|-ブロックで書き、元の引用符や文字をそのまま保って書き換えやエスケープはしません。"
+            "重複キー、エイリアス、カスタムタグは禁止です。すべて出力したら終了します。",
+        )
     try:
         with requests.post(
             url,
@@ -385,6 +422,7 @@ def validate_compaction(
     diary_text: str,
     model: str,
     elapsed_seconds: float = 0.0,
+    language: str = "zh",
 ) -> RecentDiaryCompaction:
     """Reject unsupported, oversized, duplicated, or malformed model output."""
 
@@ -399,6 +437,7 @@ def validate_compaction(
 
     checked: list[dict[str, Any]] = []
     seen_texts: set[str] = set()
+    item_limit = prose_validation_limit(MAX_MEMORY_TEXT_CHARS, language)
     for index, item in enumerate(items, start=1):
         if not isinstance(item, dict):
             raise RecentDiaryCompactionError(f"item_{index}_not_object")
@@ -406,7 +445,7 @@ def validate_compaction(
         quotes = item.get("evidence_quotes")
         if (
             not isinstance(memory_text, str)
-            or not 8 <= len(memory_text.strip()) <= MAX_MEMORY_TEXT_CHARS
+            or not 8 <= len(memory_text.strip()) <= item_limit
         ):
             raise RecentDiaryCompactionError(f"item_{index}_text_invalid")
         normalized_text = "".join(memory_text.split())
@@ -431,7 +470,7 @@ def validate_compaction(
             {"memory_text": memory_text.strip(), "evidence_quotes": checked_quotes}
         )
 
-    summary = _render_summary(memory_day, checked)
+    summary = _render_summary(memory_day, checked, language)
     target_character_count = target_summary_character_count(len(diary_text))
     if len(summary) > target_character_count:
         raise RecentDiaryCompactionError(
@@ -467,11 +506,12 @@ def request_compaction(
     date.fromisoformat(memory_day)
     if not api_key or not api_key.strip() or not may_send_request(api_url, api_key):
         raise RecentDiaryCompactionError("api_key_missing")
-    system_prompt = localize_written_prompt(
-        PROMPT_PATH.read_text(encoding="utf-8").strip(), reply_language_from_conf()
-    ).strip()
+    language = reply_language_from_conf()
+    system_prompt = localized_prompt_path(PROMPT_PATH, language).read_text(encoding="utf-8").strip()
+    date_label = format_memory_date(date.fromisoformat(memory_day), language, with_year=True)
+    date_context = localized_text(language, "", f"Memory date: {date_label}\n", f"記憶日：{date_label}\n")
     user_prompt = (
-        f"<memory_day>{memory_day}</memory_day>\n"
+        date_context + f"<memory_day>{memory_day}</memory_day>\n"
         "<summary_character_budget>"
         f"{target_summary_character_count(len(diary_text))}"
         "</summary_character_budget>\n"
@@ -488,7 +528,7 @@ def request_compaction(
         "temperature": 0.0,
         "max_tokens": 5000,
         "stream": True,
-        "tools": [_tool_schema()],
+        "tools": [_tool_schema(language)],
         "tool_choice": {
             "type": "function",
             "function": {"name": TOOL_NAME},
@@ -522,6 +562,7 @@ def request_compaction(
                     settings=native_settings,
                     system_prompt=system_prompt,
                     user_prompt=current_user_prompt,
+                    **({} if language == "zh" else {"language": language}),
                 )
                 rejected_arguments = arguments
                 if diagnostic_output_dir is not None:
@@ -537,6 +578,7 @@ def request_compaction(
                     diary_text=diary_text,
                     model=model,
                     elapsed_seconds=time.perf_counter() - started,
+                    language=language,
                 )
             request_payload = {
                 **payload,
@@ -575,6 +617,7 @@ def request_compaction(
                 diary_text=diary_text,
                 model=model,
                 elapsed_seconds=time.perf_counter() - started,
+                language=language,
             )
         except (requests.Timeout, requests.ConnectionError) as exc:
             failures.append(f"attempt_{attempt}:{type(exc).__name__}")
@@ -592,12 +635,27 @@ def request_compaction(
                         + json.dumps(rejected_arguments, ensure_ascii=False)
                         + "\n</rejected_candidate>\n"
                         + f"<rejection_reason>{exc}</rejection_reason>\n"
-                        + "上一版未通过后台硬校验。只输出修正后的完整对象："
-                        + "把同一事件合并并删掉过程性细节，严格压到字符预算内；"
-                        + "每条memory_text不超过140字；重要的人际互动只保留相处边界、"
-                        + "当事人的选择与结果/后续关心，不复述琐碎动作过程；"
-                        + "每条只能有1至2段短证据，"
-                        + "每段证据只从原日记连续摘取6至40个文字数字，不得改写。"
+                        + localized_text(
+                            language,
+                            "上一版未通过后台硬校验。只输出修正后的完整对象："
+                            "把同一事件合并并删掉过程性细节，严格压到字符预算内；"
+                            "每条memory_text不超过140字；重要的人际互动只保留相处边界、"
+                            "当事人的选择与结果/后续关心，不复述琐碎动作过程；"
+                            "每条只能有1至2段短证据，"
+                            "每段证据只从原日记连续摘取6至40个文字数字，不得改写。",
+                            "The previous version failed hard validation. Output only the complete corrected object. "
+                            "Merge the same event, remove process details, and stay strictly within the character budget. "
+                            "Limit each memory_text to 420 characters. For an important interaction between people, retain only boundaries in how they relate, "
+                            "the participants' choices, and the outcome or later care, without replaying trivial actions. "
+                            "Each item may have only 1 to 2 short quotes. "
+                            "Copy each quote's 6 to 40 consecutive letters or digits verbatim from the original diary.",
+                            "前回の出力は内部の必須検証を通りませんでした。修正後の完全なオブジェクトだけを出してください。"
+                            "同じ出来事をまとめて途中の細部を削り、文字数の上限を厳守します。"
+                            "各memory_textは140文字以内です。大切な人とのやり取りも関わり方の境界、"
+                            "当事者の選択、結果やその後の気遣いだけを残し、細かな動作は再現しません。"
+                            "各項目の短い証拠は1～2個です。"
+                            "各証拠は元の日記から連続する6～40個の文字や数字をそのまま抜き、書き換えません。",
+                        )
                     )
                 time.sleep(1)
                 continue
@@ -619,10 +677,11 @@ def _validate_manual_summary(
 ) -> tuple[dict[str, Any], ...]:
     """Validate the editable Markdown surface without second-guessing its facts."""
 
-    expected_header = f"【近期记忆｜{memory_day}】"
     lines = summary.splitlines()
-    if not lines or lines[0].strip() != expected_header:
+    if not lines or not is_recent_diary_summary_heading(lines[0], memory_day):
         raise ManualCompactionEditError("manual_summary_header_invalid")
+    english = lines[0].strip() == recent_diary_summary_heading(memory_day, "en")
+    item_limit = prose_character_limit(520, "en" if english else "zh")
     body_lines = [line.strip() for line in lines[1:] if line.strip()]
     if not 1 <= len(body_lines) <= MAX_ITEM_COUNT:
         raise ManualCompactionEditError(
@@ -635,7 +694,7 @@ def _validate_manual_summary(
                 f"manual_summary_item_{index}_missing_bullet"
             )
         memory_text = line[2:].strip()
-        if not 4 <= len(memory_text) <= 520:
+        if not 4 <= len(memory_text) <= item_limit:
             raise ManualCompactionEditError(
                 f"manual_summary_item_{index}_length_invalid"
             )

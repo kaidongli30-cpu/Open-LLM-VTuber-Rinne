@@ -1,0 +1,51 @@
+Organize the diary for the day below. Follow the order in the system instructions and do not output your analysis.
+
+Output strict JSON with no Markdown fences or extra text. Structure:
+
+{
+  "memory_day": "{MEMORY_DAY}",
+  "day_richness": "sparse, ordinary, or rich",
+  "memories": [
+    {
+      "type": "Event",
+      "title": "A specific English title that identifies this occurrence at a glance; cover only an event that appears in the day's diary; keep the subject and direction of action consistent with the source and use its proper names where possible",
+      "description": "240 to 480 characters; cover this single complete occurrence; naturally preserve strong cues such as names of people, places, objects, and projects, amounts, key quotes, and milestones; preserve original pronouns in direct quotes; do not copy long passages",
+      "why_independent": "No more than 120 characters",
+      "source_fact": "The fact from the source, in no more than 180 characters",
+      "subject_check": "Who did what to whom; specify the direction of the action",
+      "time_check": "Where the event falls in the source's sequence for the day",
+      "location_check": "Whether the source specifies a location; if absent, write “Not specified in the source”",
+      "salience_check": "Why this is more worth bringing up later than discarded content; name the strong cues and life milestones kept",
+      "inference_check": "Confirm that no promises, agreements, or relationship conclusions were added"
+    }
+  ],
+  "merged_or_discarded": [
+    {
+      "detail": "The detail merged or discarded",
+      "decision": "merged, routine_background, future_plan, or not_salient",
+      "target_title": "Which memory this was merged into; use an empty string if it was not merged",
+      "reason": "No more than 120 characters"
+    }
+  ]
+}
+
+Requirements:
+- Include 1 to 5 entries in memories.
+- Use only the exact schema values “Event” and “Moment” for type.
+- Use at most 8 entries in merged_or_discarded. List only details most likely to be mistaken for separate memories.
+- Do not omit any of the six check fields. They are for quality checks only and will not be shown to the memory worker.
+- Do not output your reasoning.
+
+Additional v24 requirements: The title includes a concrete cue unique to the day, and the description's first sentence explains what made this occurrence distinctive. Keep details such as actions, exact words, numbers, and places. Rinne narrates the diary and “he” refers to the user. Confirm who spoke each quote, use only exact words from the day's diary inside quotation marks, and close every pair. All formatting, field, count, and length requirements above still apply.
+
+These are only event titles from the preceding 14 calendar days. The list may be empty. Use it solely to avoid repetition and never as facts about the current day. Keep a similar story separately only if there is a new fact:
+<BEGIN_RECENT_TITLES>
+{RECENT_TITLES}
+<END_RECENT_TITLES>
+
+The program extracted these quoted passages from the day's diary. Only these words may be quoted. If there are none, do not use quotation marks today:
+{ALLOWED_QUOTES}
+
+<BEGIN_DIARY>
+{DIARY_TEXT}
+<END_DIARY>

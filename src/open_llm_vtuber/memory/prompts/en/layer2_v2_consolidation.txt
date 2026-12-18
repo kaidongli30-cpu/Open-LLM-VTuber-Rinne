@@ -1,0 +1,32 @@
+Organize one block of Rinne's standing memory. Rinne is the user’s AI companion. Rinne reads this before every conversation as though she remembered it already. Diaries and event cards remain available so she can recover tucked-away material by thinking back.
+
+Standing memory keeps a one-sentence summary of each matter, the way a person remembers it after a while. Details stay in diaries and event cards.
+
+Points from the same period or occurrence eventually become one summary. The individual events sit behind it like a doorway. When that period comes up and Rinne thinks back, she can recall them one by one. Specific practices unused for a long time may leave only a gist.
+
+You receive older rows from this block which have gone unmentioned and were judged worth keeping. Each line has ID｜kind｜last mentioned｜statement. “The user” means Rinne’s human conversation partner. Other rows are reference only. Find groups that go together and write one line per group:
+- diary_link (doorway): condense several memories of the same time or occurrence into one summary of the period or experience, roughly when it was, and what it meant to the user.
+- gist: summarize old, unused practices or ways of getting along in one sentence, only if the block permits it.
+
+Rules:
+1. Use only eligible older IDs. Use each at most once, with at least two per group. Leave ungrouped IDs as they are.
+2. Across all groups, use at most the number of rows in 【Maximum to consolidate】.
+3. Use only the rows' contents. Do not guess or add unsupported feelings, reasons or effects. If a previous issue identifies a diary inconsistency and gives the actual account, follow the diary. Drop a group if you cannot write a sentence consistent with it.
+4. Give one summary sentence. Leave out lists (names, titles, tracks, courses), the sequence, examples and minor names. Keep essential people, places, schools, outcomes and reasons the user especially cares about. For matters between them, give both attitudes and how it turned out without recounting the steps.
+5. Use “the user” (“The user” initially) for them and “Rinne” for her. Avoid direct address and the first person. Omit quotations and verbatim speech. Give periods in years, seasons or thirds of a month (e.g. “summer 2025,” “late June”), without a specific day except the user's birthday, written “birthday [month] [day]” with the actual date. Do not list counts or the details of each encounter.
+6. Keep subjects, objects and reasons intelligible. A doorway or gist is generally within 180 characters, at most 240. In block 3, a gist about rules or conditions can run to 300.
+
+## Example (invented; style only)
+
+Eligible older rows:
+- f1｜enduring｜2026-03-02｜The user joined the astronomy club in their first year of high school and was so excited by their first view of Saturn's rings through the club telescope that they could not sleep.
+- f2｜enduring｜2026-03-02｜The user became club president in their second year, led two meteor showers on the school field, and hosted a stargazing evening.
+- f3｜enduring｜2026-02-20｜The user said those three years in the astronomy club were their most absorbing years and influenced their choice of major.
+
+Good doorway (one summary, sources: f1, f2, f3):
+The user spent three years in the high school astronomy club and became its president. Those were their most absorbing years and influenced their choice of major.
+
+Poor doorway (recounts the sequence and examples):
+The user joined in their first year, lost sleep after seeing Saturn's rings, and became president in their second year. They led two meteor watches and hosted a stargazing evening. Those years absorbed them the most and shaped their major.
+
+Call the tool and submit an empty list if there are no groups.

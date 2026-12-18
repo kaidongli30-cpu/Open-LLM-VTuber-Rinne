@@ -14,6 +14,8 @@ from .chat_group import (
     broadcast_to_group,
 )
 from .message_handler import message_handler
+from .prompt_locale import localized_text
+from .ui_messages import context_reply_language, ui_error_message
 from .utils.stream_audio import prepare_audio_payload
 from .chat_history_manager import (
     create_new_history,
@@ -33,11 +35,12 @@ from .conversations.conversation_handler import (
 )
 from .memory.session_context import load_cloud_session_memory
 from .memory.child_event_activity import note_child_event_activity
+from .memory.memory_notification_locale import localize_memory_notification
 from .official_route.reasoning_tag_filter import strip_reasoning_tags_from_history
 from .data_paths import character_history_root
 from .rinne_renderer_profile import RinneRuntimeOutfitController
 from .ra3_teaching import Ra3TeachingGateway
-from .usage_today import get_usage_meter
+from .usage_today import get_usage_meter, localize_usage_snapshot
 from .settings_api import SettingsAPI, log_settings_refusal
 from .watch_together import hooks as watch_hooks
 from .watch_together import runtime as watch_runtime
@@ -180,7 +183,7 @@ class WebSocketHandler:
             await self._send_initial_messages(
                 websocket, client_uid, session_service_context
             )
-            await self._flush_pending_system_notifications(websocket)
+            await self._flush_pending_system_notifications(websocket, client_uid)
 
             logger.info(f"Connection established for client {client_uid}")
             # The legacy window watcher is intentionally not started. It clears
@@ -207,10 +210,13 @@ class WebSocketHandler:
     async def publish_system_notification(self, notification: dict) -> None:
         """Broadcast now, or retain once when no client is connected."""
 
-        payload = json.dumps(notification, ensure_ascii=False)
         delivered = 0
         for client_uid, websocket in list(self.client_connections.items()):
             try:
+                payload = json.dumps(
+                    localize_memory_notification(notification, self._client_reply_language(client_uid)),
+                    ensure_ascii=False,
+                )
                 await websocket.send_text(payload)
                 delivered += 1
             except Exception as exc:
@@ -220,7 +226,7 @@ class WebSocketHandler:
         if delivered == 0:
             self.queue_system_notification(notification)
 
-    async def _flush_pending_system_notifications(self, websocket: WebSocket) -> None:
+    async def _flush_pending_system_notifications(self, websocket: WebSocket, client_uid: str | None = None) -> None:
         """Deliver queued startup notifications exactly once to the first client."""
 
         pending = self.pending_system_notifications
@@ -228,7 +234,10 @@ class WebSocketHandler:
         for index, notification in enumerate(pending):
             try:
                 await websocket.send_text(
-                    json.dumps(notification, ensure_ascii=False)
+                    json.dumps(
+                        localize_memory_notification(notification, self._client_reply_language(client_uid)),
+                        ensure_ascii=False,
+                    )
                 )
             except Exception:
                 self.pending_system_notifications.extend(pending[index:])
@@ -257,7 +266,11 @@ class WebSocketHandler:
     ):
         """Send initial connection messages to the client"""
         await websocket.send_text(
-            json.dumps({"type": "full-text", "text": "Connection established"})
+            json.dumps({
+                "type": "full-text",
+                "text": localized_text(self._client_reply_language(client_uid),
+                                       "Connection established", "Connection established", "接続しました。"),
+            })
         )
 
         await websocket.send_text(
@@ -480,6 +493,10 @@ class WebSocketHandler:
             )
         return session_service_context
 
+    def _client_reply_language(self, client_uid: str | None) -> str:
+        contexts = getattr(self, "client_contexts", {})
+        return context_reply_language(contexts.get(client_uid))
+
     async def handle_websocket_communication(
         self, websocket: WebSocket, client_uid: str
     ) -> None:
@@ -511,9 +528,8 @@ class WebSocketHandler:
                     continue
                 except Exception as e:
                     logger.error(f"Error processing message: {error_text(e)}")
-                    await websocket.send_text(
-                        json.dumps({"type": "error", "message": error_text(e)})
-                    )
+                    message = ui_error_message(self._client_reply_language(client_uid), "websocket", error_text(e))
+                    await websocket.send_text(json.dumps({"type": "error", "message": message}))
                     continue
 
         except WebSocketDisconnect:
@@ -602,6 +618,7 @@ class WebSocketHandler:
             chat_group_manager=self.chat_group_manager,
             client_connections=self.client_connections,
             send_group_update=self.send_group_update,
+            language_for=self._client_reply_language,
         )
 
     async def handle_disconnect(self, client_uid: str) -> None:
@@ -626,6 +643,7 @@ class WebSocketHandler:
             chat_group_manager=self.chat_group_manager,
             client_connections=self.client_connections,
             send_group_update=self.send_group_update,
+            language_for=self._client_reply_language,
         )
 
         # Clean up other client data
@@ -1044,7 +1062,10 @@ class WebSocketHandler:
         meter = get_usage_meter()
         snapshot = meter.snapshot()
         await websocket.send_text(
-            json.dumps({**snapshot, "type": "usage-today"}, ensure_ascii=False)
+            json.dumps(
+                {**localize_usage_snapshot(snapshot, self._client_reply_language(client_uid)), "type": "usage-today"},
+                ensure_ascii=False,
+            )
         )
         refresh_task = meter.request_refresh()
 
@@ -1057,7 +1078,10 @@ class WebSocketHandler:
                 refreshed = meter.snapshot()
                 if self._usage_today_numbers(refreshed) != self._usage_today_numbers(snapshot):
                     await websocket.send_text(
-                        json.dumps({**refreshed, "type": "usage-today"}, ensure_ascii=False)
+                        json.dumps(
+                            {**localize_usage_snapshot(refreshed, self._client_reply_language(client_uid)), "type": "usage-today"},
+                            ensure_ascii=False,
+                        )
                     )
             except asyncio.CancelledError:
                 return

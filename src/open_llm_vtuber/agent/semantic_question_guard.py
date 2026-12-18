@@ -7,6 +7,8 @@ from time import monotonic
 from typing import Any
 
 from .question_repetition import QuestionSpan
+from ..prompt_locale import conversation_prompt
+from ..reply_language import current_reply_language
 
 CHECK_TIMEOUT_SECONDS = 10.0
 HISTORY_CHUNK_CHARS = 60000
@@ -245,7 +247,7 @@ async def check_questions(
                             "content": json.dumps(payload, ensure_ascii=False),
                         }
                     ],
-                    CHECK_SYSTEM,
+                    conversation_prompt("semantic_question_guard", current_reply_language(), CHECK_SYSTEM),
                 )
                 async for event in stream:
                     if isinstance(event, str):

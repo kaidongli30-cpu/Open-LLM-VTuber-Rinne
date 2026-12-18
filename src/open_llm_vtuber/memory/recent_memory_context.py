@@ -7,7 +7,10 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+from ..prompt_locale import localized_text
+from ..reply_language import current_reply_language
 from .diary_review import diary_approval_status
+from .message_time_context import format_recent_memory_day_context
 from .recent_diary_compaction import (
     ManualCompactionEditError,
     RecentDiaryCompactionError,
@@ -171,10 +174,43 @@ def _scan_diaries(
 
 
 def _format_context(result: RecentMemoryContextResult) -> str:
+    language = current_reply_language()
+    if language != "zh":
+        sections = [
+            localized_text(language, "", "【Approved diaries from the last three days】", "【直近3日間の確認済み日記】"),
+            localized_text(
+                language, "",
+                "These are the approved diary entries for yesterday, the day before yesterday, and three days ago. "
+                "Each heading identifies the full text or a compact version. The relative dates in the headings use the memory day "
+                "that begins at 03:00. There are no events from today here. Do not describe events from those three days as happening today. "
+                "If the user asks for a specific detail of an earlier event from those days and the current conversation, recent diaries, "
+                "and recalled memory do not answer it, use search_recent_diary_detail to check the original. "
+                "You can also use it when the user explicitly asks you to check an event from those days. "
+                "Do not look it up when they are telling you something new, showing you something, or chatting casually.",
+                "以下は昨日、一昨日、三日前の確認済み日記です。各見出しに全文か圧縮版かを記し、相対日付は午前03:00区切りの"
+                "記憶日を基準とします。今日の出来事は含まれていません。この三日間の出来事を今日起きたこととして話さないでください。"
+                "相手がこの三日間の出来事の具体的な内容を尋ね、現在の会話、直近三日の日記、ふと思い出した記憶に答えがないときは、"
+                "search_recent_diary_detailで原文を確かめられます。この三日間の出来事を調べてほしいと明示されたときも使えます。"
+                "新しい話をしたり、何かを見せたり、気軽に話しかけたりしているときは、調べなくてかまいません。",
+            ),
+            format_recent_memory_day_context(result.memory_day, language),
+        ]
+        for entry in result.diary_entries:
+            distance = (result.memory_day - entry.period_start).days
+            if language == "en":
+                label = {1: "Yesterday", 2: "The day before yesterday"}.get(distance, f"{distance} days ago")
+                form = "compact version" if entry.source_kind == "recent_diary_context" else "full text"
+                title = f"【{label}’s diary | {form}】"
+            else:
+                label = {1: "昨日", 2: "一昨日"}.get(distance, f"{distance}日前")
+                form = "圧縮版" if entry.source_kind == "recent_diary_context" else "全文"
+                title = f"【{label}の日記｜{form}】"
+            sections.append(f"{title}\n{entry.content}")
+        return "\n\n".join(sections)
     sections = [
         "【近三日已验收日记】",
         RECENT_MEMORY_USAGE_RULES,
-        f"当前记忆日：{result.memory_day.isoformat()}（本地03:00分界）。",
+        format_recent_memory_day_context(result.memory_day),
     ]
     for entry in result.diary_entries:
         relative_day = (result.memory_day - entry.period_start).days

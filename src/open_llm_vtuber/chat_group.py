@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from fastapi import WebSocket
 import json
 from loguru import logger
+from .prompt_locale import localized_text
 
 
 @dataclass
@@ -26,7 +27,7 @@ class ChatGroupManager:
         return group_id
 
     def add_client_to_group(
-        self, inviter_uid: str, invitee_uid: str
+        self, inviter_uid: str, invitee_uid: str, *, language: object = "zh"
     ) -> Tuple[bool, str]:
         """
         Add a client to the group of the inviter
@@ -35,11 +36,13 @@ class ChatGroupManager:
         """
         # Check if invitee exists in client map (connected)
         if invitee_uid not in self.client_group_map:
-            return False, f"Invitee {invitee_uid} does not exist"
+            original = f"Invitee {invitee_uid} does not exist"
+            return False, localized_text(language, original, original, f"招待先の {invitee_uid} が見つかりません。")
 
         # Check if invitee is already in a group
         if invitee_uid in self.client_group_map and self.client_group_map[invitee_uid]:
-            return False, f"Invitee {invitee_uid} is already in a group"
+            original = f"Invitee {invitee_uid} is already in a group"
+            return False, localized_text(language, original, original, f"招待先の {invitee_uid} はすでにグループに参加しています。")
 
         # If inviter is not in a group, create one
         inviter_group_id = self.client_group_map.get(inviter_uid)
@@ -59,10 +62,11 @@ class ChatGroupManager:
         self.client_group_map[invitee_uid] = inviter_group_id
 
         logger.info(f"Added client {invitee_uid} to group {inviter_group_id}")
-        return True, f"Successfully added {invitee_uid} to the group"
+        original = f"Successfully added {invitee_uid} to the group"
+        return True, localized_text(language, original, original, f"{invitee_uid} をグループに追加しました。")
 
     def remove_client_from_group(
-        self, remover_uid: str, target_uid: str
+        self, remover_uid: str, target_uid: str, *, language: object = "zh"
     ) -> Tuple[bool, str]:
         """
         Remove a client from their group
@@ -71,13 +75,15 @@ class ChatGroupManager:
         # Check if target is in a group
         target_group_id = self.client_group_map.get(target_uid)
         if not target_group_id:
-            return False, f"Target {target_uid} is not in any group"
+            original = f"Target {target_uid} is not in any group"
+            return False, localized_text(language, original, original, f"{target_uid} はグループに参加していません。")
 
         group = self.groups[target_group_id]
 
         # Only group owner or self can remove
         if remover_uid != group.owner_uid and remover_uid != target_uid:
-            return False, "Only group owner or self can remove members"
+            original = "Only group owner or self can remove members"
+            return False, localized_text(language, original, original, "メンバーを外せるのはグループのオーナーかメンバー本人だけです。")
 
         # Remove target from group
         group.members.remove(target_uid)
@@ -94,7 +100,8 @@ class ChatGroupManager:
             logger.info(f"Removed empty group {target_group_id}")
 
         logger.info(f"Removed client {target_uid} from group {target_group_id}")
-        return True, f"Successfully removed {target_uid} from the group"
+        original = f"Successfully removed {target_uid} from the group"
+        return True, localized_text(language, original, original, f"{target_uid} をグループから外しました。")
 
     def remove_client(self, client_uid: str) -> List[str]:
         """
@@ -167,6 +174,7 @@ async def handle_group_operation(
     chat_group_manager: "ChatGroupManager",
     client_connections: Dict[str, WebSocket],
     send_group_update: Callable,
+    language_for: Callable[[str], str] = lambda _uid: "zh",
 ) -> None:
     """Handle group-related operations"""
     if target_uid:
@@ -177,7 +185,7 @@ async def handle_group_operation(
 
         if operation == "add-client-to-group":
             success, message = chat_group_manager.add_client_to_group(
-                inviter_uid=client_uid, invitee_uid=target_uid
+                inviter_uid=client_uid, invitee_uid=target_uid, language=language_for(client_uid)
             )
 
             if success and target_uid in client_connections:
@@ -190,7 +198,12 @@ async def handle_group_operation(
                             {
                                 "type": "group-operation-result",
                                 "success": True,
-                                "message": f"You have been invited to the group by {client_uid}",
+                                "message": localized_text(
+                                    language_for(target_uid),
+                                    f"You have been invited to the group by {client_uid}",
+                                    f"You have been invited to the group by {client_uid}",
+                                    f"{client_uid} からグループに招待されました。",
+                                ),
                             }
                         )
                     )
@@ -199,7 +212,7 @@ async def handle_group_operation(
 
         else:  # remove operation
             success, message = chat_group_manager.remove_client_from_group(
-                remover_uid=client_uid, target_uid=target_uid
+                remover_uid=client_uid, target_uid=target_uid, language=language_for(client_uid)
             )
 
         # Send operation result to the initiator
@@ -223,7 +236,10 @@ async def handle_group_operation(
                             {
                                 "type": "group-operation-result",
                                 "success": True,
-                                "message": "You have been removed from the group",
+                                "message": localized_text(
+                                    language_for(target_uid), "You have been removed from the group",
+                                    "You have been removed from the group", "グループから外されました。",
+                                ),
                             }
                         )
                     )
@@ -242,15 +258,18 @@ async def handle_group_operation(
                             client_connections[member_uid], member_uid
                         )
                         if member_uid != client_uid:
+                            adding = operation == "add-client-to-group"
+                            action = "added to" if adding else "removed from"
+                            original = f"Member {target_uid} was {action} the group"
                             await client_connections[member_uid].send_text(
                                 json.dumps(
                                     {
                                         "type": "group-operation-result",
                                         "success": True,
-                                        "message": (
-                                            f"Member {target_uid} was "
-                                            f"{'added to' if operation == 'add-client-to-group' else 'removed from'} "
-                                            "the group"
+                                        "message": localized_text(
+                                            language_for(member_uid), original, original,
+                                            f"{target_uid} がグループに追加されました。" if adding
+                                            else f"{target_uid} がグループから外されました。",
                                         ),
                                     }
                                 )
@@ -264,6 +283,7 @@ async def handle_client_disconnect(
     chat_group_manager: "ChatGroupManager",
     client_connections: Dict[str, WebSocket],
     send_group_update: Callable,
+    language_for: Callable[[str], str] = lambda _uid: "zh",
 ) -> None:
     """Handle client disconnection from group"""
     old_group_members = chat_group_manager.get_group_members(client_uid)
@@ -278,7 +298,10 @@ async def handle_client_disconnect(
                     {
                         "type": "group-operation-result",
                         "success": True,
-                        "message": f"Member {client_uid} disconnected",
+                        "message": localized_text(
+                            language_for(member_uid), f"Member {client_uid} disconnected",
+                            f"Member {client_uid} disconnected", f"メンバーの {client_uid} との接続が切れました。",
+                        ),
                     }
                 )
             )

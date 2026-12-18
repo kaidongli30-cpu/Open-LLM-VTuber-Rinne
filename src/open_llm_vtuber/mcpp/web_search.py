@@ -9,6 +9,7 @@ from loguru import logger
 import requests
 
 from ..memory.memory_llm_fallback import is_usable_api_key
+from .tool_locale import mcp_text
 
 
 @dataclass(frozen=True)
@@ -122,7 +123,28 @@ def run_deepseek_search(settings: DeepSeekSearchSettings, query: str, count: int
         )
 
 
-def format_deepseek_results(items: list[dict]) -> str:
+_REASON_TRANSLATIONS = {
+    "密钥无效": ("the API key is invalid", "API キーが無効です"),
+    "余额不足": ("insufficient balance", "残高が不足しています"),
+    "请求太频繁": ("too many requests", "リクエストが多すぎます"),
+    "服务暂时出错": ("the service is temporarily unavailable", "サービスが一時的に利用できません"),
+    "请求被拒绝": ("the request was rejected", "リクエストが拒否されました"),
+    "超时": ("the request timed out", "リクエストがタイムアウトしました"),
+    "连不上": ("could not connect", "接続できませんでした"),
+}
+
+
+def localize_search_reason(reason: str, *, language=None) -> str:
+    translation = _REASON_TRANSLATIONS.get(reason)
+    return mcp_text(reason, *translation, language=language) if translation else reason
+
+
+def format_deepseek_results(items: list[dict], *, language=None) -> str:
+    no_title = mcp_text("无标题", "Untitled", "タイトルなし", language=language)
+    link = mcp_text("链接: ", "Link: ", "リンク：", language=language)
+    detail_separator = mcp_text("，", ", ", "、", language=language)
+    detail_template = mcp_text("（{}）", " ({})", "（{}）", language=language)
+    ellipsis = mcp_text("……", "…", "……", language=language)
     blocks = []
     for index, item in enumerate(items, 1):
         details = []
@@ -137,12 +159,15 @@ def format_deepseek_results(items: list[dict]) -> str:
                 )
             except (ValueError, TypeError, AttributeError):
                 pass
-        suffix = f"（{'，'.join(details)}）" if details else ""
+        suffix = detail_template.format(detail_separator.join(details)) if details else ""
         summary = str(item.get("summary") or item.get("snippet") or "")
         if len(summary) > 400:
-            summary = summary[:400] + "……"
+            summary = summary[:400] + ellipsis
         blocks.append(
-            f"{index}. {item.get('title') or '无标题'}{suffix}\n"
-            f"   {summary}\n   链接: {item.get('url') or ''}\n\n"
+            f"{index}. {item.get('title') or no_title}{suffix}\n"
+            f"   {summary}\n   {link}{item.get('url') or ''}\n\n"
         )
-    return "".join(blocks) or "没有找到相关结果。"
+    return "".join(blocks) or mcp_text(
+        "没有找到相关结果。", "No relevant results found.", "関連する結果が見つかりませんでした。",
+        language=language,
+    )

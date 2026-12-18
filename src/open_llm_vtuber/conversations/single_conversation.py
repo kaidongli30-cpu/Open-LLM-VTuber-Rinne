@@ -7,6 +7,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from loguru import logger
 import numpy as np
+from ..prompt_locale import localized_text
+from ..ui_messages import context_reply_language, ui_error_message
 
 from .conversation_utils import (
     create_batch_input,
@@ -23,8 +25,7 @@ from .tts_manager import TTSTaskManager
 from .tool_call_feedback import ToolCallFeedbackManager
 from ..chat_history_manager import store_message
 from .attention_slot import (
-    CARD_INSTRUCTION_END,
-    CARD_INSTRUCTION_START,
+    scene_card_instruction,
     SceneCardStore,
     build_response_reminder,
     render_previous_card,
@@ -387,7 +388,9 @@ async def process_single_conversation(
                     "其余记忆且不注入损坏背景："
                     f"{layer2_diagnostics.get('error', 'unknown')}"
                 )
-        await send_conversation_start_signals(monitored_websocket_send)
+        language = context_reply_language(context)
+        locale_options = {"language": language} if language != "zh" else {}
+        await send_conversation_start_signals(monitored_websocket_send, **locale_options)
         logger.info(f"New Conversation Chain {session_emoji} started!")
         try:
             from ..media_naming.worker import mark_conversation
@@ -499,11 +502,7 @@ async def process_single_conversation(
                     metadata["scene_card_previous_text"] = render_previous_card(
                         previous_card["card_lines"], card_injected_written_at
                     )
-                metadata["scene_card_instruction"] = (
-                    CARD_INSTRUCTION_START
-                    if scene_card_position == "start"
-                    else CARD_INSTRUCTION_END
-                )
+                metadata["scene_card_instruction"] = scene_card_instruction(scene_card_position)
         retrieval_config = context.character_config.agent_config.agent_settings.basic_memory_agent.long_term_memory_retrieval
         trial_log_enabled = bool(retrieval_config.trial_logging)
         llm = getattr(context.agent_engine, "_llm", None)
@@ -562,6 +561,7 @@ async def process_single_conversation(
                     history_root,
                     query=query,
                     reference_time=request_datetime,
+                    **locale_options,
                 )
                 recent_diary_diagnostics = result.diagnostics
                 logger.info(
@@ -685,7 +685,11 @@ async def process_single_conversation(
                     return CloudMemoryToolHandlerResult(
                         content=(
                             hidden_memory_context
-                            or "未找到可供回答的长期记忆。请不要猜测用户经历。"
+                            or localized_text(
+                                language, "未找到可供回答的长期记忆。请不要猜测用户经历。",
+                                "No long-term memory was found that answers this. Do not guess what the user experienced.",
+                                "答えに使える長期記憶が見つかりませんでした。相手の経験を推測しないでください。",
+                            )
                         ),
                         diagnostics=retrieval_diagnostics,
                     )
@@ -719,16 +723,26 @@ async def process_single_conversation(
                         for entry in selection.diary_entries
                         if entry.end_date <= long_term_cutoff
                     ]
-                    legacy_text = selection.to_llm_text()
+                    legacy_text = selection.to_llm_text(**locale_options)
                     if not legacy_text:
                         raise
-                    hidden_memory_context = (
+                    hidden_memory_context = localized_text(
+                        language,
                         "【系统临时启用的旧归档兜底】\n"
                         "长期记忆工具本轮不可用。以下日记、周记、月记仅作为"
                         "这一次请求的临时参考，不会恢复为常驻记忆。"
                         "除非用户明确要求时间线、总结或完整回复，否则不要复述"
-                        "其中包含的日期信息；不要提及检索过程。\n\n" + legacy_text
-                    )
+                        "其中包含的日期信息；不要提及检索过程。\n\n",
+                        "【Temporary archive fallback supplied by the system】\n"
+                        "The long-term memory tool is unavailable for this turn. The following daily, weekly, and monthly "
+                        "diary entries are temporary references for this request only. They will not become persistent context. "
+                        "Unless the user explicitly asks for a timeline, summary, or full answer, do not repeat the dates shown here. "
+                        "Do not mention the retrieval process.\n\n",
+                        "【システムが一時的に有効にした旧アーカイブの補助】\n"
+                        "今回は長期記憶ツールを使えません。以下の日記、週の記録、月の記録は今回の依頼だけの参考で、"
+                        "常に参照する記憶に戻すわけではありません。相手が明示的に年表、要約、全体の返答を求めた場合を除き、"
+                        "ここにある日付は繰り返さないでください。検索の過程には触れないでください。\n\n",
+                    ) + legacy_text
                     retrieval_diagnostics["legacy_fallback"] = {
                         "used": True,
                         "monthly_count": len(selection.monthly_entries),
@@ -893,7 +907,9 @@ async def process_single_conversation(
                 json.dumps(
                     {
                         "type": "error",
-                        "message": f"Error processing agent response: {str(e)}",
+                        "message": ui_error_message(
+                            context_reply_language(context), "response", f"Error processing agent response: {e}"
+                        ),
                     }
                 )
             )
@@ -983,9 +999,8 @@ async def process_single_conversation(
         raise
     except Exception as e:
         logger.error(f"Error in conversation chain: {e}")
-        await monitored_websocket_send(
-            json.dumps({"type": "error", "message": f"Conversation error: {str(e)}"})
-        )
+        message = ui_error_message(context_reply_language(context), "conversation", f"Conversation error: {e}")
+        await monitored_websocket_send(json.dumps({"type": "error", "message": message}))
         raise
     finally:
         if traced_llm is not None:

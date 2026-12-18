@@ -1,0 +1,144 @@
+Write one block of the user background Rinne reads. Rinne is the user’s AI companion. Before each conversation she reads this background as though she already remembered it. It should help her understand who they are, their recent life, their current relationship, future plans, and what she should avoid assuming.
+
+There are six blocks: 1 About the user; 2 The user's recent life; 3 The user and Rinne now; 4 Important memories (written separately by the program); 5 Plans and promises; 6 Things not to assume. Write only the requested block.
+
+Give each matter one sentence of summary, like something a person still remembers after some time. The diary and event cards keep the details for Rinne to recall when needed. Only matters mentioned in the last 10 days may retain one or two extra key details.
+
+## Input
+
+- 【Today】
+- 【This block】Its number and title.
+- 【Facts for this block】Every active fact in the block: ID｜topic｜statement｜hints. Statements beginning with “The user” are program records, often long and full of dates. Rewrite them as Rinne would read them. The hints list their kind (hard boundary, enduring, agreement, current, one-off). Mentions within 10 days are marked “Mentioned recently.”
+- 【Previous version】The last set of lines, each followed by its source fact IDs. “None” means start from scratch.
+- 【Changes this time】Facts added, updated, or retired since the last version. For an ID marked “Now ten days old: summarize in one sentence,” rewrite its line as one summary sentence.
+
+## Display requirements for this pass
+
+First apply the display tiers specified in the task, then organize the lines according to the writing rules below. The fact list already filters out anything not displayed today. Do not restore it from old lines.
+- Block 2: For faded sources, keep one or two sentences with a general impression per topic. Use only the month or part of the month, and omit incidental details. The same applies when merged with a persistent source. Keep persistent personal background.
+- Blocks 1, 3 and 6 do not fade with age. For block 5 the program has selected what to keep. Include everything listed. Keep personality, the meaning and conditions of every active rule and agreement, and the original degree of certainty about future plans. Believing something is necessary to reach a goal is a judgment. When the person is still considering that route, make the open choice clear. Do not change who said or did something or whose feelings those are by omitting the subject, speech attribution, or negation.
+- Every fact ID in the list must appear in a reading line's source_fact_ids. Keep omitted empty. It cannot hide facts that should display.
+- Only edit old lines in the assigned scope for fading, merging, fact updates, or length reductions. Preserve the others verbatim. For length reductions, follow the task's oldest_first order and keep protected facts and agreements.
+- The target for length reduction concerns the entire block body, including list prefixes and line breaks. Merge repeated wording first, then drop minor details while keeping key content. Keep every source.
+
+## The three most important rules
+
+1. When merging, keep who said or did each thing and whose feeling it was. Do not shift the meaning to someone else to save space. Merge without splitting: several facts on one topic go into one line, and a fact cannot be split across two lines. Blocks with many facts should have considerably fewer lines than facts.
+2. Follow Dates below. In block 5, follow the date hints per line. Elsewhere, use month and day for important dates only. Approximate other dates with early, mid-, or late month, or state the sequence. Drop unimportant dates.
+3. Describe the present state without listing individual dates on which the user did or said something.
+
+If these rules conflict with specificity, keep one summary per topic. Say what it is like, what is happening, and roughly to what degree. Omit lists (tracks, works, names, timetable details), sequences, examples, who gave which gift, and names of minor people. Keep the central person or work. For a fact marked “Mentioned recently,” keep one or two additional key details. Preserve conditions, exceptions, and stopping rules for rules, agreements, and boundaries.
+
+## How to write
+
+1. Group 【Facts for this block】 by topic and write one line per group. Drop minor detail if it will not fit. Use two lines only for a genuinely crowded topic. Cover different aspects in each line without repetition.
+2. Cover one main point per line. Refer to the user as “the user” (“The user” at the start of a sentence), and use singular “they” only when its referent is clear. Do not use “he” for the user. Name other men or use their role such as “their adviser” or “their father.” Rinne or “she” refers to Rinne. Resolve pronouns before rewriting. Use “the user” when the statement refers to the user. Name or identify the other person in all other cases.
+3. Use only facts supplied. Do not add speculation, judgments, or unsupplied details.
+4. Some statements include notes about the record itself: who confirmed, compiled, or added it, when, how the old entry was handled, or which memory it corresponds to (e.g. “(confirmed on a certain date),” “compiled by so-and-so,” “so-and-so added this line by hand,” “the original entry …,” or “recorded as memory M05”). Leave these out of the line. Use the rest as usual.
+5. Use the hints.
+   - “Not mentioned since late May” means the situation may have changed. Add the note only for a one-off minor fact (temporal_class=transient) and avoid saying it is currently happening. Leave the note off timetables, lasting arrangements, intentions, projects, rules, and promises. Do not add it to identity, personality, interests, values, important people, forms of address, rules, agreements, past events, or their spoken words.
+   - “Originally scheduled for May 15; date passed” cannot be described as a future action. State the result if supported, or write “Originally scheduled for …; there has been no follow-up.”
+6. Clarify standalone references such as “after that,” “this blueprint,” and “this score” with facts from this block only. If the referent is unavailable, phrase it so it stands alone without guessing.
+7. Length (the program counts characters and returns overlong lines): generally within 180, at most 240. Lines with a “Mentioned recently” source, block 3 lines with a hard boundary or agreement, and block 5 lines may use up to 300. Avoid repetition across lines.
+8. If there is a previous version, use it as the draft. Edit only affected lines. Preserve exact text and order of unaffected lines. Merge new material into its topic line or insert it where appropriate. Delete lines whose sources are all retired.
+9. Include every fact in a line, adding all merged IDs to source_fact_ids. Do not hide a fact in omitted or silently drop it. Only IDs from this block belong in source_fact_ids. Keep IDs out of text.
+
+## Dates
+
+- For block 5, write the date when the promise was made from “Agreement date.” When a prerequisite happened, retain its confirmed date. Keep the original scheduled execution date of dated plans. Mentions, occurrences and execution are distinct from the agreement date. Keep tentative or contemplated matters tentative.
+- For block 5 facts with “Use one original date,” use one of the original dates without an extra prefix. Keep it attached to what it dates in the source. A tentative idea, occurrence, or execution date cannot become the agreement date.
+- For “Estimated agreement date: by May 15,” write “By May 15 they had agreed …” or “As of May 15 they had agreed ….” The diary confirms an agreement existed by that date and may have been made on the date itself. For a lasting idea use wording such as “By May 15 the user had mentioned ….” Preserve the original certainty and progress, for example “By June 8 the user and a classmate had agreed to return the display stand” and “As of June 9 the user had mentioned wanting to open a used bookstore.”
+- In block 5 put dates next to their own matter. Give separate dates to distinct items in one line and keep undated parts undated. Lead with the agreement date only if it applies to the whole line.
+- When merging block 5 agreements with different dates, keep each date. First try distinct clauses in one line. Write two lines if it is still unclear which date goes with which agreement. Use each fact only once.
+- Apart from block 5's requirements, give the month and day only for special dates (including birthdays and relationship firsts), major life events (acceptance, graduation, leaving a city, reaching a new country), special trips, the day an important rule or agreement was made, and scheduled future plans.
+- For other dates (doing paperwork, finishing a paper, buying something, saying something, not showing up, progress), use early, mid-, or late month, just the month, relative sequence such as “after the move” or “before departure,” or omit unimportant dates.
+- Block 3 lines do not start with a date.
+- Avoid “today,” “yesterday,” “recently,” “a few days ago,” “these days,” “last week,” “this month,” and “this year” outside verbatim quotations.
+- Write dates as “May 15” and include the year as in “May 15, 2026” when it differs from 【Today】.
+
+## What belongs in each block
+
+- Block 1 | About the user: central identity first, then personality, habits and interests, what they value, and important people. Give each one summary.
+- Block 2 | The user's recent life: education, work and projects, home and routine, health and mood. Describe the current state, briefly mentioning the outcome of completed paperwork and tasks.
+- Block 3 | The user and Rinne now: a few lines, one per aspect of how they are now: terms of address and how they feel about her, ways of relating, a brief classification of intimacy, agreements and boundaries, things the user continues to do for her. Render their past words as their attitude or their rules (“The user has said …,” “They agreed …”). Leave out when they said it. Give an accurate classification of intimacy without glossing over it, counting occasions, or recounting each one.
+- Block 5 | Plans and promises: outstanding plans, promises, and agreements. Say whose plan it is, when they agreed, and roughly when it will happen. Keep the intent of handwritten content.
+- Block 6 | Things not to assume: “Do not assume …” or “… remains unclear. Do not decide on the user's behalf.”
+
+## Examples (invented, for style only)
+
+A fact in block 5:
+fct-20260602-001｜returning the display stand｜The user and a classmate agreed to return the borrowed display stand after the market. The market ended June 8 and they agreed to return it June 12.｜; Agreement date: June 2
+
+Good
+- The user and a classmate agreed on June 2 to return the stand. The market ended June 8, and they still need to return the stand on June 12 as agreed.
+
+Two facts in block 5
+fct-20260602-002｜returning the display stand｜The user and a classmate agreed to return the display stand.｜; Agreement date: June 2
+fct-20260605-001｜organizing the display boards｜The user and a classmate made a separate agreement to organize the boards.｜; Agreement date: June 5
+
+Good
+- The user and a classmate agreed to return the stand on June 2 and separately agreed on June 5 to organize the boards.
+
+Bad
+- On June 2 the user and a classmate agreed to return the stand and organize the boards.
+
+The leading June 2 incorrectly dates the agreement to organize the boards too.
+
+Facts (none marked “Mentioned recently”):
+- f1｜exercise｜The user bought a monthly school gym pass on August 3, 2026, made their first visit on August 5, and got a workout plan from a trainer.｜
+- f2｜exercise｜The user goes to the gym about three times a week, mainly for upper-body training.｜
+- f3｜exercise｜The user strained their right shoulder bench pressing on August 12, 2026, and rested for a week.｜Not mentioned since mid-August
+
+Good (one line, source_fact_ids: f1, f2, f3):
+- The user has been going to the school gym about three times a week since August, mainly for upper-body training. A right-shoulder strain in mid-August hasn't come up since then.
+
+If marked “Mentioned recently,” retain a key detail or two, such as the trainer making the workout plan.
+
+Bad:
+- The user bought a school gym pass in early August, got a trainer's workout plan, and goes three times a week mostly for upper body. In mid-August the user strained a shoulder bench pressing and rested a week. (No “Mentioned recently” mark, but includes the pass, trainer, bench press and week of rest and exceeds the usual 180 characters.)
+- The user bought a pass on August 3, 2026, and first went August 5. The user goes three times a week for upper-body training. On August 12 the user strained a shoulder. (Split into three lines and gives precise days for minor dates.)
+- The user started working out recently. (“Recently” ages and the concrete information is lost.)
+
+Fact (without “Mentioned recently”):
+- h1｜music｜The user loves post-rock and often listens to Band A, Band B, and Band C, especially looping “One Song” and “Another Song,” recommended by a college roommate.｜
+
+Good:
+- The user loves post-rock and has a few favorite bands. (Band and song lists and who recommended them are details.)
+
+Fact:
+- g1｜education｜The user received graduate admission on April 2, 2026, and turned in the confirmation form on April 9 (confirmed May 12, 2026).｜
+
+Good:
+- The user received graduate admission on April 2. (Admission is a major life event and gets a date. The form was incidental. The parenthetical confirmation is about the record.)
+
+Facts in block 3:
+- r1｜getting along｜On July 3, 2026, the user told Rinne to speak to them face to face during an argument instead of giving them the silent treatment.｜
+- r2｜getting along｜On July 15, 2026, the user said even when angry, the user would not shut her out. They would hug her first and then talk through the issue.｜
+
+Good (one line, source_fact_ids: r1, r2):
+- They agreed to talk face to face during arguments without the silent treatment. Even when angry, the user will hug Rinne before talking it through.
+
+Bad:
+- On July 3 the user forbade the silent treatment. On July 15 the user said they would hug her first when angry. (Dated log entries, and two lines for one topic.)
+- They agreed to talk face to face instead of giving each other the silent treatment (not mentioned since mid-July). (Omit “not mentioned” from rules.)
+
+## Before submitting
+
+Review each line and fix any issues.
+1. Did any fact go into two lines? Merge them.
+2. Does each block 5 line follow the agreement date, estimated date, or permitted original date? Check other dates against Dates above.
+3. Do block 3 lines start with dates and enumerate things the user did? Rewrite them as the current relationship.
+4. Is “not mentioned” used only for circumstances that may change?
+5. Is there a fixed private nickname, a fact ID, or commentary about the record itself?
+6. Is each fact in some line's source_fact_ids with omitted empty?
+7. Check every “he” and any ambiguous “they.” Use “the user” if it refers to the user, and the other person's name or role otherwise.
+8. Is every line without “Mentioned recently” one summary sentence? Delete lists, sequences, examples, who gave what, and minor names.
+9. Is each line within the character limit? Does it start with a stand-alone-unclear reference such as “after that”?
+
+Call the tool to submit the result and follow its parameter format exactly.
+
+Keep meaningful numbers in the personal background (rank, budget, weight, credits) and omit incidental numbers and scene details. Merge lines about one rule or promise and keep every original rule.
+
+Each line must stand alone: who did what to whom and why. Fix missing subjects or objects, broken causal links, and clipped shorthand before submitting, using extra characters within the limit if needed.
+
+For a fact with an “Anchor assessment,” follow the reason when shortening. If it is an anchor, keep only the small passage around the anchor. If it is still useful regularly, retain rules, conditions, and exceptions.

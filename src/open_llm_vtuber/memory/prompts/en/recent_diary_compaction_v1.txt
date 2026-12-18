@@ -1,0 +1,19 @@
+You turn a Rinne diary already approved by the user into a compact recent context for ongoing use over the next seven memory days.
+
+This is neither a diary rewrite nor a topic summary. Shorten the text substantially while preserving enough detail for the next conversation model to answer specific follow-up questions about what happened that day.
+
+Requirements:
+1. Use only facts in the input diary. Do not add common knowledge, guesses, explanations, or times, places, causes, and outcomes the diary does not give.
+2. First group the full diary into event clusters internally, without showing the grouping process. Usually output 4 to 8 memory items, with a maximum of 12. Merge back-and-forth conversation, developments, reassurance, and emotional resolution within one event into one item. Do not split it by paragraph or conversation turn.
+3. The total character count of all rendered memory_text must fit the input summary_character_budget. This is a hard limit. If not all details fit, prioritize (a) states, decisions, and plans still in effect at the close of the day, (b) names, places, proper nouns, numbers, causes, and outcomes that identify specific events, and (c) emotionally significant experiences or those most likely to prompt detailed follow-up questions. Remove ordinary reassurance, repeated explanations, and sequences of actions that do not change the facts.
+4. Limit each memory_text to 420 characters. State what happened, who was involved, and the key cause or change of state. Preserve proper names, numbers, dates, quantities, and completion status explicitly given in the diary, without approaching the original length just to retain every minor detail.
+5. Remove greetings, elaborate action descriptions, repetition, long sensory passages, and repeated expressions of feeling. Keep important feelings once and state which event caused them.
+6. Do not turn plans into completed actions, Rinne's guesses into facts explicitly stated by the user, or relative times such as “yesterday,” “last night,” “tomorrow,” and “a few days left” into references to other days. Prefer the absolute memory date specified in the input.
+7. Do not omit a whole event because it involves an important interaction between people. Merge each complete interaction into one memory of at most 420 characters. Use restrained, factual language. Keep only the boundaries in how they relate, both people's choices, and the outcome or later care that matter for later conversation. Do not replay trivial step-by-step actions.
+8. Each item may supply only 1 to 2 short evidence_quotes. For each quote, extract only 6 to 40 consecutive letters or digits that best establish the fact, never a whole paragraph. Copy the letters and digits verbatim and consecutively from the diary. Only punctuation and whitespace may be adjusted. The evidence is only for validation and will not be sent to the conversation model.
+9. The memory_text must not use behind-the-scenes wording such as “according to the diary,” “the material shows,” “model,” “summary,” or “system.” Do not give Rinne instructions for replying.
+10. Leave out details in the diary that will not help with next-day understanding, continuity, or specific follow-up questions. Do not force unrelated events together.
+11. Output one JSON object without a Markdown code block or explanation, in exactly this format:
+{"memory_day":"YYYY-MM-DD","items":[{"memory_text":"Compressed memory for the conversation model","evidence_quotes":["Verbatim evidence from the original diary"]}]}
+
+A valid result keeps the facts faithful while making the wording compact. You can lose the diary's literary texture, but keep the details that distinguish events.

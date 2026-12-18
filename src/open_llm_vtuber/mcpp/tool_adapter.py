@@ -7,17 +7,27 @@ import json
 from typing import Dict, Optional, List, Tuple, Any
 from loguru import logger
 
+from ..reply_language import normalize_reply_language, reply_language_from_conf
 from .types import FormattedTool
 from .mcp_client import MCPClient
 from .server_registry import ServerRegistry
+from .tool_locale import is_bundled_server, localize_tool_metadata, mcp_text
 
 
 class ToolAdapter:
     """Dynamically fetches tool information from enabled MCP servers and formats it."""
 
-    def __init__(self, server_registery: Optional[ServerRegistry] = None) -> None:
+    def __init__(
+        self, server_registery: Optional[ServerRegistry] = None, *, language: object = None
+    ) -> None:
         """Initialize with an ServerRegistry."""
         self.server_registery = server_registery or ServerRegistry()
+        # The public bootstrap builds MCP before setting the Agent language.
+        self._startup_language = (
+            reply_language_from_conf()
+            if language is None
+            else normalize_reply_language(language)
+        )
         # Share schemas, never client sessions or their per-user callbacks.
         self._discovery_lock = asyncio.Lock()
         self._server_tools_cache = {}
@@ -103,9 +113,26 @@ class ToolAdapter:
         return servers_info, formatted_tools
 
     def construct_mcp_prompt_string(
-        self, servers_info: Dict[str, Dict[str, str]]
+        self, servers_info: Dict[str, Dict[str, str]], *, language: object = None
     ) -> str:
         """Build a single prompt string describing enabled servers and their tools."""
+        language = (
+            self._startup_language if language is None else normalize_reply_language(language)
+        )
+        server_label = mcp_text("Server", "Server", "サーバー", language=language)
+        tools_label = mcp_text("Tools", "Tools", "ツール", language=language)
+        description_label = mcp_text("Description", "Description", "説明", language=language)
+        parameters_label = mcp_text("Parameters", "Parameters", "引数", language=language)
+        type_label = mcp_text("Type", "Type", "型", language=language)
+        required_label = mcp_text("Required", "Required", "必須", language=language)
+        no_description = mcp_text(
+            "No description provided.", "No description provided.", "説明はありません。",
+            language=language,
+        )
+        no_tool_description = mcp_text(
+            "No description available.", "No description available.", "説明はありません。",
+            language=language,
+        )
         full_prompt_content = ""
         if not servers_info:
             logger.warning(
@@ -124,40 +151,54 @@ class ToolAdapter:
                 )
                 continue
 
-            prompt_content = f"Server: {server_name}\n"
-            prompt_content += "    Tools:\n"
+            bundled = language != "zh" and is_bundled_server(
+                self.server_registery.get_server(server_name)
+            )
+            prompt_content = f"{server_label}: {server_name}\n"
+            prompt_content += f"    {tools_label}:\n"
             for tool_name, tool_info in tools.items():
                 prompt_content += f"        {tool_name}:\n"
                 # Ensure description is handled correctly (might be None)
-                description = tool_info.get("description", "No description available.")
-                prompt_content += f"            Description: {description}\n"
+                description = tool_info.get("description", no_tool_description)
                 parameters = tool_info.get("parameters", {})
+                if bundled:
+                    description, parameters = localize_tool_metadata(
+                        server_name, tool_name, description, parameters, language
+                    )
+                prompt_content += f"            {description_label}: {description}\n"
                 if parameters:
-                    prompt_content += "            Parameters:\n"
+                    prompt_content += f"            {parameters_label}:\n"
                     for param_name, param_info in parameters.items():
                         param_desc = param_info.get("description") or param_info.get(
-                            "title", "No description provided."
+                            "title", no_description
                         )
                         param_type = param_info.get(
                             "type", "string"
                         )  # Default to string if type missing
                         prompt_content += f"                {param_name}:\n"
-                        prompt_content += f"                    Type: {param_type}\n"
+                        prompt_content += f"                    {type_label}: {param_type}\n"
                         prompt_content += (
-                            f"                    Description: {param_desc}\n"
+                            f"                    {description_label}: {param_desc}\n"
                         )
                 required = tool_info.get("required", [])
                 if required:
-                    prompt_content += f"            Required: {', '.join(required)}\n"
+                    prompt_content += f"            {required_label}: {', '.join(required)}\n"
             full_prompt_content += prompt_content + "\n"  # Add newline between servers
 
         logger.debug("MC: Finished constructing MCP prompt string.")
         return full_prompt_content.strip()  # Remove trailing newline
 
     def format_tools_for_api(
-        self, formatted_tools_dict: Dict[str, FormattedTool]
+        self, formatted_tools_dict: Dict[str, FormattedTool], *, language: object = None
     ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
         """Format tools to OpenAI and Claude function-calling compatible schemas."""
+        language = (
+            self._startup_language if language is None else normalize_reply_language(language)
+        )
+        no_description = mcp_text(
+            "No description provided.", "No description provided.", "説明はありません。",
+            language=language,
+        )
         openai_tools = []
         claude_tools = []
 
@@ -176,7 +217,14 @@ class ToolAdapter:
 
             input_schema = data_object.input_schema
             properties: Dict[str, Dict[str, str]] = input_schema.get("properties", {})
-            tool_description = data_object.description or "No description provided."
+            tool_description = data_object.description or no_description
+            server_name = data_object.related_server
+            if language != "zh" and is_bundled_server(
+                self.server_registery.get_server(server_name)
+            ):
+                tool_description, properties = localize_tool_metadata(
+                    server_name, tool_name, tool_description, properties, language
+                )
             required_params = input_schema.get("required", [])
 
             # Format for OpenAI
@@ -190,7 +238,7 @@ class ToolAdapter:
                 param_schema = {
                     "type": param_info.get("type", "string"),
                     "description": param_info.get("description")
-                    or param_info.get("title", "No description provided."),
+                    or param_info.get("title", no_description),
                 }
                 # Add enum if present
                 if "enum" in param_info:
@@ -237,7 +285,7 @@ class ToolAdapter:
         return openai_tools, claude_tools
 
     async def get_tools(
-        self, enabled_servers: List[str]
+        self, enabled_servers: List[str], *, language: object = None
     ) -> Tuple[str, List[Dict[str, Any]], List[Dict[str, Any]]]:
         """Run the dynamic fetching and formatting process."""
         logger.info(
@@ -246,7 +294,9 @@ class ToolAdapter:
         servers_info, formatted_tools_dict = await self.get_server_and_tool_info(
             enabled_servers
         )
-        mcp_prompt_string = self.construct_mcp_prompt_string(servers_info)
-        openai_tools, claude_tools = self.format_tools_for_api(formatted_tools_dict)
+        mcp_prompt_string = self.construct_mcp_prompt_string(servers_info, language=language)
+        openai_tools, claude_tools = self.format_tools_for_api(
+            formatted_tools_dict, language=language
+        )
         logger.info("MC: Dynamic tool construction complete.")
         return mcp_prompt_string, openai_tools, claude_tools

@@ -4,6 +4,8 @@ import json
 from collections import Counter
 from datetime import timedelta
 
+from .memory_wire import wire_values
+
 
 def read_diary(history, stamp):
     return (history / "diaries" / f"diary_{stamp}.txt").read_text(encoding="utf-8")
@@ -85,13 +87,13 @@ def review(kind, items, caller, directory, audit):
     if not rows:
         return {}
     audit["calls"] += 1
-    system = v.prompt(kind)
+    system = v.prompt(kind, language=getattr(caller, "language", "zh"))
     try:
         result, rejected = degradation.recover_rows(
             caller,
             kind,
             system,
-            json.dumps(rows, ensure_ascii=False),
+            json.dumps(wire_values(rows, getattr(caller, "language", "zh")), ensure_ascii=False),
             directory,
             list_key="rows",
         )

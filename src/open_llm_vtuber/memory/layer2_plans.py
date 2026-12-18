@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import date
 from pathlib import Path
 
+from ..prompt_locale import localized_text
 from . import layer2_degradation as degradation
 from . import layer2_timeline as timeline
 from . import layer2_v2 as v
@@ -157,7 +158,12 @@ def decide(state, current, caller, directory, *, migration=False, changed_ids=()
                         retry = dict(
                             row,
                             quotable_text=list(_quote_sources(row)),
-                            quote_instruction="首引只从 quotable_text 中的一段逐字截取。",
+                            quote_instruction=localized_text(
+                                getattr(caller, "language", "zh"),
+                                "首引只从 quotable_text 中的一段逐字截取。",
+                                "Copy the opening quotation verbatim from a single passage in quotable_text.",
+                                "冒頭の引用は quotable_text の一箇所から一字一句写す。",
+                            ),
                         )
                         retry.pop("shared_passage", None)
                         pending[i] = retry

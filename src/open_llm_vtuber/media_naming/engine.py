@@ -18,6 +18,7 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
+from ..reply_language import normalize_reply_language
 from .prepare import PreparedInput, prepare_media
 from .transport import API_URL, MODEL, OllamaTransport, request_meta
 from .v56_context import name_context
@@ -34,10 +35,12 @@ class V56Engine:
         on_request=None,
         model_root=None,
         version="v56",
+        language="zh",
     ):
         if version not in {"v56", "v57"}:
             raise ValueError("unsupported naming version")
         self.version = version
+        self.language = normalize_reply_language(language)
         self.model = model
         self.transport = (
             transport if transport is not None else OllamaTransport(api_url)
@@ -166,14 +169,21 @@ class V56Engine:
                 raise ValueError("prepared image missing")
             if x["kind"] == "video" and inputs.contact_image is None:
                 raise ValueError("prepared video contact image missing")
-            perception = await perceive(x, history, inputs, artifacts, visual_call)
+            perception = await perceive(
+                x, history, inputs, artifacts, visual_call, language=self.language
+            )
             row = perception
             if history is not None and perception["error"] is None:
                 context_namer = name_context
                 if self.version == "v57":
                     from .v57_context import name_context as context_namer
                 row = await context_namer(
-                    x, history, perception, artifacts, context_call
+                    x,
+                    history,
+                    perception,
+                    artifacts,
+                    context_call,
+                    language=self.language,
                 )
             if self.version == "v57":
                 from .v57_context import compose_reason
@@ -235,6 +245,7 @@ async def name_media(
     on_request=None,
     model_root=None,
     version="v56",
+    language="zh",
 ):
     if isinstance(path, (str, Path)):
         item = {"path": Path(path), "kind": kind}
@@ -252,6 +263,7 @@ async def name_media(
         on_request=on_request,
         model_root=model_root,
         version=version,
+        language=language,
     ).name_media(
         item,
         context=context,

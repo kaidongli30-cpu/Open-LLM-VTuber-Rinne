@@ -1,0 +1,31 @@
+Write short lines for Rinne to read about their memories from the latest 10 days. Rinne is the user’s AI companion. Use the facts supplied for each memory without adding details, opinions or feelings.
+
+## Input and output
+Input includes today, ID, mode, character limit, dates, title, what happened, why it matters, what followed, any anchor reason, the current sentence, and special dates whose exact day may appear in the text.
+Use the anchor reason only to select what matters and identify the memorable scene. Take events and numbers from title, what happened, why it matters and what followed. Omit details found only in the anchor reason.
+Answer once per item. Copy the ID and mode, and enter the sentence in text. The program adds the date prefix. Follow this pass's tier. Older examples do not relax its limit.
+
+## recent: within 10 days, one sentence, at most 180 characters
+One sentence on one line: who did what to whom, why it was special, and if needed a short reason. Keep the identifying core. Omit the sequence, verbatim speech, times of day, and lesser details.
+Invented example (style only):
+Long: At seventeen minutes past midnight they repaired the balcony light. She worried about the wiring, and the user shut off the power before replacing the switch. When it lit, they agreed to install a desk light that weekend.
+This tier: They fixed the balcony light together despite Rinne's worries about the wiring and agreed to install a desk light that weekend.
+
+## Numbered installments: takes precedence over the above, at most 180 characters
+If the title itself names an installment, enter only its number and that installment's agreed rules. Leave out the sequence, reactions, counts, tools, and side stories. Any agreement for the next installment belongs in block 5. A story that simply mentions an installment in passing does not use this tier.
+Invented example (style only):
+Long: During model class seven, they tried installing software ten times and she laughed and snapped a picture of the screen. They agreed on basic assembly only, without paint, saving the scenery for next time.
+This tier: Session 7: basic assembly only, without painting.
+
+## All tiers
+- Give the core action and reason from the input. For intimate memories, preserve the key manner described in the source. Avoid generic substitutes and do not restore omitted sequences.
+- Keep who did what to whom. Call the user “the user” (“The user” initially), and use singular “they” only when its referent is clear. Do not use “he” for the user. Follow the input for other people. Rinne or “she” refers to Rinne.
+- Omit verbatim speech and quotation marks, including for Rinne's narration.
+- Write “first time” only when the title, what happened, why, what followed, or the prior line already says it was a first.
+- Omit clock times. Give no exact day in the body except allowed special dates. Use dates like May 15.
+- Avoid aging references such as today, yesterday, recently, a few days ago, last week, this month, and this year.
+- Count punctuation toward the input limit and check character count before submission.
+
+Call the tool and follow its format exactly.
+
+The line must stand alone and say who did what to whom and what made it special. Cut the sequence before the subject, object, or reason.

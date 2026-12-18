@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Awaitable, Callable
 
+from ..prompt_locale import conversation_prompt, localized_text
+from ..reply_language import current_reply_language
 from .time_range import ValidatedTimeRange, normalize_time_range
 
 
@@ -122,6 +124,30 @@ _PARAMETERS = {
     "required": ["query", "question_granularity"],
     "additionalProperties": False,
 }
+_PARAMETER_TRANSLATIONS = {
+    "query": ("Experience or fact to find in earlier long-term memory.", "以前の長期記憶から探す経験や事実。"),
+    "question_granularity": ("A specific event, an exact detail, or an overview across several days.", "具体的な出来事、細かい内容、または数日にわたる概要。"),
+    "seed_event_id": (
+        "For a second lookup of a detail only. Copy exactly from detail_navigation_options in the first result. Do not make one up.",
+        "二回目に細かい内容の出典を確かめるときだけ使います。最初の結果のdetail_navigation_optionsからそのまま写し、自分で作らないでください。",
+    ),
+    "time_range_type": (
+        "occurrence is when the event happened (default). Use recorded only for a date the user explicitly gave for when it was said or recorded. Keep them distinct.",
+        "occurrenceは出来事が起きた時期（既定値）。recordedは相手が語った日や記録した日を明示したときだけ使います。二つを混同しないでください。",
+    ),
+    "start_date": ("Optional inclusive start date (YYYY-MM-DD), interpreted according to time_range_type.", "任意の開始日。この日を含み、time_range_typeに従って解釈します。YYYY-MM-DD形式。"),
+    "end_date": ("Optional inclusive end date (YYYY-MM-DD), interpreted according to time_range_type.", "任意の終了日。この日を含み、time_range_typeに従って解釈します。YYYY-MM-DD形式。"),
+    "time_range_confidence": ("Confidence in the range. high/medium can filter strictly, low is a hint, and none means there is no reliable range.", "期間の確かさ。high/mediumは厳密に絞り込み、lowは参考にし、noneは確かな範囲がないことを示します。"),
+    "time_range_basis": ("Optional brief explanation of which time expression from the user gave this range.", "任意。どの言い方から期間を判断したかを短く書きます。"),
+}
+
+
+def _localized_parameters(language: str) -> dict:
+    parameters = copy.deepcopy(_PARAMETERS)
+    if language != "zh":
+        for name, (en, ja) in _PARAMETER_TRANSLATIONS.items():
+            parameters["properties"][name]["description"] = en if language == "en" else ja
+    return parameters
 
 
 class LongTermRecallPolicy(str, Enum):
@@ -241,36 +267,55 @@ class CloudLongTermMemoryTool:
 
     @property
     def openai_schema(self) -> dict[str, Any]:
+        language = current_reply_language()
         return {
             "type": "function",
             "function": {
                 "name": self.name,
-                "description": _TOOL_DESCRIPTION,
-                "parameters": copy.deepcopy(_PARAMETERS),
+                "description": conversation_prompt("cloud_memory_tool", language, _TOOL_DESCRIPTION),
+                "parameters": _localized_parameters(language),
             },
         }
 
     @property
     def claude_schema(self) -> dict[str, Any]:
+        language = current_reply_language()
         return {
             "name": self.name,
-            "description": _TOOL_DESCRIPTION,
-            "input_schema": copy.deepcopy(_PARAMETERS),
+            "description": conversation_prompt("cloud_memory_tool", language, _TOOL_DESCRIPTION),
+            "input_schema": _localized_parameters(language),
         }
 
     @property
     def prompt_instructions(self) -> str:
+        language = current_reply_language()
+        description = conversation_prompt("cloud_memory_tool", language, _TOOL_DESCRIPTION)
         return (
-            "Internal memory tool:\n"
-            f"Tool: {self.name}\n"
-            f"Description: {_TOOL_DESCRIPTION}\n"
+            localized_text(
+                language, "Internal memory tool:\n", "Internal memory tool:\n", "内部用の記憶ツール：\n",
+            )
+            + localized_text(language, f"Tool: {self.name}\nDescription: {description}\n",
+                             f"Tool: {self.name}\nDescription: {description}\n",
+                             f"ツール：{self.name}\n説明：{description}\n")
+            + localized_text(
+                language,
             "Parameters: query (string), question_granularity "
             "(specific_event|exact_detail|overview), seed_event_id "
             "(optional, second detail lookup only), start_date/end_date "
             "(optional inclusive YYYY-MM-DD range), time_range_confidence "
             "(high|medium|low|none), time_range_basis (optional).\n"
             "When this tool is required in prompt-tool mode, output only a JSON array "
-            "using this structure: "
+            "using this structure: ",
+            "Parameters: query (string), question_granularity (specific_event|exact_detail|overview), "
+            "seed_event_id (optional, second detail lookup only), start_date/end_date (optional inclusive YYYY-MM-DD range), "
+            "time_range_confidence (high|medium|low|none), time_range_basis (optional).\n"
+            "When this tool is required in prompt-tool mode, output only a JSON array using this structure: ",
+            "引数：query（文字列）、question_granularity（specific_event|exact_detail|overview）、"
+            "seed_event_id（任意、二回目の詳細検索だけ）、start_date/end_date（両端を含むYYYY-MM-DD形式、任意）、"
+            "time_range_confidence（high|medium|low|none）、time_range_basis（任意）。\n"
+            "テキストでツールを呼ぶモードでこのツールが必要な場合は、次の形式のJSON配列だけを出力してください：",
+            )
+            +
             '[{"mcp_server":"internal_memory","tool":"search_long_term_memory",'
             '"arguments":"{\\"query\\":\\"...\\",'
             '\\"question_granularity\\":\\"specific_event\\",'
@@ -282,6 +327,13 @@ class CloudLongTermMemoryTool:
     @property
     def decision_instructions(self) -> str:
         if self.force_first_call:
+            language = current_reply_language()
+            if language == "en":
+                return ("The user explicitly asked you to look up or carefully recall an old event. Call search_long_term_memory "
+                        "before replying directly. Use the user’s own words for query, granularity, and time range.").replace("search_long_term_memory", self.name)
+            if language == "ja":
+                return ("相手は昔の出来事を探すか、仔細に思い出すよう明示しました。直接答える前にsearch_long_term_memoryを呼んでください。"
+                        "query、詳しさ、期間は相手自身の言葉に従ってください。").replace("search_long_term_memory", self.name)
             return (
                 "用户明确请你查找或仔细回想旧事：先调用search_long_term_memory，"
                 "不要直接回答。query、粒度和时间范围按用户的原话填写。"
@@ -290,6 +342,35 @@ class CloudLongTermMemoryTool:
 
     @property
     def followup_instructions(self) -> str:
+        language = current_reply_language()
+        if language != "zh":
+            if not self._exhausted:
+                start = localized_text(
+                    language, "",
+                    "The preliminary long-term memory result is ready. If the evidence is sufficient, answer naturally now. "
+                    "If the user asked for an exact detail such as a date, wording, a scene, or a reason and the evidence still does not "
+                    "answer it, copy one seed_event_id exactly from a potentially relevant detail_navigation_options item and call once more. "
+                    "The navigation options themselves are not the answer. Do not look further for an overview question.",
+                    "長期記憶の最初の結果が届きました。証拠が十分ならそのまま自然に答えてください。日付、言葉そのもの、"
+                    "場面、理由などの細かい内容を尋ねられ、まだ答えがない場合は、detail_navigation_optionsのうち答えに"
+                    "つながりそうな項目のseed_event_idをそのまま写し、もう一度呼べます。案内項目自体を答えとして使わず、"
+                    "概要を尋ねられた場合はそれ以上調べないでください。",
+                )
+            else:
+                start = localized_text(
+                    language, "",
+                    "The long-term memory lookup is finished for this turn. Do not call again. Answer naturally from its results and the current conversation.",
+                    "今回の長期記憶の検索は終わりました。もう呼ばず、結果と現在の会話に従って自然に答えてください。",
+                )
+            return start + localized_text(
+                language, "",
+                " If the user asks what someone actually said, reproduce the evidence verbatim, including repeated words. "
+                "If they mention a few items such as two occasions or three matters, cover each one supported by evidence. "
+                "For health, hardware, legal, or safety topics, retain the uncertainty if the evidence shows only concern or doubt. Do not say “it’ll probably be fine.”",
+                "原文を尋ねられたら、繰り返された語句も含め、証拠にある発言をそのまま残してください。二度、三件など少数の"
+                "事柄が挙げられたら、証拠のあるものを一つずつ答えてください。健康、機器、法律、安全に関することは、証拠が"
+                "心配や不確かさしか示していなければ、それを保ち、「たぶん大丈夫」と言わないでください。",
+            )
         if not self._exhausted:
             return '长期记忆的初步结果已返回。证据够就直接自然地回答。如果用户问的是日期、原话、具体画面、原因等精确细节，证据里仍没有答案，且detail_navigation_options里有可能回答所问细节的选项，可以原样复制其中一条的seed_event_id再调用一次。导航选项本身不算答案，概括性的问题不用再展开。用户问原话时，完整保留证据里的原句和重复的字词；用户说有两次、三件这样的少数几项时，证据支持的每一项都要说到。健康、硬件、法律或安全方面的事，证据里只是担心或不确定，就保留这份不确定，不要说“应该没事”。'
         return '长期记忆本轮已经查完，不要再调用。直接依据结果和当前对话自然回答。用户问原话时，完整保留证据里的原句和重复的字词；用户说有两次、三件这样的少数几项时，证据支持的每一项都要说到。健康、硬件、法律或安全方面的事，证据里只是担心或不确定，就保留这份不确定，不要说“应该没事”。'

@@ -16,6 +16,9 @@ from typing import Any
 
 from loguru import logger
 
+from ..prompt_locale import format_memory_date, localized_text
+from ..reply_language import current_reply_language
+from .child_event_card import card_field_value, card_field_pattern, card_label
 from .agent_types import MemoryCandidate
 from .cpu_embeddings import cpu_embedding_model
 from .read_only_tools import _compact, _features
@@ -24,10 +27,18 @@ from .semantic_index import semantic_index_ready, semantic_scores
 
 
 _DATE_DIRECTORY = re.compile(r"^20\d{2}-\d{2}-\d{2}$")
-_EVENT_NAME = re.compile(r"^事件名称：(.+?)\s*$", re.MULTILINE)
-_EVENT_TIME = re.compile(r"^时间：(20\d{2}年\d{1,2}月\d{1,2}日)\s*$", re.MULTILINE)
-_SOURCE_DIARY = re.compile(r"^日记：(.+?)\s*$", re.MULTILINE)
-_EVENT_SCENE = re.compile(r"^景：(.+?)\s*$", re.MULTILINE)
+_EVENT_NAME = card_field_pattern("title")
+_SOURCE_DIARY = card_field_pattern("diary")
+_EVENT_SCENE = card_field_pattern("scene")
+
+
+def _embedding_prefix(language):
+    return localized_text(
+        language,
+        "为这个句子生成表示以用于检索相关文章：",
+        "Represent this sentence for searching relevant passages: ",
+        "関連する文章を検索できるように、この文の表現を生成してください：",
+    )
 
 
 @dataclass(frozen=True)
@@ -50,14 +61,20 @@ class ChildEventRecord:
         # fingerprint is made from it).
         return f"{text}\n{self.scene}" if self.scene else text
 
-    def to_candidate(self, score: float) -> MemoryCandidate:
-        scene = f"景：{self.scene}\n" if self.scene else ""
+    def to_candidate(self, score: float, language="zh") -> MemoryCandidate:
+        scene = card_label("scene", language) + self.scene + "\n" if self.scene else ""
+        label_date = self.date if language == "zh" else format_memory_date(
+            date.fromisoformat(self.date), language, with_year=True
+        )
         return MemoryCandidate(
             candidate_id=self.candidate_id,
             source_kind="child_event",
             source_file=self.filename,
             period=self.date,
-            snippet=f"事件名称：{self.title}\n时间：{self.date}\n{scene}{self.summary}",
+            snippet=(
+                f"{card_label('title', language)}{self.title}\n"
+                f"{card_label('time', language)}{label_date}\n{scene}{self.summary}"
+            ),
             score=max(0.0, min(1.0, score)),
             chunk_index=0,
             source_refs=(self.source_diary,),
@@ -71,11 +88,11 @@ def _parse_event(path: Path, date_value: str, root: Path) -> ChildEventRecord:
     content = resolved.read_text(encoding="utf-8").strip()
     name_match = _EVENT_NAME.search(content)
     source_match = _SOURCE_DIARY.search(content)
-    if name_match is None or source_match is None:
+    if not (name_match and name_match.group(1).strip() and source_match and source_match.group(1).strip()):
         raise ValueError(f"invalid child event fields: {path}")
     paragraphs = [part.strip() for part in re.split(r"\n\s*\n", content)]
     summary = paragraphs[1] if len(paragraphs) >= 2 else ""
-    if not summary or summary.startswith("来源："):
+    if not summary or card_field_value(summary, "source") is not None:
         raise ValueError(f"missing child event summary: {path}")
     # The scene line sits in the header paragraph, right under the time (no blank line).
     scene_match = _EVENT_SCENE.search(paragraphs[0])
@@ -114,6 +131,7 @@ class ChildEventSearchTools:
         self._semantic_embeddings: Any | None = None
         self._semantic_ids: tuple[str, ...] = ()
         self._semantic_runtime: dict[str, Any] = {}
+        self._semantic_language = "zh"
         self._scan()
 
     def _scan(self) -> None:
@@ -217,10 +235,12 @@ class ChildEventSearchTools:
             if score > 0.0:
                 ranked.append((score, record))
         ranked.sort(key=lambda item: (-item[0], item[1].date, item[1].filename))
-        return [record.to_candidate(score) for score, record in ranked[:top_k]]
+        return [record.to_candidate(score, current_reply_language()) for score, record in ranked[:top_k]]
 
-    def _fingerprint(self, model_name: str) -> str:
+    def _fingerprint(self, model_name: str, language="zh") -> str:
         digest = hashlib.sha256(model_name.encode("utf-8"))
+        if language != "zh":
+            digest.update(_embedding_prefix(language).encode("utf-8"))
         for candidate_id in sorted(self.records):
             record = self.records[candidate_id]
             digest.update(candidate_id.encode("utf-8"))
@@ -228,14 +248,17 @@ class ChildEventSearchTools:
         return digest.hexdigest()
 
     def warm_semantic_index(self, model_name: str, device: str = "cpu") -> None:
-        if self._semantic_model is not None:
+        language = current_reply_language()
+        if self._semantic_model is not None and self._semantic_language == language:
             return
         import numpy as np
         from sentence_transformers import SentenceTransformer
 
         self.index_cache_dir.mkdir(parents=True, exist_ok=True)
-        fingerprint = self._fingerprint(model_name)
+        fingerprint = self._fingerprint(model_name, language)
         safe_model = re.sub(r"[^A-Za-z0-9_.-]+", "_", model_name)
+        if language != "zh":
+            safe_model += f"_{language}"
         index_path = self.index_cache_dir / f"child_events_{safe_model}.npz"
         metadata_path = self.index_cache_dir / f"child_events_{safe_model}.json"
         ids = tuple(sorted(self.records))
@@ -271,7 +294,7 @@ class ChildEventSearchTools:
         build_started = time.perf_counter()
         if embeddings is None:
             texts = [
-                "为这个句子生成表示以用于检索相关文章：" + self.records[item].search_text
+                _embedding_prefix(language) + self.records[item].search_text
                 for item in ids
             ]
             with runtime.cpu_only() if runtime is not None else nullcontext():
@@ -295,6 +318,7 @@ class ChildEventSearchTools:
                 encoding="utf-8",
             )
         self._semantic_model = model
+        self._semantic_language = language
         self._semantic_embeddings = embeddings
         self._semantic_ids = ids
         self._semantic_runtime = {
@@ -330,7 +354,7 @@ class ChildEventSearchTools:
             raise RuntimeError("semantic index is unavailable")
 
         query_embedding = self._semantic_model.encode(
-            "为这个句子生成表示以用于检索相关文章：" + query.strip(),
+            _embedding_prefix(self._semantic_language) + query.strip(),
             show_progress_bar=False,
             convert_to_numpy=True,
             normalize_embeddings=True,
@@ -354,6 +378,6 @@ class ChildEventSearchTools:
             key=lambda item: (-item[0], item[1].date, item[1].filename),
         )
         return [
-            record.to_candidate(max(0.0, min(1.0, score)))
+            record.to_candidate(max(0.0, min(1.0, score)), current_reply_language())
             for score, record in ranked[:top_k]
         ]

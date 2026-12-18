@@ -30,6 +30,7 @@ from ..data_paths import character_history_root
 from ..memory.layer2_context import load_current_layer2_context
 from ..memory.mandatory_response_rules import load_mandatory_response_rules
 from ..memory.message_time_context import add_message_time_context, memory_day_for_timestamp
+from ..reply_language import current_reply_language
 from ..memory.scene_state import SceneStateStore
 from ..memory.session_context import load_cloud_session_memory
 from ..memory.turn_memory_refresh import refresh_recent_memory_for_turn, load_layer2_for_turn
@@ -156,7 +157,9 @@ def build_request(agent, metadata, *, kind, minutes=0, hours=0, now_text="", now
             continue
         row = {key: deepcopy(value) for key, value in item.items() if key != "timestamp"}
         if isinstance(item.get("timestamp"), str) and isinstance(row.get("content"), str):
-            row["content"] = add_message_time_context(row["content"], item["timestamp"])
+            row["content"] = add_message_time_context(
+                row["content"], item["timestamp"], language=current_reply_language()
+            )
         history.append(row)
     metadata["_scene_card_in_history"] = append_previous_card_reference(
         history, metadata.get("scene_card_previous_text", ""))

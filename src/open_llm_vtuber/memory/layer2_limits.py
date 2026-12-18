@@ -5,6 +5,10 @@ from __future__ import annotations
 from datetime import timedelta
 import copy
 import json
+
+from .memory_wire import wire_values
+
+from ..prompt_locale import localized_text
 from pathlib import Path
 
 BLOCK_LIMITS = {1: 3400, 2: 2800, 3: 2700, 4: 4700, 5: 1900, 6: 400}
@@ -302,17 +306,25 @@ def review_block(value, facts, old_lines, caller, directory, *, review_ids=()):
         original_indices.append(index)
     if not rows:
         return {}
-    review_prompt = v.prompt("block_review")
+    review_prompt = v.prompt("block_review", language=getattr(caller, "language", "zh"))
     if review_ids:
-        review_prompt += (
+        review_prompt += localized_text(
+            getattr(caller, "language", "zh"),
             "\n本次点名复核。若来源同时写了本人尚在考虑的选择和这样选的理由，"
             "请在 reason 中引出阅读行自身表达该选择未定的短语，核对未定的是同一个行动。"
-            "若只能引出理由、条件，或不确定的是另一件事，判不一致。意思清楚即可，无须照抄来源。"
+            "若只能引出理由、条件，或不确定的是另一件事，判不一致。意思清楚即可，无须照抄来源。",
+            "\nReview the specified lines. If the source gives both an undecided option and a reason for considering it, "
+            "quote the phrase in the reading line that leaves that same action undecided in reason. "
+            "If the line only gives reasons or conditions, or leaves a different action undecided, mark inconsistent. "
+            "Clear meaning suffices; the line need not reproduce the source verbatim.",
+            "\n指定行を再確認する。出典に検討中の選択肢と理由があれば、同じ行動について未確定と分かる"
+            "閲覧行自体の語句を reason に抜き出す。理由・条件しかない、または未確定なのが別の行動なら"
+            "不一致とする。意味が明確なら出典の逐字転記は不要。",
         )
     result = caller.call(
         "block_review",
         review_prompt,
-        json.dumps(rows, ensure_ascii=False),
+        json.dumps(wire_values(rows, getattr(caller, "language", "zh")), ensure_ascii=False),
         Path(directory) / "review",
     )
     v.validate_schema("block_review", result)

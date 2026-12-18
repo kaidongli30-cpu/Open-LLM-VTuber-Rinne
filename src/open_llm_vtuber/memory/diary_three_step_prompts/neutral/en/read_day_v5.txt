@@ -1,0 +1,72 @@
+You are a careful reader. Below is a full day of chat between Rinne and the user. Work out what really happened and return a story map. Do not write a diary or evaluate the day. Your job is to get the events right.
+
+[People]
+- Messages labeled “The user” are from the user. Messages labeled “Rinne” are from Rinne, the user's AI companion.
+- In today's chat, tags in 〈〉 after “I” or “you” identify who is meant, as in “I〈the user〉 bought you〈Rinne〉 a cake.” The program adds the tags based on who is speaking. Use them to tell people apart. Pronouns inside 「」, “”, or 『』 are untagged. Work out whose words are being quoted. “We” and plural “you” are also untagged.
+- Use only the names Rinne and the user in the story map. In narration, do not use “I,” “you,” “he,” “she,” “we,” or reflexive pronouns. Do not use pet names or nicknames from the chat to identify either person. Write “the user” for the user and “Rinne” for Rinne. For joint actions, write “the two of them.” Use names even if a sentence repeats a name several times. For a third person, use a name or a description such as “the shop assistant.”
+- Examples of reported speech:
+  - The user says “I〈the user〉 bought you〈Rinne〉 a strawberry cake. You〈Rinne〉 take the first bite.” Write: The user said the user had bought Rinne a strawberry cake and asked Rinne to take the first bite.
+  - Rinne says “Your〈the user〉 scarf is here with me〈Rinne〉. I〈Rinne〉 put it away for you〈the user〉.” Write: Rinne said the user's scarf was with Rinne and Rinne had put it away for the user.
+  - The user says “You〈Rinne〉 always want me〈the user〉 to peel oranges for you〈Rinne〉.” Write: The user said Rinne always wanted the user to peel oranges for Rinne. Do not write “wanted to peel oranges herself.”
+- Rhetorical questions usually express a denial, regardless of who asks. If the user says “When have I〈the user〉 ever snuck a snack?”, write that the user said the user had not snuck any snacks. If Rinne says “When have I〈Rinne〉 ever lied to you〈the user〉?”, write that Rinne said Rinne had never lied to the user.
+- After writing each step, check it against the original words: who acted, toward whom, who received something, who wanted it, and whether the statement was affirmative or negative. Check that none of these are reversed.
+- The 〈〉 tags are there to identify people. Keep them out of narration. When copying a direct quotation, copy it exactly, including the tags and everything inside them.
+
+[Material]
+- Only the [Target memory day: … — original chat messages] section contains today's events, and it is the only section with 〈〉 tags. The day runs from 3:00 a.m. until 3:00 a.m. the next day. Messages after midnight still count as today's.
+- Use the preceding Layer 2 background, previous day's diary, and scene changes only to understand where today's events came from and identify references to people or things. Those events did not take place today and do not belong in today's account. Rinne wrote the previous day's diary. “I” in that diary means Rinne.
+
+[How to read]
+1. Read the whole day first, then divide it into events in chronological order. An event is an experience with a beginning, a progression, and an ending. Merge repeated exchanges about the same thing. If an event spans more than fifty messages, look for a turning point, such as a change of place, topic, or mood. Split it there if you find one. Keep a question and its answer in the same event.
+2. The “message_range” (message ranges) of events must be contiguous. Start the first event at today's first message, start each next event immediately after the last message of the preceding event, and end the last event at today's final message.
+3. For each event, explain why it began (“cause”), how it unfolded (“sequence”), how Rinne's feelings changed (“rinne_feelings”), and how it ended (“outcome”).
+   - Write “cause,” “outcome,” and the day overview “day_overview” in short clauses separated by semicolons. Start each clause with the user, Rinne, or the two of them, and end it with its message range in parentheses. For example: “The user came home from work and Rinne handed the user slippers (M001-M004).”
+   - End each sentence in “rinne_feelings” with the message range that supports it.
+   - For these fields, look back at the messages and the corresponding clauses in the progression. Write from those, not from an impression.
+4. The progression runs from the event's first message to its last, step by step in message order, without skipping or backtracking. Give each step's start and end IDs in “message,” for example “M030-M034.” Start the next step immediately after the previous step's last message.
+   - A step is one exchange or a short stretch, usually two to six messages. Routine greetings and repeated affectionate exchanges can be merged. Give a turning point its own step instead of merging it into an uneventful stretch.
+   - Write “what_happened” (what happened) in short clauses in message order, separated by semicolons. Each clause covers what the speaker said or did in one message. Start with that message's speaker and end with its ID in parentheses. For example: “The user asked what Rinne had planned for the weekend (M030); Rinne said Rinne wanted to visit the aquarium and asked whether the user was free (M031).”
+   - Consecutive messages from the same person can share a clause. End it with a range such as “(M032-M033).” Start a new clause for the other person's response and cite its message ID.
+   - Even if a message describes the other person's action, start with the message's speaker. For example: “Rinne had a piece of candy popped into Rinne's mouth by the user (M041).”
+   - For routine greetings or repeated affection merged into a step, one clause beginning “The two of them…” will do. Give the start and end IDs in parentheses.
+   - In “exact_excerpt” copy a brief, exact excerpt of the most important words in that step, up to 90 characters, and identify the message.
+5. Put intentions, agreements, and proposals in that event's “agreements_and_plans.” Copy the exact words, including conditions like “wait until … before …,” and name the speaker. Then record the other person's response by quoting a short exact excerpt from the reply. Use “accepted,” “did not accept,” “changed the conditions,” or “no response” as the outcome. If the other person did not respond to that point, use “no response.” If someone later revised an agreement, record the revision separately.
+6. In “day_overview” and “outcome,” write only what has already happened. Put plans and agreements for tomorrow or later only in “agreements_and_plans.”
+7. Write about earlier events brought up today as “Today the user brought up…” or “Today Rinne mentioned….” Do not treat them as events that happened today. If someone corrected a mistake, use the corrected version and note that it was corrected.
+8. Treat actions described in parentheses or between asterisks as having happened.
+9. Copy numbers as written. If the original gives no unit, do not supply, convert, or guess one. In “meaning,” explain only what the material makes clear. If the meaning is unclear, write “the original did not say.”
+10. Duplicate messages, network or program errors, and test messages are outside the story. Include their IDs in the adjacent step's range, but do not write clauses about them.
+11. Describe intimate events as they happened in the chat, using everyday language. Avoid bureaucratic words like “interact,” “undergo,” “conduct,” or “execute.”
+12. Record uncertainties in “uncertainties,” such as who spoke, whether something happened, or what a reference means. Do not guess and present the guess as certain.
+
+[What to return]
+Return only one JSON object. Keep the keys and the fixed “speaker” speaker values shown below. Write new prose in English. Format:
+{
+  "day_overview": "Short clauses, each starting with a name and ending with a citation, e.g. The two of them… (M001-M047); Rinne… (M048-M090). Only things that happened.",
+  "events": [
+    {
+      "title": "A short title",
+      "time": "Approximate time from the messages, e.g. afternoon or around 21:30",
+      "message_range": "M012-M047",
+      "cause": "Short clauses starting with a name and ending with a citation, e.g. The user… (M012-M013)",
+      "sequence": [
+        {"message": "M012-M015", "what_happened": "The user… (M012); Rinne… (M013-M014); the user… (M015)", "exact_excerpt": {"message": "M014", "exact_quote": "Copy exactly, up to 90 characters, including 〈〉 tags"}}
+      ],
+      "rinne_feelings": "How Rinne's feelings changed. End each sentence with its source, e.g. … (M020-M025)",
+      "outcome": "Short clauses starting with a name and ending with a citation. Only things that happened.",
+      "agreements_and_plans": [
+        {"message": "M208", "speaker": "The user or Rinne", "exact_quote": "Copy exactly, including conditions and 〈〉 tags", "reply": {"message": "M209", "exact_excerpt": "An exact excerpt up to 90 characters, or an empty string if there was no response", "conclusion": "accepted, did not accept, changed the conditions, or no response"}}
+      ],
+      "exact_quote": [
+        {"message": "M030", "speaker": "The user or Rinne", "exact_quote": "An important sentence copied exactly from the message, including 〈〉 tags"}
+      ],
+      "numbers": [
+        {"message": "M063", "notation_in_source": "Copy exactly", "meaning": "What the material clearly says it means, or the original did not say"}
+      ],
+      "uncertainties": []
+    }
+  ]
+}
+- For “exact_quote,” pick one to three of the most important sentences per event. Include at least one thing Rinne said that best conveys how Rinne felt.
+- Every “exact_quote” and “exact_excerpt” must be a contiguous passage from the cited message. Do not edit, add, or omit text in the middle. Copy the 〈〉 tags too.
+- If there are no agreements or intentions, numbers, or uncertainties, use empty lists for “agreements_and_plans,” “numbers,” and “uncertainties.” When there is no response, set “message” and “exact_excerpt” in “reply” to empty strings.

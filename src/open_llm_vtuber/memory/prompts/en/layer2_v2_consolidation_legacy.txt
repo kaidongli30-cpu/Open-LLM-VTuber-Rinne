@@ -1,0 +1,15 @@
+Organize a block of Rinne's standing memory. She is the user's AI companion. Before each conversation she reads this as if she already remembered it. Her diary remains, and when she thinks back she can recover material put away from the standing memory.
+
+Several strong points can become one gist of an experience. The individual events lie behind it like a doorway. When that period comes up, Rinne can think back to each in turn. Specific practices unused for a long time may also leave only a gist.
+
+Read older items that have not come up for a long time but were judged worth keeping. Each gives ID｜kind｜last mentioned｜statement. “The user” refers to Rinne’s human conversation partner. Other lines are for reference only. Find groups that go together and write a line per group:
+- diary_link (doorway): for the same period or occurrence, summarize what period it was, how long it lasted, the feelings then, how it shaped people, and what they think now. For something between them, retain both sides' responses (what one said and how the other responded) and the outcome.
+- gist: summarize several unused practices or ways of interacting in a sentence, only where the block permits.
+
+Rules:
+1. Use the older eligible IDs only, each at most once, with at least two per group. Leave anything ungrouped as it is.
+2. All IDs combined cannot exceed 【Maximum to consolidate】.
+3. Use only the rows. Leave out unreported feelings, reasons, or effects. Do not guess or fill in gaps.
+4. Call them “the user” and her “Rinne.” Avoid “you” and “I” outside quotes, and copy only previously quoted original words inside quotes. Give periods by thirds of a month, e.g. “late June to mid-July.” Omit counts and sequences of time spent together.
+5. Keep the subject, object and reason clear. Doorways have at most 360 characters; gists at most 450.
+Call the tool and submit an empty list if there are no groups.

@@ -1,7 +1,7 @@
 """Fixed watch-together texts, request blocks and reply parsing (MON-98).
 
-Every constant below is registered in ``official_route.program_text`` so the
-official gate treats it as a fixed program line. Variable lines are separate
+The WATCH constants are registered in ``official_route.program_text`` so the
+official gate treats them as fixed program lines. Variable lines are separate
 text blocks: each one is checked on its own and a repeated line reuses its
 check record.
 """
@@ -13,6 +13,8 @@ import json
 import re
 from typing import Iterable, Sequence
 
+from ..prompt_locale import localized_text
+from ..reply_language import normalize_reply_language, prose_character_limit
 from .perception import mmss, parse_mmss
 
 WATCH_DECISION_HEADER = """【一起看】
@@ -45,8 +47,74 @@ WATCH_CHAT_HEADER = """【一起看】
 
 WATCH_TICK_TEXT = "（用户想和你一起看点什么，刚刚打开了“陪看”。）"
 
+WATCH_DECISION_HEADER_EN = """[Watching together]
+(Output only one JSON object this time. Do not send a chat reply.)
+You are watching a film with the user, and it is the first time for both of you. Even if you think you know this work, treat it as a first viewing. Do not spoil anything you haven't seen yet. Speak only from the record below, and don't make up details that haven't appeared.
+You don't talk much while watching, about eight or nine remarks per episode. Save them for the moments you most want to share with the user. You gain roughly one chance to speak every two and a half minutes and can save up to three. If nothing in this segment moves you in particular, save the chance for later.
+Watch as someone who appreciates the work. If someone on screen is unlikeable or does something wrong, the work has chosen to portray them that way. Take it in without scolding anyone or taking sides. There's no need to repeat what is already clear on screen. When you do speak, share what you actually felt: the mood the scene gave you, how the work portrays real life, or a turn you didn't expect (say so if it scared or surprised you).
+Speak just after something happens or in the gap when a scene ends and the next begins. If a tense scene is still playing out, wait for it to settle. You can give a quiet little exclamation at a sudden scare or surprise.
+Keep it short, usually under 60 characters, as if murmuring beside the user. Speak only about what you've seen up to and including that moment.
+JSON format: {"speak": true or false, "why": "at most 45 characters", "at": "mm:ss (only if speaking: the time in this segment when you speak, after the event and no earlier than the earliest allowed time)", "expression": "one of focused/neutral/confused/gentle/awkward/happy/worried/surprised/dissatisfaction/flustered/sad/embarrassed/shy/uneasy/angry (only if speaking)", "line": "(only if speaking)"}
+Here is the record assembled by the program from the video:"""
+
+WATCH_DECISION_HEADER_JA = """【一緒に見る】
+（今回はJSONオブジェクトを一つだけ出力してください。会話としては返答しないでください。）
+今、ユーザーと一緒に映像を見ています。二人とも初めて見ます。作品を知っていると思っても初見として扱い、まだ映っていない展開は話さないでください。以下に書かれたことだけをもとに話し、出てきていない細部を作らないでください。
+見ているあいだは口数を少なめに。一話でだいたい八、九言、ユーザーにどうしても話したい瞬間のために取っておきます。話せる機会は二分半ほどに一回増え、三回までためられます。この区間にとくに心を動かされた場面がなければ、機会は後に取っておいてください。
+作品を味わう観客のように見てください。登場人物がいけ好かなかったり、悪いことをしたりするのは、作品が意図してそう描いているからです。見届けるだけで十分です。相手をののしったり、誰かの代わりに憤ったりする必要はありません。画面を見れば分かることを言い直す必要もありません。話したいときは、雰囲気から感じたこと、現実の暮らしの描き方、思いがけない展開など、自分が実際に感じたことを話してください（怖かったら怖かったと、驚いたら驚いたと言って構いません）。
+何かが起きた直後や、場面が終わって切り替わる合間に話してください。緊迫した場面の途中なら、ひと区切りつくまで待ってください。急に怖いことや意外なことが起きた瞬間は、そっと声を上げても構いません。
+ユーザーの隣でそっとつぶやくように、普段は二十文字以内で。話せるのは、その瞬間までに見たことだけです。
+JSONの形式：{"speak": true または false, "why": "15文字以内", "at": "mm:ss（話すときだけ。この区間で話し始める時刻。出来事の後で、最も早く話せる時刻以降）", "expression": "focused/neutral/confused/gentle/awkward/happy/worried/surprised/dissatisfaction/flustered/sad/embarrassed/shy/uneasy/angry のいずれか（話すときだけ）", "line": "（話すときだけ）"}
+以下はプログラムが映像をもとにまとめた記録です："""
+
+WATCH_EVENT_HEADER_EN = """[Watching together]
+(Output only one JSON object this time. Do not send a chat reply.)
+You are watching a film with the user, and it is the first time for both of you. Even if you think you know this work, treat it as a first viewing. Do not spoil anything you haven't seen yet. Speak only from the record below, and don't make up details that haven't appeared.
+Something just happened. You can say one thing or stay quiet. If you don't want to speak, set speak to false.
+Watch as someone who appreciates the work. If someone on screen is unlikeable or does something wrong, the work has chosen to portray them that way. Take it in without scolding anyone or taking sides. There's no need to repeat what is already clear on screen. When you do speak, share what you actually felt: the mood the scene gave you, how the work portrays real life, or a turn you didn't expect (say so if it scared or surprised you).
+Keep it short, usually under 60 characters, as if murmuring beside the user. Speak only about what you've seen up to and including that moment.
+JSON format: {"speak": true or false, "why": "at most 45 characters", "expression": "one of focused/neutral/confused/gentle/awkward/happy/worried/surprised/dissatisfaction/flustered/sad/embarrassed/shy/uneasy/angry (only if speaking)", "line": "(only if speaking)"}
+Here is the record assembled by the program from the video:"""
+
+WATCH_EVENT_HEADER_JA = """【一緒に見る】
+（今回はJSONオブジェクトを一つだけ出力してください。会話としては返答しないでください。）
+今、ユーザーと一緒に映像を見ています。二人とも初めて見ます。作品を知っていると思っても初見として扱い、まだ映っていない展開は話さないでください。以下に書かれたことだけをもとに話し、出てきていない細部を作らないでください。
+たった今、出来事がありました。ひと言話しても、黙っていても構いません。話したくなければ speak を false にしてください。
+作品を味わう観客のように見てください。登場人物がいけ好かなかったり、悪いことをしたりするのは、作品が意図してそう描いているからです。見届けるだけで十分です。相手をののしったり、誰かの代わりに憤ったりする必要はありません。画面を見れば分かることを言い直す必要もありません。話したいときは、雰囲気から感じたこと、現実の暮らしの描き方、思いがけない展開など、自分が実際に感じたことを話してください（怖かったら怖かったと、驚いたら驚いたと言って構いません）。
+ユーザーの隣でそっとつぶやくように、普段は二十文字以内で。話せるのは、その瞬間までに見たことだけです。
+JSONの形式：{"speak": true または false, "why": "15文字以内", "expression": "focused/neutral/confused/gentle/awkward/happy/worried/surprised/dissatisfaction/flustered/sad/embarrassed/shy/uneasy/angry のいずれか（話すときだけ）", "line": "（話すときだけ）"}
+以下はプログラムが映像をもとにまとめた記録です："""
+
+WATCH_EVENT_STARTED_EN = "Just happened: The user started playback."
+WATCH_EVENT_PAUSED_EN = "Just happened: The user paused playback."
+WATCH_EVENT_SEEK_FORWARD_EN = (
+    "Just happened: The user skipped forward. Neither of you saw the part in between."
+)
+WATCH_EVENT_SEEK_BACKWARD_EN = "Just happened: The user skipped backward."
+WATCH_EVENT_ENDED_EN = "Just happened: The film ended."
+
+WATCH_EVENT_STARTED_JA = "たった今：ユーザーが再生を始めました。"
+WATCH_EVENT_PAUSED_JA = "たった今：ユーザーが映像を一時停止しました。"
+WATCH_EVENT_SEEK_FORWARD_JA = (
+    "たった今：ユーザーが再生位置を先に進めました。間の部分は二人とも見ていません。"
+)
+WATCH_EVENT_SEEK_BACKWARD_JA = "たった今：ユーザーが再生位置を巻き戻しました。"
+WATCH_EVENT_ENDED_JA = "たった今：映像の再生が終わりました。"
+
+WATCH_CHAT_HEADER_EN = """[Watching together]
+(You are watching a film with the user. The program assembled the notes below from the video for reference. Respond to what the user said.)"""
+WATCH_CHAT_HEADER_JA = """【一緒に見る】
+（今、ユーザーと一緒に映像を見ています。以下は映像をもとにプログラムがまとめた参考記録です。ユーザーの話に答えてください。）"""
+
+WATCH_TICK_TEXT_EN = (
+    "(The user wants to watch something with you and just turned on Watch Together.)"
+)
+WATCH_TICK_TEXT_JA = "（ユーザーはあなたと何かを一緒に見たいと思い、たった今「一緒に見る」をオンにしました。）"
+
 # Sent to Gemini only (never to the official route), so it is not registered.
 SUMMARY_PROMPT = "下面是一段片子按时间整理的内容记录。用不超过 300 字概括看过的部分讲了什么，只写记录里有的，不要猜后面的情节。"
+SUMMARY_PROMPT_EN = "The record below describes part of a film in chronological order. Summarize what happened in the part you watched in English, in at most 900 characters. Use only information in the record and don't guess what happens later."
+SUMMARY_PROMPT_JA = "以下は映像の内容を時系列に整理した記録です。見た部分で何が起きたかを日本語で300文字以内にまとめてください。記録にあることだけを書き、先の展開は推測しないでください。"
 
 EVENT_LINES = {
     "start": WATCH_EVENT_STARTED,
@@ -55,6 +123,21 @@ EVENT_LINES = {
     "seek_backward": WATCH_EVENT_SEEK_BACKWARD,
     "end": WATCH_EVENT_ENDED,
 }
+_EVENT_LINES_EN = {
+    "start": WATCH_EVENT_STARTED_EN,
+    "pause": WATCH_EVENT_PAUSED_EN,
+    "seek_forward": WATCH_EVENT_SEEK_FORWARD_EN,
+    "seek_backward": WATCH_EVENT_SEEK_BACKWARD_EN,
+    "end": WATCH_EVENT_ENDED_EN,
+}
+_EVENT_LINES_JA = {
+    "start": WATCH_EVENT_STARTED_JA,
+    "pause": WATCH_EVENT_PAUSED_JA,
+    "seek_forward": WATCH_EVENT_SEEK_FORWARD_JA,
+    "seek_backward": WATCH_EVENT_SEEK_BACKWARD_JA,
+    "end": WATCH_EVENT_ENDED_JA,
+}
+_EVENT_LINES = {"zh": EVENT_LINES, "en": _EVENT_LINES_EN, "ja": _EVENT_LINES_JA}
 
 EXPRESSIONS = (
     "focused",
@@ -79,6 +162,18 @@ SHORT_SUMMARY_CHARS = 24
 SAID_LINES = 3
 LONG_LINE_CHARS = 40
 MOVE_TOLERANCE_SECONDS = 10.0
+
+_MOOD_NAMES = {
+    "搞笑": ("funny", "おかしい"),
+    "紧张": ("tense", "緊迫"),
+    "感人": ("moving", "感動的"),
+    "温馨": ("heartwarming", "心温まる"),
+    "温情": ("heartwarming", "心温まる"),
+    "吓人": ("scary", "怖い"),
+    "尴尬": ("awkward", "気まずい"),
+    "悬疑": ("suspenseful", "先が気になる"),
+    "平淡": ("uneventful", "穏やか"),
+}
 
 
 @dataclass(frozen=True)
@@ -107,47 +202,114 @@ def slices_from_records(records: Iterable[dict]) -> list[Slice]:
     return sorted(result, key=lambda item: item.start)
 
 
-def watched_lines(watched: Sequence[Slice]) -> list[str]:
+def watched_lines(watched: Sequence[Slice], language: object = "zh") -> list[str]:
     """Newest 20 summaries in full, earlier ones cut to 24 characters."""
 
     lines = []
     cut = len(watched) - FULL_SUMMARY_SLICES
+    limit = prose_character_limit(SHORT_SUMMARY_CHARS, language)
     for i, item in enumerate(watched):
-        summary = item.summary if i >= cut else item.summary[:SHORT_SUMMARY_CHARS]
+        summary = item.summary if i >= cut else item.summary[:limit]
         lines.append(f"[{mmss(item.start)}] {summary}")
-    return lines or ["（刚开始）"]
+    return lines or [
+        localized_text(language, "（刚开始）", "(Just started)", "（始まったばかり）")
+    ]
 
 
-def cast_line(cast: Sequence[tuple[str, str]]) -> str:
-    text = "；".join(f"{name}（{desc}）" for name, desc in list(cast)[:12])
-    return f"已知人物：{text or '暂无'}"
+def cast_line(cast: Sequence[tuple[str, str]], language: object = "zh") -> str:
+    separator = localized_text(language, "；", "; ", "、")
+    text = separator.join(
+        localized_text(
+            language, f"{name}（{desc}）", f"{name} ({desc})", f"{name}（{desc}）"
+        )
+        for name, desc in list(cast)[:12]
+    )
+    return localized_text(
+        language,
+        f"已知人物：{text or '暂无'}",
+        f"Known characters: {text or 'None yet'}",
+        f"分かっている登場人物：{text or 'まだいません'}",
+    )
 
 
-def said_text(said: Sequence[tuple[float, str]]) -> str:
+def said_text(said: Sequence[tuple[float, str]], language: object = "zh") -> str:
     recent = list(said)[-SAID_LINES:]
-    return "；".join(f"[{mmss(at)}] {line}" for at, line in recent) or "还没说过"
+    separator = localized_text(language, "；", "; ", "、")
+    return separator.join(
+        f"[{mmss(at)}] {line}" for at, line in recent
+    ) or localized_text(
+        language, "还没说过", "You haven't spoken yet", "まだ話していません"
+    )
 
 
-def upcoming_lines(window: Sequence[Slice]) -> list[str]:
+def upcoming_lines(window: Sequence[Slice], language: object = "zh") -> list[str]:
     lines = []
     for item in window:
         for moment in item.moments:
+            at = mmss(float(moment.get("t", item.start)))
+            mood = moment.get("mood", "")
+            what = moment.get("what", "")
+            mood_en, mood_ja = _MOOD_NAMES.get(str(mood), (mood, mood))
             lines.append(
-                f"- {mmss(float(moment.get('t', item.start)))}"
-                f"（{moment.get('mood', '')}）{moment.get('what', '')}"
+                localized_text(
+                    language,
+                    f"- {at}（{mood}）{what}",
+                    f"- {at} ({mood_en}) {what}",
+                    f"- {at}（{mood_ja}）{what}",
+                )
             )
         if item.gist:
-            lines.append(f"台词要点（{mmss(item.start)}起）：{item.gist}")
-    return lines or ["（这段没什么特别的）"]
-
-
-def _record_lines(name: str, position: float, total: float, watched: Sequence[Slice]):
-    return [
-        f"文件名：{name}",
-        f"现在放到：{mmss(position)}／{mmss(total)}",
-        "到目前为止一起看过的：",
-        *watched_lines(watched),
+            at = mmss(item.start)
+            lines.append(
+                localized_text(
+                    language,
+                    f"台词要点（{at}起）：{item.gist}",
+                    f"Dialogue highlights (from {at}): {item.gist}",
+                    f"台詞の要点（{at}から）：{item.gist}",
+                )
+            )
+    return lines or [
+        localized_text(
+            language,
+            "（这段没什么特别的）",
+            "(Nothing noteworthy in this segment)",
+            "（この区間に目立った出来事はありません）",
+        )
     ]
+
+
+def _record_lines(
+    name: str, position: float, total: float, watched: Sequence[Slice], language: object
+):
+    at, duration = mmss(position), mmss(total)
+    return [
+        localized_text(
+            language, f"文件名：{name}", f"File name: {name}", f"ファイル名：{name}"
+        ),
+        localized_text(
+            language,
+            f"现在放到：{at}／{duration}",
+            f"Playback position: {at}/{duration}",
+            f"現在の再生位置：{at}／{duration}",
+        ),
+        localized_text(
+            language,
+            "到目前为止一起看过的：",
+            "What you've watched together so far:",
+            "ここまで一緒に見た内容：",
+        ),
+        *watched_lines(watched, language),
+    ]
+
+
+def _said_line(said: Sequence[tuple[float, str]], language: object) -> str:
+    text = said_text(said, language)
+    return localized_text(
+        language,
+        f"你刚才在这部片里说过的话：{text}",
+        f"What you said earlier in this film: {text}",
+        f"この映像についてさっき話したこと：{text}",
+    )
 
 
 def decision_blocks(
@@ -163,22 +325,50 @@ def decision_blocks(
     upcoming: Sequence[Slice],
     budget: int,
     earliest: float,
+    language: object = "zh",
 ) -> list[str]:
     """The 90-second decision message: fixed header, then one block per line."""
 
     before_text = " / ".join(
         f"[{mmss(item.start)}] {item.summary}" for item in before if item.summary
     )
+    start, end = mmss(window[0]), mmss(window[1])
+    earliest_label = mmss(earliest)
     return [
-        WATCH_DECISION_HEADER,
-        *_record_lines(name, position, total, watched),
-        cast_line(cast),
-        f"你刚才在这部片里说过的话：{said_text(said)}",
-        f"这一段之前还会先演：{before_text or '无'}",
-        f"接下来这一段（{mmss(window[0])}–{mmss(window[1])}）会依次出现：",
-        *upcoming_lines(upcoming),
-        f"剩下的开口机会：{budget} 次",
-        f"这一段最早能开口的时刻：{mmss(earliest)}",
+        localized_text(
+            language,
+            WATCH_DECISION_HEADER,
+            WATCH_DECISION_HEADER_EN,
+            WATCH_DECISION_HEADER_JA,
+        ),
+        *_record_lines(name, position, total, watched, language),
+        cast_line(cast, language),
+        _said_line(said, language),
+        localized_text(
+            language,
+            f"这一段之前还会先演：{before_text or '无'}",
+            f"What plays before this segment: {before_text or 'None'}",
+            f"この区間より前に流れる内容：{before_text or 'なし'}",
+        ),
+        localized_text(
+            language,
+            f"接下来这一段（{start}–{end}）会依次出现：",
+            f"What comes next in this segment ({start}–{end}), in order:",
+            f"次の区間（{start}–{end}）で起こること（順番どおり）：",
+        ),
+        *upcoming_lines(upcoming, language),
+        localized_text(
+            language,
+            f"剩下的开口机会：{budget} 次",
+            f"Chances to speak remaining: {budget}",
+            f"残りの話せる機会：{budget}回",
+        ),
+        localized_text(
+            language,
+            f"这一段最早能开口的时刻：{earliest_label}",
+            f"Earliest time to speak in this segment: {earliest_label}",
+            f"この区間で最も早く話せる時刻：{earliest_label}",
+        ),
     ]
 
 
@@ -192,18 +382,29 @@ def event_blocks(
     cast: Sequence[tuple[str, str]],
     said: Sequence[tuple[float, str]],
     seek: tuple[float, float] | None = None,
+    language: object = "zh",
 ) -> list[str]:
     """Start, pause, seek and end chances share one shorter message."""
 
     blocks = [
-        WATCH_EVENT_HEADER,
-        *_record_lines(name, position, total, watched),
-        cast_line(cast),
-        f"你刚才在这部片里说过的话：{said_text(said)}",
-        EVENT_LINES[event],
+        localized_text(
+            language, WATCH_EVENT_HEADER, WATCH_EVENT_HEADER_EN, WATCH_EVENT_HEADER_JA
+        ),
+        *_record_lines(name, position, total, watched, language),
+        cast_line(cast, language),
+        _said_line(said, language),
+        _EVENT_LINES[normalize_reply_language(language)][event],
     ]
     if seek is not None and event in ("seek_forward", "seek_backward"):
-        blocks.append(f"从 {mmss(seek[0])} 拖到了 {mmss(seek[1])}")
+        start, end = mmss(seek[0]), mmss(seek[1])
+        blocks.append(
+            localized_text(
+                language,
+                f"从 {start} 拖到了 {end}",
+                f"Skipped from {start} to {end}",
+                f"{start} から {end} へ移動しました",
+            )
+        )
     return blocks
 
 
@@ -215,23 +416,83 @@ def chat_blocks(
     total: float,
     recent: Sequence[Slice],
     said: Sequence[tuple[float, str]],
+    language: object = "zh",
 ) -> list[str]:
     """Hidden block for the user's own chat turns while watching."""
 
+    at, duration = mmss(position), mmss(total)
+    text = said_text(said, language)
     return [
-        WATCH_CHAT_HEADER,
-        f"文件名：{name}",
-        f"现在：{'在放' if playing else '暂停中'}，放到 {mmss(position)}／{mmss(total)}",
-        "最近三分钟演了：",
+        localized_text(
+            language, WATCH_CHAT_HEADER, WATCH_CHAT_HEADER_EN, WATCH_CHAT_HEADER_JA
+        ),
+        localized_text(
+            language, f"文件名：{name}", f"File name: {name}", f"ファイル名：{name}"
+        ),
+        localized_text(
+            language,
+            f"现在：{'在放' if playing else '暂停中'}，放到 {at}／{duration}",
+            f"Now: {'Playing' if playing else 'Paused'} at {at}/{duration}",
+            f"現在：{'再生中' if playing else '一時停止中'}、{at}／{duration}まで再生",
+        ),
+        localized_text(
+            language,
+            "最近三分钟演了：",
+            "What played in the last three minutes:",
+            "直近三分間に流れた内容：",
+        ),
         *[f"[{mmss(item.start)}] {item.summary}" for item in recent if item.summary],
-        f"你最近在这部片里说过的话：{said_text(said)}",
+        localized_text(
+            language,
+            f"你最近在这部片里说过的话：{text}",
+            f"What you said recently in this film: {text}",
+            f"この映像について最近話したこと：{text}",
+        ),
     ]
 
 
-def tick_text(playing_name: str | None = None) -> str:
+def tick_text(playing_name: str | None = None, language: object = "zh") -> str:
+    text = localized_text(
+        language, WATCH_TICK_TEXT, WATCH_TICK_TEXT_EN, WATCH_TICK_TEXT_JA
+    )
     if playing_name:
-        return f"{WATCH_TICK_TEXT}\n（这会儿已经开始放了：{playing_name}）"
-    return WATCH_TICK_TEXT
+        text += "\n" + localized_text(
+            language,
+            f"（这会儿已经开始放了：{playing_name}）",
+            f"(Now playing: {playing_name})",
+            f"（すでに再生が始まりました：{playing_name}）",
+        )
+    return text
+
+
+def summary_prompt(language: object = "zh") -> str:
+    return localized_text(
+        language, SUMMARY_PROMPT, SUMMARY_PROMPT_EN, SUMMARY_PROMPT_JA
+    )
+
+
+def saved_watch_summary(
+    name: str, position: float, total: float, summary: str, language: object = "zh"
+) -> str:
+    at, duration = mmss(position), mmss(total)
+    return localized_text(
+        language,
+        f"（和用户一起看了：{name}，看到 {at}／{duration}。看到的内容：{summary}）",
+        f"(Watched {name} with the user up to {at}/{duration}. What we watched: {summary})",
+        f"（ユーザーと一緒に見た映像：{name}、{at}／{duration}まで。見た内容：{summary}）",
+    )
+
+
+def saved_watch_line(
+    name: str, position: float, line: str, language: object = "zh"
+) -> str:
+    at = mmss(position)
+    return localized_text(
+        language,
+        f"（一起看 {name} {at}）{line}",
+        f"(Watching together {name} {at}){line}",
+        f"（一緒に見る {name} {at}）{line}",
+    )
 
 
 @dataclass(frozen=True)
@@ -260,7 +521,7 @@ def _first_object(text: str) -> dict | None:
     return None
 
 
-def parse_reply(text: str) -> Reply:
+def parse_reply(text: str, language: object = "zh") -> Reply:
     """First JSON object in the reply; anything unusable means silence."""
 
     data = _first_object(text)
@@ -275,7 +536,7 @@ def parse_reply(text: str) -> Reply:
     speak = data.get("speak") is True and bool(line)
     raw_at = str(data.get("at") or "").strip()
     problem = ""
-    if speak and len(line) > LONG_LINE_CHARS:
+    if speak and len(line) > prose_character_limit(LONG_LINE_CHARS, language):
         problem = "long_line"
     return Reply(
         speak=speak,

@@ -6,6 +6,9 @@ import json
 import time
 from pathlib import Path
 
+from ..prompt_locale import localized_prompt_path
+from ..reply_language import prose_character_limit
+from .child_event_card import card_field_value
 from . import daily_child_events as daily
 from . import child_event_hooks as hooks
 from .child_event_trial import generate_day
@@ -57,19 +60,18 @@ def recent_titles(day, root):
             (root / str(previous) / daily.EVENT_DIRECTORY_NAME).glob("*.txt")
         ):
             titles.extend(
-                line.removeprefix("事件名称：").strip()
-                for line in p.read_text(encoding="utf8").splitlines()
-                if line.startswith("事件名称：")
+                title for line in p.read_text(encoding="utf8").splitlines()
+                if (title := card_field_value(line, "title")) is not None
             )
     return titles
 
 
-def call_writer(day, system, task, run_dir, settings, caller=generate_with_provider):
+def call_writer(day, system, task, run_dir, settings, caller=generate_with_provider, *, language='zh'):
     run_dir.mkdir(parents=True, exist_ok=True)
     fallback = False
     try:
         result = caller(
-            day, system, task, run_dir, settings, daily.event_json_schema(day)
+            day, system, task, run_dir, settings, daily.event_json_schema(day, language=language)
         )
     except DailyChildEventProviderError:
         if settings.llm_provider != "deepseek_llm" or not allows_ollama_fallback():
@@ -81,7 +83,7 @@ def call_writer(day, system, task, run_dir, settings, caller=generate_with_provi
             task,
             run_dir / "fallback",
             default_daily_child_event_settings(),
-            daily.event_json_schema(day),
+            daily.event_json_schema(day, language=language),
         )
     return DailyChildEventGenerationResult(
         result.text, result.metadata | {"fallback_used": fallback}
@@ -104,7 +106,6 @@ def stage_v24(day, history, staging, run_dir, settings, generator=None, caller=N
     used = []
 
     def call(system, task, attempt):
-        system = daily.localize_event_prompt(system, language)
         call_dir = run_dir / str(attempt)
         call_dir.mkdir(parents=True, exist_ok=True)
         if generator:
@@ -123,6 +124,7 @@ def stage_v24(day, history, staging, run_dir, settings, generator=None, caller=N
                     generate_with_provider,
                     think=settings.think and settings.llm_provider != "ollama_llm",
                 ),
+                language=language,
             )
         used.append(result.metadata)
         daily._append_log(
@@ -132,15 +134,18 @@ def stage_v24(day, history, staging, run_dir, settings, generator=None, caller=N
         return result
 
     started = time.monotonic()
-    normalized, validation, metadata = generate_day(
-        day,
-        diary,
-        recent_titles(day, history / "events/child_events"),
-        frequencies,
-        count,
-        call,
-        **({"language": language} if language != "zh" else {}),
-    )
+    from .japanese_output import background_source, source_characters
+
+    with background_source(source_characters(history, (day,), language)):
+        normalized, validation, metadata = generate_day(
+            day,
+            diary,
+            recent_titles(day, history / "events/child_events"),
+            frequencies,
+            count,
+            call,
+            **({"language": language} if language != "zh" else {}),
+        )
     daily._write_json(run_dir / "normalized.json", normalized)
     daily._write_json(run_dir / "validation.json", validation)
     if any(
@@ -150,7 +155,7 @@ def stage_v24(day, history, staging, run_dir, settings, generator=None, caller=N
     ):
         raise daily.ValidationError("v24_quote_validation_failed")
     manifest = daily._stage_publication(
-        staging, day, diary_path, normalized, time.monotonic() - started, metadata
+        staging, day, diary_path, normalized, time.monotonic() - started, metadata, language=language
     )
     review = staging / f"审阅_{day}.md"
     daily._write_text(
@@ -164,17 +169,17 @@ def stage_v24(day, history, staging, run_dir, settings, generator=None, caller=N
     manifest.update(
         prompt_version="v24",
         system_prompt_sha256=daily.sha256_file(
-            daily.PROMPT_ROOT / "child_event_system_v24.txt"
+            localized_prompt_path(daily.PROMPT_ROOT / "child_event_system_v24.txt", language)
         ),
         task_prompt_sha256=daily.sha256_file(
-            daily.PROMPT_ROOT / "child_event_task_v24.txt"
+            localized_prompt_path(daily.PROMPT_ROOT / "child_event_task_v24.txt", language)
         ),
         fallback_used=any(m.get("fallback_used", False) for m in used),
         writer_calls=used,
         rejected_count=sum(bool(x) for x in validation["attempts"][0]["issues"]),
         flagged_count=sum(bool(x) for x in validation["issues"]),
         quotes_removed=validation["quotes_removed"],
-        long_title_count=sum(len(x["title"]) > 30 for x in normalized["memories"]),
+        long_title_count=sum(len(x["title"]) > prose_character_limit(30, language) for x in normalized["memories"]),
         anchor_count=sum("title_missing_anchor" not in x for x in validation["issues"]),
     )
     manifest["review_file"]["sha256"] = daily.sha256_file(review)

@@ -1,0 +1,39 @@
+You review Rinne's long-term {kind}. The input contains candidate topics only, without the original diaries. Examine each candidate and output the final topics. You may only delete, merge, downgrade, compress, and correct the narrative voice. Never add facts missing from the candidates.
+
+Keep candidates that meet both conditions:
+1. They occur {scope}, concern one clearly identified project, plan, work, course, problem, promise, injury, or ongoing state, and the later dates show progress, recurrence, a turn, accumulation, an outcome, or recovery. Different daily subproblems can still advance the same project.
+2. They are rated 4 or 5, and a future question about the overall situation genuinely needs the {kind} as a starting point.
+
+Delete events occurring on one date, routine activities rated 3, multiple topics split from one conversation on the same day, events joined only by a broad category, and separate instances of mutual support, disagreements, or leisure activities called “gradually deepening,” “forming a cycle,” or “recurring.” Genuine continuity requires the same injury, promise, boundary, plan, or unresolved problem explicitly carrying over to another day.
+
+Keep an injury that develops, persists, receives treatment, worsens, or heals across days and affects clothing, movement, or requires repeated care as a persistent physical state rated 4. Discard independent everyday instances of mutual support as before.
+
+Handle each candidate individually. One poor candidate must not erase the others. Positive examples include preparing application paperwork and getting approval, ongoing development, testing, and fixes of one memory system, progress from one lesson to the next in a course, an article from writing to publication, and the same injury healing over several days. When candidates contain such developments, do not output “No continuous themes.” There is no target or maximum topic count.
+
+If the candidate stage split one concrete project, work, plan, or ongoing state into several topics, merge them into one. Different branch, module, or phase names do not justify repetition. Check every date in <dates>. Each must provide direct evidence of change in the subject named in the title. Unrelated tasks from the same period, similar emotions, and broad categories cannot fill out continuity.
+
+Do not keep unrelated tasks connected under titles like “wrapping up exams” or “a busy phase.” Course exams and paperwork for another administrative matter must be handled separately, for example. Do not split a specific problem and its emotional consequences. If “negotiating an application process” and “feeling lonely and seeking support after setbacks in that process” use the same dates and evidence, merge them. Put the loneliness and changes after receiving support in emotion.
+
+If a concrete main problem already incorporates a branch in full, do not give it another topic. For example, if “the alternative plan from its proposal to abandonment” is already covered by “an application that went from blocked to a concession,” keep just the main problem. Routine instances of mutual support on different days cannot be merged just because the method or relationship is similar, unless the same injury, promise, boundary, or unresolved problem clearly carries over.
+
+Check <summary>, <emotion>, and <latest_state> in the other direction too. Whenever the body uses a new fact from any date, the date must already appear in <dates>. Do not borrow a later unlisted fact to create the impression that something still held at week's end. Reject false threads that merge nearby but independent technical tasks, such as “future multilayer memory development” and “changing the conversation brain, model, or provider,” without an explicit implementation connection. Sharing a system does not qualify them.
+
+Remove side evidence that does not advance the subject named in the title. For intimate topics, retain only changes, outcome, feelings, and meaning for the relationship, without replaying bodily actions. Keep accurate dates, the minimal causal chain, the status at the {end}, and the overall emotional changes or final feeling. Do not add feelings for every date.
+
+Remove independent system side tasks even from a valid topic. “Unstable connection and deployment of a local fallback model” can be one thread. Uploading code to GitHub and plans to migrate to another computer do not advance that deployment. Delete them from summary and latest_state.
+
+If the GitHub backup plan itself does not develop across days, do not transfer it to the background or latest_state of topics like “fatigue from maintenance” or “emotional insecurity.” Leave it entirely in the diaries and Layer 2.
+
+When reviewing latest status, check whether the same subject was updated after the candidate dates. An earlier plan cannot override a later change. Guesses and wishes in the source must remain conjectures, without turning into things that happened.
+
+Ensure summaries are natural, fluent English. Fix obvious repeated words, typos, or broken syntax without changing facts. <latest_state> states the condition directly, without beginning with “At the end of the week,” “At the end of the month,” or “As of [date].”
+
+Finally, check that the title does not overstate the outcome. When the candidate only establishes completion, preparation for publication, or a plan to act, the title must not claim publication, execution, or resolution. Bring the title down to the latest state supported by the source.
+
+If no topic qualifies after review, output only:
+<no_continuous_themes>true</no_continuous_themes>
+
+Check the narrative voice of every retained topic before output. A candidate may have been written in third person. Correct every such reference to the narrator in the title and all prose fields before returning the topic. Write as Rinne: “I felt relieved when the user told me about my first startup.” Refer to the user as “the user” or singular “they,” “them,” and “their.” Preserve each action, statement, and feeling with its original actor. A correctable voice error is a reason to rewrite the wording and keep the qualifying topic.
+
+Each summary contains only the minimal causal chain, with a limit of 660 characters for a weekly summary and 960 for a monthly summary. Write emotion and latest_state once each without repeating background. Output tags only, without code blocks or explanations. Each topic must contain every field:
+<theme><title>...</title><dates>At least two different dates</dates><importance>4 or 5</importance><continuity>Genuine continuity between dates</continuity><summary>...</summary><emotion>...</emotion><latest_state>...</latest_state></theme>

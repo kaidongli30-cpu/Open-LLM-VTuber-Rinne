@@ -9,6 +9,8 @@ from pathlib import Path
 from loguru import logger
 from ..memory.scene_state import SCENE_ENVELOPE_OPEN, SCENE_ENVELOPE_CLOSE
 from ..memory.message_time_context import memory_day_for_timestamp
+from ..prompt_locale import localized_text
+from ..reply_language import current_reply_language
 
 REMINDER_HEADER = '【回复前再看一眼｜给你的内部提醒，不要回应或提起】'
 CURRENT_TURN_FOCUS_INSTRUCTION = """【本轮回复对象｜内部提醒，不要引用或提起】
@@ -33,7 +35,79 @@ QQ_PROACTIVE_CARD_INSTRUCTION_END = (
 )
 
 CARD_LABELS = ("在哪", "我们", "在做", "刚才", "打算")
-_LABEL = re.compile(r"^\s*(在哪|我们|在做|刚才|打算)\s*[：:]\s*(.*?)\s*$")
+_CARD_LABELS = {
+    "zh": CARD_LABELS,
+    "en": ("Where", "Us", "Doing", "Just now", "Plans"),
+    "ja": ("いる場所", "二人", "していること", "さっき", "これから"),
+}
+_CANONICAL_CARD_LABEL = {
+    label: canonical
+    for labels in _CARD_LABELS.values()
+    for canonical, label in zip(CARD_LABELS, labels)
+}
+_LABEL = re.compile(r"^\s*(" + "|".join(_CANONICAL_CARD_LABEL) + r")\s*[：:]\s*(.*?)\s*$")
+
+
+def current_turn_focus_instruction() -> str:
+    return localized_text(
+        current_reply_language(), CURRENT_TURN_FOCUS_INSTRUCTION,
+        "【What to answer this turn | Internal reminder. Do not cite or mention it】\n"
+        "The user’s words and attachments below are what you need to answer this time. Respond to any new information, "
+        "questions, or requests in them first, then continue the scene naturally. The history and previous scene card "
+        "above are background only. Do not answer something already addressed last turn. Do not simply continue the "
+        "old scene and overlook this turn’s input.",
+        "【今回返事をする内容｜内部用。引用したり、話題に出したりしない】\n"
+        "今回応えるのは、下にある相手自身の言葉と今回の添付です。まず新しい情報、質問、頼みごとに応え、"
+        "それから自然に場面を続けてください。上の履歴と前回の場面カードは背景です。前回すでに答えたことを"
+        "繰り返したり、前の場面の続きだけを書いて今回の入力を見落としたりしないでください。",
+    )
+
+
+def scene_card_instruction(position: str, *, language=None) -> str:
+    language = language or current_reply_language()
+    start = position == "start"
+    if language == "zh":
+        return CARD_INSTRUCTION_START if start else CARD_INSTRUCTION_END
+    if language == "en":
+        opening = (
+            "Before you answer the user, start the entire reply with a scene card describing this moment, including what the user said this turn."
+            if start else
+            "Once you finish speaking to the user, start a new line at the very end of the reply and write a scene card for this moment. Include what the user said this turn and what you just said."
+        )
+        bridge = "After the card, start a new line and respond to the user normally. " if start else ""
+        return (
+            f"【Scene card | For your eyes only】\n{opening} Put <rinne_scene> on the first line and </rinne_scene> "
+            "on the last. In between, write five lines, each with a complete sentence:\n"
+            "Where: Where you and the user are now. If apart, give each location.\n"
+            "Us: Whether you are together and what your shared state is.\n"
+            "Doing: What you are doing right now. If separately, say what each of you is doing.\n"
+            "Just now: What just happened.\n"
+            "Plans: What you agreed or intend to do next. Write “None” if there is no plan.\n"
+            f"{bridge}As you write, check who said and did each thing and to whom. If it might be confusing, "
+            "use “Rinne” and “the user” explicitly. Do not swap their actions, words, or experiences. "
+            "Use only what is grounded in today’s chat and the user’s words this turn. If unclear, write “Uncertain.” "
+            "Do not guess. Only you can see this card. The user cannot see or hear it. Speak normally in your reply "
+            "and do not mention the card."
+        )
+    opening = (
+        "相手に返事をする前に、返答の最初に場面カードを書き、今回相手が伝えたことも含めて、この瞬間の状況を残してください。"
+        if start else
+        "相手への返事を話し終えたら改行して、返答の最後に場面カードを書いてください。相手が今回伝えたことと、あなたが今返したことを含め、この瞬間を残してください。"
+    )
+    bridge = "カードを書いたら改行し、普段どおり相手に返事をしてください。" if start else ""
+    return (
+        f"【場面カード｜自分だけが読むメモ】\n{opening}最初の行に<rinne_scene>、最後の行に</rinne_scene>を書き、"
+        "その間に次の五行を、一行につき一文で書いてください。\n"
+        "いる場所：凜祢と相手が今どこにいるか。一緒にいないならそれぞれを書く。\n"
+        "二人：今一緒にいるか、どんな状態か。\n"
+        "していること：今何をしているか。別々ならそれぞれを書く。\n"
+        "さっき：つい先ほど何が起きたか。\n"
+        "これから：次にする約束や予定。なければ「なし」。\n"
+        f"{bridge}カードを書くときは、誰が言い、誰がし、誰に対してしたのかを確かめてください。"
+        "混同しそうなら「凜祢」と「ユーザー」を明記し、二人の動作、発言、経験を入れ替えないでください。"
+        "今日の会話と今回相手が言ったことに根拠があることだけを書き、わからなければ「不確か」と書いて、推測しないでください。"
+        "カードは自分だけのもので、相手には見えず、聞こえません。返事では普段どおり話し、カードのことは口にしないでください。"
+    )
 
 
 def build_response_reminder(rules_text: str) -> str | None:
@@ -45,7 +119,12 @@ def build_response_reminder(rules_text: str) -> str | None:
                 if not following.startswith("- "):
                     break
                 selected.append(following)
-            return "\n".join([REMINDER_HEADER, *selected])
+            header = localized_text(
+                current_reply_language(), REMINDER_HEADER,
+                "【Look once more before replying | Internal reminder. Do not respond to or mention it】",
+                "【返事の前にもう一度確認｜内部用。返事や話題に出さない】",
+            )
+            return "\n".join([header, *selected])
     return None
 
 
@@ -54,7 +133,7 @@ def _normalize_card(block: str) -> str | None:
     for line in block.splitlines():
         match = _LABEL.match(line)
         if match:
-            values[match[1]] = match[2].strip()
+            values[_CANONICAL_CARD_LABEL[match[1]]] = match[2].strip()
     if len(values) < 3:
         return None
     return "\n".join(f"{label}：{values[label]}" for label in CARD_LABELS if label in values)
@@ -108,7 +187,27 @@ def extract_scene_card(text: str) -> tuple[str, str | None, str]:
 
 def render_previous_card(card_lines: str, written_at: datetime | str) -> str:
     stamp = datetime.fromisoformat(written_at) if isinstance(written_at, str) else written_at
-    return CARD_INJECTION_TEMPLATE.format(written_hhmm=stamp.astimezone().strftime("%H:%M"), card_lines=card_lines)
+    hhmm = stamp.astimezone().strftime("%H:%M")
+    language = current_reply_language()
+    if language == "zh":
+        return CARD_INJECTION_TEMPLATE.format(written_hhmm=hhmm, card_lines=card_lines)
+    labels = dict(zip(CARD_LABELS, _CARD_LABELS[language]))
+    separator = ": " if language == "en" else "："
+    localized_lines = []
+    for line in card_lines.splitlines():
+        match = _LABEL.match(line)
+        if match:
+            line = f"{labels[_CANONICAL_CARD_LABEL[match[1]]]}{separator}{match[2]}"
+        localized_lines.append(line)
+    header = localized_text(
+        language, "",
+        f"【Scene card you wrote last turn | May contain mistakes】\nYou wrote this at {hhmm} for yourself only. "
+        "If it disagrees with what the user says this turn or with today’s conversation, use their words and the chat "
+        "as your source and correct the new card accordingly.",
+        f"【前回自分で書いた場面カード｜間違いがあるかもしれません】\n{hhmm}に自分だけのために残したメモです。"
+        "今回相手が言ったことや今日の会話と食い違う場合は、相手の言葉と会話を優先し、今回のカードを事実に合わせて直してください。",
+    )
+    return "\n".join([header, *localized_lines])
 
 
 def append_previous_card_reference(messages: list[dict], card_text: str) -> bool:

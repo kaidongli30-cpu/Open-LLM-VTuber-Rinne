@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime
+from functools import partial
 import os
 from pathlib import Path
 import re
@@ -11,6 +12,8 @@ from tempfile import NamedTemporaryFile
 from loguru import logger
 
 from ..official_route.record_storage import process_lock
+from ..prompt_locale import format_memory_date, localized_text
+from ..reply_language import normalize_reply_language
 from .provider_message import refusal_kind, scrub_provider_text
 
 
@@ -52,8 +55,13 @@ RETRY_AT_EVERY_START = frozenset({"balance", "network", "service"})
 TRUNCATED_CODES = ("v2_output_truncated", "provider_output_truncated")
 
 
-def transition_success_text():
-    return "旧的个人背景已经接到新版，以后每天照新规矩整理。"
+def transition_success_text(language="zh"):
+    return localized_text(
+        language,
+        "旧的个人背景已经接到新版，以后每天照新规矩整理。",
+        "The previous personal background was migrated and will now be updated daily using the new format.",
+        "以前の個人背景を新しい形式に移行しました。これからは新しい方式で毎日更新します。",
+    )
 
 
 def _is_connection_failure(code, error_type, status):
@@ -130,9 +138,12 @@ def transition_failure_category(exception):
     return "unknown"
 
 
-def _their_words(message, lead="它的原话"):
+def _their_words(message, lead=None, *, language="zh"):
     words = scrub_provider_text(message, 80)
-    return f"（{lead}：{words}）" if words else ""
+    if not words:
+        return ""
+    lead = lead or localized_text(language, "它的原话", "provider's exact words", "サービスの原文")
+    return localized_text(language, f"（{lead}：{words}）", f" ({lead}: {words})", f"（{lead}：{words}）")
 
 
 def _change_model(source, change):
@@ -147,13 +158,16 @@ def _change_model(source, change):
     return f"把设置文件 conf.yaml 里 layer2_memory_generation 下面的 model 一行{change}"
 
 
-def transition_texts(category, transition="retry", model="", message="", source=""):
+def transition_texts(category, transition="retry", model="", message="", source="", *, language="zh"):
     """What happened and what to do, for the old-to-new personal background step.
 
     Returns ``(reason, action)``. Whether the failure used up a try is part of the
     action, because that is what the reader wants to know next.
     """
 
+    language = normalize_reply_language(language)
+    if language != "zh":
+        return _localized_transition_texts(category, transition, model, message, source, language)
     if transition == "stopped":
         return "个人背景连着 3 次没接上新版，先停下了", "更新到新版后会自动再试"
     saved = "保存后重新打开凛祢就会再试，不算次数"
@@ -227,6 +241,96 @@ def transition_texts(category, transition="retry", model="", message="", source=
     )
 
 
+def _localized_transition_texts(category, transition, model, message, source, language):
+    text = partial(localized_text, language, "")
+    if transition == "stopped":
+        return (
+            text("The personal background could not migrate after three attempts, so migration is paused",
+                 "個人背景の移行は3回続けて完了できなかったため、一時停止しました"),
+            text("Rinne will automatically try again after an app update", "アプリを更新すると自動で再試行します"),
+        )
+    saved = text("Save and reopen Rinne to retry without using an attempt",
+                 "保存して凜祢を開き直すと、試行回数を消費せず再試行します")
+    retry = text("This uses one attempt. Rinne will try again tomorrow",
+                 "今回で1回分を消費しました。明日再試行します")
+    words = _their_words(message, language=language)
+    model = " ".join(str(model or "").split())[:60]
+    models = text("Settings › Models and keys › Advanced › Memory system models",
+                  "設定 › モデルとキー › 詳細 › 記憶システムのモデル")
+    keys = text("Settings › Models and keys", "設定 › モデルとキー")
+
+    def change_model(en_value, ja_value):
+        if source == "custom":
+            return text(f"In {models}, set the personal background model to {en_value}",
+                        f"{models}で、個人背景のモデル名を{ja_value}に変えてください")
+        return text(f"In conf.yaml, set layer2_memory_generation.model to {en_value}",
+                    f"conf.yaml の layer2_memory_generation.model を{ja_value}に変えてください")
+
+    if category == "model_name":
+        reason = (
+            text(f"DeepSeek says it does not have a model called “{model}”",
+                 f"DeepSeek によると「{model}」というモデルはありません")
+            if model else text("DeepSeek says the configured model name is invalid", "DeepSeek が設定されたモデル名を認識できません")
+        )
+        return reason, f"{change_model('deepseek-flash', 'deepseek-flash')}。{saved}" if language == "ja" else f"{change_model('deepseek-flash', 'deepseek-flash')}. {saved}"
+    if category == "key":
+        return (
+            text("DeepSeek does not recognize the configured API key, or no key was set",
+                 "DeepSeek が設定されたAPIキーを認識できないか、キーが未設定です"),
+            text(f"Check the DeepSeek key in {keys}. Also check any key set just for personal background under Memory system models. {saved}",
+                 f"{keys}で DeepSeek のキーを確認してください。記憶システムのモデルで個人背景専用のキーを設定した場合は、そちらも確認してください。{saved}"),
+        )
+    if category == "settings":
+        action = (
+            text(f"In {models}, set the personal background endpoint to DeepSeek or clear that row. {saved}",
+                 f"{models}で、個人背景の接続先を DeepSeek に変更するか、その欄を空にしてください。{saved}")
+            if source == "custom" else
+            text(f"In conf.yaml, set layer2_memory_generation.provider_config_name to deepseek_llm. {saved}",
+                 f"conf.yaml の layer2_memory_generation.provider_config_name を deepseek_llm に変更してください。{saved}")
+        )
+        return text("Personal background currently requires DeepSeek, but another service is configured",
+                    "現在、個人背景には DeepSeek が必要ですが、別のサービスが設定されています"), action
+    if category == "balance":
+        return text("DeepSeek reports an insufficient balance", "DeepSeek の残高が不足しています"), text(
+            "Add credit and reopen Rinne to retry without using an attempt", "残高を追加して凜祢を開き直すと、試行回数を消費せず再試行します")
+    if category == "network":
+        return text("Could not connect to DeepSeek (network or proxy issue)", "DeepSeek に接続できません（ネットワークまたはプロキシの問題）"), text(
+            "Check the network and proxy, then reopen Rinne to retry without using an attempt",
+            "ネットワークとプロキシを確認して凜祢を開き直すと、試行回数を消費せず再試行します")
+    if category == "service":
+        return text("DeepSeek is temporarily busy", "DeepSeek が一時的に混雑しています"), text(
+            "Wait a little and reopen Rinne to retry without using an attempt", "少し待って凜祢を開き直すと、試行回数を消費せず再試行します")
+    if category == "truncated":
+        return text("DeepSeek did not finish writing the result", "DeepSeek が結果を書き切れませんでした"), retry
+    if category == "storage":
+        return text("The personal background file could not be read or saved", "個人背景ファイルの読み込み、または保存に失敗しました"), text(
+            "Check for a full disk or a file in use. Rinne will retry tomorrow without using an attempt",
+            "ディスク容量と、別のプログラムがファイルを使用していないか確認してください。試行回数を消費せず明日再試行します")
+    if category == "diary_missing":
+        return text("No diary was written for that day", "その日の日記が作成されていません"), text(
+            "Once the diary is ready, Rinne will retry tomorrow without using an attempt", "日記ができれば、試行回数を消費せず明日再試行します")
+    if category == "content":
+        return text(f"DeepSeek refused the content to process{words}", f"DeepSeek が整理対象の内容を受け付けませんでした{words}"), retry
+    if category == "too_long":
+        change = change_model("a model that can process longer inputs", "もっと長い内容を読めるモデル")
+        return text(f"The content exceeds this model's input limit{words}", f"整理対象がモデルの入力上限を超えています{words}"), text(
+            f"{change}. {saved}", f"{change}。{saved}")
+    if category == "request":
+        return text(f"DeepSeek refused the request{words}", f"DeepSeek がリクエストを拒否しました{words}"), text(
+            "If the settings are wrong, correct them and reopen Rinne to retry without using an attempt. Otherwise Rinne will retry tomorrow",
+            "設定に誤りがあれば修正して凜祢を開き直してください。試行回数を消費せず再試行します。変更しなくても明日再試行します")
+    if category == "changed":
+        return text("The personal background or diary changed during processing, so the result was discarded",
+                    "整理中に個人背景または日記が変更されたため、今回の結果は採用しませんでした"), retry
+    if category == "rejected":
+        return text("The model's result did not pass validation and was discarded", "モデルの出力が検証を通らなかったため、採用しませんでした"), text(
+            "Rinne will try again tomorrow", "明日再試行します")
+    words = _their_words(message, text("error detail", "エラーの詳細"), language=language)
+    return text(f"An unexpected error interrupted processing{words}", f"整理中に予期しないエラーが発生しました{words}"), text(
+        "This uses one attempt. Rinne will retry tomorrow. See the logs folder for details",
+        "今回で1回分を消費しました。明日再試行します。詳細は logs フォルダーにあります")
+
+
 IMPACTS = {
     "write_diary": "缺少这一天的日记，依赖它的整理需要等一等，聊天不受影响",
     "diary": "暂用已验收日记全文，聊天不受影响",
@@ -243,6 +347,32 @@ TASK_NAMES = {
     "weekly": "周记",
     "monthly": "月记",
 }
+_TASK_LOCALES = {
+    "write_diary": ("Diary writing", "日記の作成"),
+    "diary": ("Recent diary compaction", "最近の日記の圧縮"),
+    "events": ("Event cards", "イベントカード"),
+    "layer2": ("Personal background", "個人背景"),
+    "weekly": ("Weekly memory", "週の記録"),
+    "monthly": ("Monthly memory", "月の記録"),
+}
+_IMPACT_LOCALES = {
+    "write_diary": (
+        "Memory tasks that need this diary will wait. Chat is unaffected.",
+        "この日記が必要な記憶整理は保留します。チャットには影響しません。",
+    ),
+    "diary": ("The approved diary remains in use. Chat is unaffected.", "承認済みの日記全文を引き続き使います。チャットには影響しません。"),
+    "events": ("Existing memories and chat are unaffected.", "既存の記憶とチャットには影響しません。"),
+    "layer2": ("The last valid personal background remains in use. Chat is unaffected.", "直近の有効な個人背景を使い続けます。チャットには影響しません。"),
+    "weekly": ("Existing weekly memories and chat are unaffected.", "既存の週の記録とチャットには影響しません。"),
+    "monthly": ("Existing monthly memories and chat are unaffected.", "既存の月の記録とチャットには影響しません。"),
+}
+
+
+def task_name(kind, language="zh"):
+    return localized_text(
+        language, TASK_NAMES.get(kind, "记忆整理"),
+        *_TASK_LOCALES.get(kind, ("Memory processing", "記憶の整理")),
+    )
 
 
 @dataclass(frozen=True)
@@ -255,7 +385,18 @@ class MemoryFailure:
     # What the reader can do about it, and whether it comes back by itself.
     action: str = ""
 
-    def description(self):
+    def description(self, language="zh"):
+        language = normalize_reply_language(language)
+        if language != "zh":
+            if language == "en":
+                hint = f"See the latest entry in 「{RECORD_NAME}」 in the logs folder."
+                return " ".join(filter(None, (
+                    f"{self.task} could not finish. {self.reason}.",
+                    self.impact, f"{self.action}." if self.action else "", hint,
+                )))
+            hint = f"詳細は logs フォルダーの「{RECORD_NAME}」の先頭にあります。"
+            action = f"{self.action}。" if self.action else ""
+            return f"{self.task}が完了しませんでした。{self.reason}。{self.impact}{action}{hint}"
         action = f"{self.action}。" if self.action else ""
         return f"{self.task}没成：{self.reason}。{self.impact}。{action}{RECORD_HINT}"
 
@@ -311,53 +452,88 @@ def _http_status(raw, source):
     return int(match[1]) if match else None
 
 
-def _failure_reason(kind, code, error_type, status, provider, message=""):
+def _failure_reason(kind, code, error_type, status, provider, message="", *, language="zh"):
     # Older event results did not name the provider; the default was Ollama.
     local_events = kind == "events" and provider in (None, "ollama_llm")
     deepseek = provider == "deepseek_llm" or (provider is None and kind == "layer2")
     service = "DeepSeek " if deepseek else "模型服务"
     connection_target = " DeepSeek" if deepseek else "模型服务"
-    local = "本机的写卡模型（Ollama）没开，或者显卡正被占着"
+    text = partial(localized_text, language)
+    en_service = "DeepSeek" if deepseek else "The model service"
+    ja_service = "DeepSeek" if deepseek else "モデルサービス"
+    local = text(
+        "本机的写卡模型（Ollama）没开，或者显卡正被占着",
+        "Local Ollama is not running, or the GPU is busy",
+        "ローカルの Ollama が起動していないか、GPU が使用中です",
+    )
     if code == "online_event_writer_unavailable":
-        return "在线写手配置已不可用"
+        return text("在线写手配置已不可用", "The online event writer configuration is unavailable",
+                    "オンラインのイベントカード作成モデルの設定が利用できません")
     if status in (401, 403) or code in {"api_key_missing", "missing_openai_api_key"}:
-        return f"{service}的钥匙不对或没有配置"
+        return text(f"{service}的钥匙不对或没有配置", f"{en_service} API key is missing or invalid",
+                    f"{ja_service} のAPIキーが未設定か無効です")
     if status == 402:
-        return f"{service}的余额不够了"
+        return text(f"{service}的余额不够了", f"{en_service} account has insufficient credit",
+                    f"{ja_service} の残高が不足しています")
     if status == 429 or (isinstance(status, int) and 500 <= status <= 599):
-        return local if local_events else f"{service}那边太忙或出错了"
+        return local if local_events else text(f"{service}那边太忙或出错了", f"{en_service} is busy or returned an error",
+                                                f"{ja_service} が混雑しているか、エラーが発生しました")
     if _is_connection_failure(code, error_type, status):
-        return (
-            local if local_events else f"连不上{connection_target}（网络或代理的问题）"
+        return local if local_events else text(
+            f"连不上{connection_target}（网络或代理的问题）",
+            f"Could not connect to {en_service if deepseek else 'the model service'} (network or proxy issue)",
+            f"{ja_service} に接続できません（ネットワークまたはプロキシの問題）",
         )
     if code in {"diary_missing", "diary_missing_or_empty"}:
-        return "那天的日记没写出来"
+        return text("那天的日记没写出来", "No diary was written for that day", "その日の日記が作成されていません")
     # The model wrote part of an answer and stopped at its output limit.
     if not local_events and code.startswith(TRUNCATED_CODES):
-        return f"{service}这次没把结果写完整，下次开机会自己再试"
+        return text(f"{service}这次没把结果写完整，下次开机会自己再试",
+                    f"{en_service} did not finish writing the result. Rinne will retry on the next start",
+                    f"{ja_service} が結果を書き切れませんでした。次回起動時に再試行します")
     if not local_events and (status in _REFUSED or status == 413):
-        words = _their_words(message)
+        words = _their_words(message, language=language)
         kind_of_refusal = "too_long" if status == 413 else refusal_kind(status, message)
         if kind_of_refusal == "model_name":
-            return (
+            return text(
                 f"{service}说设置里写的模型名不对{words}，"
-                f"到{MODEL_SETTINGS}里检查这一项用的模型名称，改成它支持的，下次开机会自己再试"
+                f"到{MODEL_SETTINGS}里检查这一项用的模型名称，改成它支持的，下次开机会自己再试",
+                f"{en_service} did not recognize the configured model name{words}. "
+                "Choose a supported model in Settings › Models and keys › Advanced › Memory system models. Rinne will retry on the next start",
+                f"{ja_service} が設定されたモデル名を認識できませんでした{words}。"
+                "設定 › モデルとキー › 詳細 › 記憶システムのモデルで対応モデルを指定してください。次回起動時に再試行します",
             )
         if kind_of_refusal == "content":
-            return f"{service}拒收了要整理的内容{words}，下次开机会再试"
+            return text(f"{service}拒收了要整理的内容{words}，下次开机会再试",
+                        f"{en_service} refused the content{words}. Rinne will retry on the next start",
+                        f"{ja_service} が整理対象の内容を受け付けませんでした{words}。次回起動時に再試行します")
         if kind_of_refusal == "too_long":
-            return (
+            return text(
                 f"要整理的内容超过了模型一次能读的长度{words}，"
-                f"换一个能读更长内容的模型后，下次开机会自己再试"
+                f"换一个能读更长内容的模型后，下次开机会自己再试",
+                f"The content exceeds the model's input limit{words}. Choose a model that can process longer inputs. Rinne will retry on the next start",
+                f"整理対象がモデルの入力上限を超えています{words}。もっと長い内容を読めるモデルに変更してください。次回起動時に再試行します",
             )
-        return f"{service}拒绝了这次请求{words}，如果是设置写错了，改好后下次开机会自己再试"
-    words = _their_words(message, "错误提示")
+        return text(f"{service}拒绝了这次请求{words}，如果是设置写错了，改好后下次开机会自己再试",
+                    f"{en_service} refused the request{words}. Correct any settings errors and Rinne will retry on the next start",
+                    f"{ja_service} がリクエストを拒否しました{words}。設定に誤りがあれば修正してください。次回起動時に再試行します")
+    words = _their_words(message, text("错误提示", "error detail", "エラーの詳細"), language=language)
     if words and not local_events:
-        return f"{service}回了没处理过的话{words}，这次没能完成，下次开机会自己再试"
-    return UNKNOWN
+        return text(f"{service}回了没处理过的话{words}，这次没能完成，下次开机会自己再试",
+                    f"{en_service} returned an unexpected response{words}. Rinne will retry on the next start",
+                    f"{ja_service} から想定外の応答がありました{words}。次回起動時に再試行します")
+    return _unknown_reason(language)
 
 
-def _translate(kind, result, exception):
+def _unknown_reason(language):
+    return localized_text(
+        language, UNKNOWN,
+        "An unexpected error interrupted processing. Rinne will retry on the next start (details are in the logs folder)",
+        "整理中に予期しないエラーが発生しました。次回起動時に再試行します（詳細は logs フォルダーにあります）",
+    )
+
+
+def _translate(kind, result, exception, language="zh"):
     source = getattr(exception, "memory_model_error", None) or exception
     error_type = (
         type(source).__name__
@@ -387,7 +563,7 @@ def _translate(kind, result, exception):
     message = provider_words(exception) or scrub_provider_text(
         result.get("provider_message") or ""
     )
-    reason = _failure_reason(kind, code, error_type, status, provider, message)
+    reason = _failure_reason(kind, code, error_type, status, provider, message, language=language)
     action = ""
     if code in {"diary_missing", "diary_missing_or_empty"} and kind != "write_diary":
         step = "读日记"
@@ -398,19 +574,24 @@ def _translate(kind, result, exception):
         "post_publication_verification_failed",
     }:
         step = "发布个人背景"
-    impact = IMPACTS[kind]
+    text = partial(localized_text, language)
+    impact = text(IMPACTS[kind], *_IMPACT_LOCALES[kind])
     if kind == "layer2" and (
         result.get("bootstrap") is True or getattr(exception, "layer2_bootstrap", False)
     ):
-        impact = "还没有个人背景，聊天不受影响"
+        impact = text("还没有个人背景，聊天不受影响", "No personal background is available yet. Chat is unaffected.",
+                      "個人背景はまだありません。チャットには影響しません。")
     if kind == "layer2" and result.get("previous_date"):
         try:
             previous = date.fromisoformat(result["previous_date"])
         except (TypeError, ValueError):
             pass
         else:
-            impact = (
-                f"凛祢现在读的还是 {_short_day(previous)} 那份个人背景，聊天不受影响"
+            display_day = format_memory_date(previous, language)
+            impact = text(
+                f"凛祢现在读的还是 {_short_day(previous)} 那份个人背景，聊天不受影响",
+                f"Rinne is still using the personal background from {display_day}. Chat is unaffected.",
+                f"凜祢は引き続き{display_day}の個人背景を使います。チャットには影響しません。",
             )
     transition = result.get("v1_transition") or getattr(
         exception, "v1_transition", None
@@ -429,26 +610,33 @@ def _translate(kind, result, exception):
             detail("model") or "",
             detail("message") or message,
             detail("source") or "",
+            language=language,
         )
-        impact = f"凛祢继续读{READER_NAME}的旧个人背景，聊天不受影响"
-    return MemoryFailure(TASK_NAMES[kind], step, reason, impact, code, action)
+        impact = text(f"凛祢继续读{READER_NAME}的旧个人背景，聊天不受影响",
+                      f"Rinne is still using the previous personal background ({READER_NAME}). Chat is unaffected.",
+                      f"凜祢は引き続き以前の個人背景（{READER_NAME}）を使います。チャットには影響しません。")
+    return MemoryFailure(task_name(kind, language), step, reason, impact, code, action)
 
 
-def translate_failure(kind, result=None, exception=None):
+def translate_failure(kind, result=None, exception=None, *, language="zh"):
     """An old result with only error/error_type works as well as a new one."""
     try:
         return _translate(
             kind,
             result if result is not None else {"error": "worker_result_missing"},
             exception,
+            language,
         )
     except Exception:
         logger.error("[记忆整理] 翻译失败原因时出错")
         return MemoryFailure(
-            TASK_NAMES.get(kind, "记忆整理"),
+            task_name(kind, language),
             DEFAULT_STEPS.get(kind, "记忆整理"),
-            UNKNOWN,
-            IMPACTS.get(kind, "聊天不受影响"),
+            _unknown_reason(language),
+            localized_text(
+                language, IMPACTS.get(kind, "聊天不受影响"),
+                *_IMPACT_LOCALES.get(kind, ("Chat is unaffected.", "チャットには影響しません。")),
+            ),
             "unknown_error",
         )
 
@@ -503,6 +691,48 @@ STATUS_TEXT = {
     "failed": "没完成",
 }
 FAILED_TEXT = {"write_diary": "没写出来", "layer2": "没更新"}
+_STATUS_LOCALES = {
+    "done": ("Ready", "完了"),
+    "pending": ("In progress", "整理中"),
+    "skipped": ("Nothing to do today", "今日は作業不要です"),
+    "failed": ("Incomplete", "未完了"),
+}
+_STEP_TEXT_LOCALES = {
+    "在检查日记": ("Checking the diary", "日記を確認しています"),
+    "日记已写好": ("Diary ready", "日記ができました"),
+    "首次开机前的日子不用写": ("Days before the first start do not need a diary", "初回起動より前の日の日記は作成不要です"),
+    "日记已写好，等你批准": ("The diary is ready for approval", "日記ができました。承認を待っています"),
+    "写好了，你批准了": ("Diary written and approved", "日記の作成と承認が完了しました"),
+    "已有你批准的日记": ("An approved diary is already available", "承認済みの日記があります"),
+    "已使用你手改的日记": ("Using your edited diary", "編集済みの日記を使います"),
+    "已有事件卡": ("Event cards are already available", "イベントカードは作成済みです"),
+    "已接纳手改的事件卡": ("Accepted your edited event cards", "編集済みのイベントカードを受け付けました"),
+    "事件卡整理已关闭": ("Event card processing is disabled", "イベントカードの整理は無効です"),
+    "个人背景更新已关闭": ("Personal background updates are disabled", "個人背景の更新は無効です"),
+    "已是最新版本": ("Already up to date", "最新の状態です"),
+    "已有个人背景；日记后来改过，个人背景没有跟着重写": (
+        "The personal background is available. A later diary edit did not trigger an update",
+        "個人背景は作成済みです。その後の日記の編集による更新は行っていません",
+    ),
+    "没写出来": ("Diary could not be written", "日記を作成できませんでした"),
+    "没更新": ("Update did not finish", "更新できませんでした"),
+    "写好了": ("Ready", "作成できました"),
+    "等周记写完再写": ("Waiting for the weekly memory to finish", "週の記録の作成完了を待っています"),
+    "正在后台写，不耽误聊天": ("Writing in the background. You can keep chatting.", "バックグラウンドで作成中です。そのまま会話できます。"),
+    "这次没写成，明天开机再试；已有的周记、日记照常能用": (
+        "This attempt failed. We'll retry on the next startup tomorrow. Existing weekly memories and diaries stay available.",
+        "今回は作成できませんでした。明日の起動時に再試行します。既存の週の記録や日記は引き続き使えます。",
+    ),
+    "做好了": ("Ready", "完了"),
+    "已有可用版本": ("A usable version is already available", "利用できる版があります"),
+    "另一个后台任务正在整理": ("Another background task is processing this", "別のバックグラウンドタスクが整理中です"),
+    "已暂停，等空闲后再整理": ("Paused until idle", "一時停止中です。空き時間に再開します"),
+    "暂无可写入个人背景的内容，下次会再检查": (
+        "There is nothing to add to the personal background yet. Rinne will check again next time",
+        "個人背景に追加する内容はまだありません。次回また確認します",
+    ),
+    "这次不用整理": ("Nothing to process this time", "今回は整理不要です"),
+}
 
 
 @dataclass(frozen=True)
@@ -511,10 +741,27 @@ class StepStatus:
     text: str = ""
     failure: MemoryFailure | None = None
     record_note: str = ""
+    display_failures: dict[str, MemoryFailure] | None = None
 
 
 def _short_day(day):
     return f"{day.month}月{day.day}日"
+
+
+def _ui_step_text(text, status, language):
+    if not text:
+        return status
+    if language == "zh":
+        return text
+    if text in _STEP_TEXT_LOCALES:
+        return localized_text(language, text, *_STEP_TEXT_LOCALES[text])
+    if text == transition_success_text():
+        return transition_success_text(language)
+    match = re.fullmatch(r"写好了，(\d{2}:\d{2}) 你批准了", text)
+    if match:
+        clock = match[1]
+        return localized_text(language, text, f"Diary written and approved at {clock}", f"日記ができ、{clock}に承認されました")
+    return status
 
 
 class MemoryStatusReport:
@@ -527,6 +774,43 @@ class MemoryStatusReport:
         self.steps: dict[tuple[date, str], StepStatus] = {}
         self._hint_backfill_progress = ""
         self._saved_section = None
+
+    def ui_payload(self, language="zh"):
+        """Render startup status separately from the durable Chinese log."""
+        language = normalize_reply_language(language)
+        entries = tuple(self.steps.items())
+        failed = sum(value.state == "failed" for _, value in entries)
+        if failed:
+            summary = localized_text(
+                language, f"有 {failed} 步没成",
+                f"Steps that did not finish: {failed}", f"完了しなかった手順：{failed}件",
+            )
+        elif any(value.state == "pending" for _, value in entries):
+            summary = localized_text(language, "还有步骤在整理或等待",
+                                     "Some steps are in progress or waiting", "整理中または待機中の手順があります")
+        else:
+            summary = localized_text(language, "都整理好了", "Memory processing is complete", "記憶の整理が完了しました")
+        steps = []
+        for (day, kind), value in entries:
+            status = localized_text(language, STATUS_TEXT[value.state], *_STATUS_LOCALES[value.state])
+            message = _ui_step_text(value.text, status, language)
+            row = {
+                "kind": kind,
+                "memory_day": day.isoformat(),
+                "label": task_name(kind, language),
+                "status": value.state,
+                "message": message,
+            }
+            failure = value.failure if language == "zh" else (value.display_failures or {}).get(language)
+            if failure is not None:
+                row["description"] = failure.description(language)
+            steps.append(row)
+        return {
+            "memory_day": self.day.isoformat(),
+            "date_label": format_memory_date(self.day, language),
+            "message": summary,
+            "steps": steps,
+        }
 
     @staticmethod
     def _row(prefix, value):
@@ -652,7 +936,8 @@ def start_report(started_at: datetime, memory_day: date):
 
 
 def record_step(
-    report, kind, state, text="", *, memory_day=None, failure=None, record_note=""
+    report, kind, state, text="", *, memory_day=None, failure=None, record_note="",
+    display_failures=None,
 ):
     if report is None:
         return
@@ -664,7 +949,7 @@ def record_step(
         )
         with process_lock(report.path.with_name(".memory-status.lock")):
             report.steps[day or report.day, kind] = StepStatus(
-                state, text, failure, record_note
+                state, text, failure, record_note, display_failures
             )
             report._write()
     except Exception:
@@ -708,6 +993,10 @@ def report_failure(report, kind, result=None, *, exception=None, memory_day=None
             FAILED_TEXT.get(kind, ""),
             memory_day=memory_day,
             failure=failure,
+            display_failures={
+                language: translate_failure(kind, result, exception, language=language)
+                for language in ("en", "ja")
+            } if report is not None else None,
         )
         return failure.description()
     except Exception:

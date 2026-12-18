@@ -18,6 +18,7 @@ from loguru import logger
 
 from ..file_library import get_library_root
 from ..data_paths import config_path
+from ..reply_language import normalize_reply_language, reply_language_from_conf
 from .catalog import Catalog, file_id, machine_name, stamp
 from .config import MediaNamingConfig
 from .ledger import (
@@ -179,12 +180,16 @@ class NamingWorker:
         work_root=None,
         ready=None,
         day_call=None,
+        language=None,
     ):
         self.root = Path(root).resolve()
         self.config = config or MediaNamingConfig()
         self.history_roots = [Path(p) for p in history_roots]
         self.catalog = Catalog(self.root, self.history_roots)
         self.day_call = day_call or self._day_call
+        self.language = (
+            normalize_reply_language(language) if language is not None else None
+        )
         self.gate = gate or ActivityGate(
             self.root, self.config.conversation_quiet_seconds
         )
@@ -258,6 +263,7 @@ class NamingWorker:
             api_url=self.config.api_url,
             on_request=requested,
             version=self.config.version,
+            language=self.language or reply_language_from_conf(),
         )
 
     async def name_candidate(self, candidate):
@@ -319,8 +325,11 @@ class NamingWorker:
         from .v57_context import prepare_day, name_day
 
         date = datetime.fromtimestamp(candidate.sent_at).date()
+        language = self.language or reply_language_from_conf()
         saved = [
-            r for r in read_day_activity(self.root) if r.get("date") == date.isoformat()
+            r
+            for r in read_day_activity(self.root)
+            if r.get("date") == date.isoformat() and r.get("language", "zh") == language
         ]
         accepted = [r for r in saved if r.get("check") == "ok" and r.get("activity")]
         if accepted:
@@ -341,14 +350,20 @@ class NamingWorker:
         photos.append({"path": candidate.relative_path, "sent_at": candidate.sent_at})
         pictures[candidate.relative_path] = picture
         data = await asyncio.to_thread(
-            prepare_day, date, photos, pictures, self.history_roots
+            prepare_day, date, photos, pictures, self.history_roots, language=language
         )
         digest = hashlib.sha256(data["prompt"].encode("utf-8")).hexdigest()
         if saved and saved[-1].get("prompt_sha256") == digest:
             return saved[-1]
         result = await self._monitored(
             name_day(
-                date, photos, pictures, self.history_roots, self.day_call, prepared=data
+                date,
+                photos,
+                pictures,
+                self.history_roots,
+                self.day_call,
+                prepared=data,
+                language=language,
             )
         )
         check = result["check"]
@@ -368,6 +383,8 @@ class NamingWorker:
             model=self.config.model,
             version="v57",
         )
+        if language != "zh":
+            result["language"] = language
         append_day_activity(self.root, result)
         return result
 
@@ -420,7 +437,11 @@ class NamingWorker:
                         else {}
                     )
                     picture = name
-                    name, activity = compose_reason(picture, day.get("activity", ""))
+                    name, activity = compose_reason(
+                        picture,
+                        day.get("activity", ""),
+                        language=day.get("language", "zh"),
+                    )
                     extra = dict(
                         picture=picture,
                         activity=activity,

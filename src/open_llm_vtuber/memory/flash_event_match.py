@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .child_event_card import HEADER_LABELS
+
 import math
 import re
 import unicodedata
@@ -182,7 +184,7 @@ class EventMatchIndex:
     def add(self, card: EventCard) -> None:
         body = " ".join(
             line for line in card.body.splitlines()
-            if not line.startswith(("事件名称：", "时间：", "景："))
+            if not line.startswith(HEADER_LABELS)
         )
         title = frozenset(_terms(normalized(card.title), self.excluded, self.language))
         self.titles[card] = title

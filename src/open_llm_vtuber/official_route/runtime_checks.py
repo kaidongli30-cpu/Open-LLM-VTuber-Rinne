@@ -10,12 +10,14 @@ from pathlib import Path
 from time import monotonic
 import threading
 
+from ..reply_language import current_reply_language
 from .content_check import (
     CHECK_SYSTEM,
     LABELS,
     CheckBudgetExceeded,
     CheckRecord,
     ContentChecker,
+    content_check_prompt,
     fingerprint,
     normalized_lines,
 )
@@ -38,8 +40,10 @@ from .rulings import CacheAliases, HumanRulings, RANK, canonical_kind, valid_sha
 from .record_storage import JsonlTail, append_row
 from .approved_memory import ApprovedMemoryView
 from .memory_checks import MemoryChecks, MEMORY_KINDS
-from .memory_projection import MEMORY_PROJECTION_PROMPT
-from .second_pass import SECOND_PASS_PROMPT, SECOND_PASS_PROMPT_SHA256, sentence_units
+from .memory_projection import MEMORY_PROJECTION_PROMPT, memory_projection_prompt
+from .second_pass import (
+    SECOND_PASS_PROMPT, SECOND_PASS_PROMPT_SHA256, second_pass_prompt, sentence_units,
+)
 
 _MODEL_SLOTS = threading.BoundedSemaphore(2)
 
@@ -83,6 +87,27 @@ class _SinglePass(ContentChecker):
                 self.version += ":memory:" + fingerprint(system_prompt)
             self._record_reader = JsonlTail(self.record_path)
             self._refresh_records()
+
+    def _provider_system_prompt(self):
+        # The localized text implements the same policy as the canonical
+        # prompt. Cache identity, recovery and validation use the canonical one.
+        language = current_reply_language()
+        canonical = self.system_prompt or (
+            SECOND_PASS_PROMPT if self.second else CHECK_SYSTEM
+        )
+        if language == "zh":
+            return canonical
+        if canonical == CHECK_SYSTEM:
+            return content_check_prompt(language)
+        if canonical == SECOND_PASS_PROMPT:
+            return second_pass_prompt(language)
+        if canonical == MEMORY_PROJECTION_PROMPT:
+            return memory_projection_prompt(language)
+        from .explicit_safety import EXPLICIT_SAFETY_PROMPT, explicit_safety_prompt
+
+        if canonical == EXPLICIT_SAFETY_PROMPT:
+            return explicit_safety_prompt(language)
+        return canonical
 
     async def _classify_split(self, items, kind):
         muted = [
@@ -215,8 +240,7 @@ class _SinglePass(ContentChecker):
                             ),
                         )
                     ],
-                    self.system_prompt
-                    or (SECOND_PASS_PROMPT if self.second else CHECK_SYSTEM),
+                    self._provider_system_prompt(),
                 )
                 async for event in stream:
                     if isinstance(event, str):

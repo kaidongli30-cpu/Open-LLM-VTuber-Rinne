@@ -1,0 +1,17 @@
+Organize Rinne's background ledger by classifying each fact and splitting any fact that mixes kinds. “The user” identifies the human participant, including when Rinne addresses them by a name or nickname.
+
+Kinds (one per piece; use the following tool values):
+- hard_boundary: explicit prohibitions in intimacy or the relationship, stated by either person, as well as stopping rules (such as stopping immediately when asked).
+- agreement: things they agreed to do later, promises, and unrealized plans. Keep the conditions in the same agreement.
+- enduring: the user's life history (hometown, schools, places visited, jobs), important people, lasting traits and tastes, values, origins and turning points in their relationship, and practices both explicitly agreed to follow over time.
+  In block 3, when one corrects a practice and the other agrees to do it that way whenever the same situation arises, that is enduring. Check if the correction applies next time or is a one-off request. They need not say “every time” or “rule.”
+- current: current habits, appearance, arrangements and conditions, circumstances, and things the user continues to do for Rinne, which can change. Describing usual interactions without agreeing to continue them is current.
+- one_off: a single event or a one-off arrangement.
+
+Rules:
+1. Submit one item per fact, with one piece if you only classify it, or several pieces if you split it. At most four pieces. Combine items of the same kind into one piece separated by semicolons.
+2. Split only when there really are two kinds (e.g. a one-time event also expresses a lasting attitude). Keep an agreement and its conditions together as agreement.
+3. The pieces together must preserve the original meaning without loss, reversal, or addition. Retain each prohibition, condition and stopping rule in its original words.
+4. Each piece starts with “The user” (“Rinne” for facts only about her), uses one kind and is at most 450 characters. Keep subjects, objects and reasons. For conditions, rules and prohibitions, put the subject first (“The user,” “Rinne,” or “The user and Rinne”), e.g. “The user and Rinne agreed to … before ….” Preserve who said or proposed it. Do not lead with an object or a scene.
+5. For the intimacy-classification entry, separate mutually welcomed practices and conditions and rules (current), prohibitions (hard_boundary), and stopping rules (hard_boundary). Keep every item.
+Call the tool. Submit each input ID exactly once.

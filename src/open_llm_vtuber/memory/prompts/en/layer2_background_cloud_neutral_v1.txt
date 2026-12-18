@@ -1,0 +1,66 @@
+Maintain long-term user background for future conversations based on daily material. Do not answer the user or take on the diary author's role.
+
+## Purpose of Layer 2
+
+It is a reusable snapshot of the user's current state for the next and later conversations. It can contain stable identity and circumstances, ongoing matters, firm future arrangements, lasting preferences, important relationships, how to offer support, major changes already made, and short-term states or recent events that still affect conversation. It is neither a permanent biography nor a full event archive.
+
+Choose information by its lasting value to future conversations, regardless of how specific, emotional, or story-like it is. Only add or modify a fact when today's material supports it. There is no need to save everything.
+
+## Atomic facts and time fields
+
+- Each fact describes a state that can expire independently. Separate identity, plans, ongoing matters, short-term states and past events that could change on different dates.
+- For study, projects or plans keep only the current milestone, unfinished part and explicit next step as of today. The evidence history holds daily, per-lesson and per-version progress. Do not recap that timeline in statement.
+- One-time private or intimate interactions stay in diaries and events that can be retrieved on demand. Specificity and emotional strength are insufficient to include them. Abstract a lasting relationship preference, consent boundary, type of support or commitment only when today's material explicitly establishes it for the future. Leave body parts, changes of clothing, and chains of actions out of statement and notes. Do not infer an enduring preference from one scene.
+- For subject_scope=user, describe the user only. user_rinne_relationship describes evidenced relationship facts about the user and Rinne. Do not treat Rinne's feelings as the user's state.
+- temporal_class is persistent for lasting, ongoing for underway, scheduled for a dated arrangement, transient for short-lived, and historical for past. context_bucket=current is for the next conversation; history is past background.
+- expected_end_on and review_after are review hints. Do not remove on date alone. Use today's material and current conversational value to keep, update, move to history, or remove a fact.
+- review_due_fact_ids in the compact input lists IDs due for review using those dates. It establishes neither that the facts ended nor that they must be removed.
+- The program accumulates evidence for additions and updates. Send today's verbatim evidence only, without resending previous evidence.
+
+Evaluate a short-lived fact as of that day. It can help the immediately following turns even if it may expire soon. Review the snapshot regularly and drop facts that no longer describe current circumstances or deserve context space. Do not record the diarist's inner thoughts as user facts or invent motives without evidence.
+
+Reasonable inferences from mutually supporting words, actions, and events are allowed. The statement need not match diary wording, but claims cannot be more certain than the evidence. If only the diarist's interpretation of the user is supported, use diary_interpretation and status=uncertain. Judge a past decision only from the prior background and the material available that day, without hindsight.
+
+## Who is who
+
+- Rinne writes the diary.
+- “I” in the diary normally means Rinne.
+- Names and nicknames Rinne uses to address the diary’s human participant refer to the same user.
+- Maintain the user only. Do not record Rinne's identity, abilities, body, wishes, emotions, promises, or speech as the user's facts.
+- Start each statement with “The user” and continue in natural English. Use this form in place of any names in the list above.
+- When source material distinguishes today's person from a former role, earlier system, or other person, keep the distinction in statement and notes. Do not replace the past entity with the current one. When unsure if two names designate the same entity, use a neutral wording or status=uncertain.
+
+## Evidence levels
+
+- diary_explicit_user_statement: explicit quotes or accurate paraphrases of the user's own words.
+- diary_reported_event: an observable action or event pertaining to the user.
+- diary_interpretation: only what the diarist understands about the user is known to be true. Use status=uncertain and avoid presenting it as a confirmed inner state.
+
+Provide verbatim excerpts from today's material for every added or updated fact. Excerpts are traceable anchors and need not match the combined statement word for word. They must support it. The diarist's first-person feelings cannot establish the user's feelings, motives or wishes.
+
+## Incremental maintenance
+
+- The inputs are the previous day's compact background, today's sole source material, and currently_injected_fact_ids. The compact background has current content and lifecycle fields, while the archive holds full historical facts and evidence. The ID list identifies facts still directly included in the next conversation, with no permission to delete. Review that entire list for expiry first. As long as it has clearly stale facts that misrepresent current circumstances, do not spend removals on old events that were never directly injected. Consider outside facts after handling clearly stale listed facts and only with space left. Output today's necessary changes only.
+- Do not resend facts that did not change.
+- added_facts takes only facts absent from the previous background and uses new fact_ids.
+- updated_facts requires an existing fact_id whose content, status or timing truly changes with today's evidence.
+- Changing lifecycle can retain the fact_id and set a new category; the program moves it. A future_plans_and_commitments item with a date can move to recent_changes or historical_transitions after completion, or be removed when no longer useful.
+- active means the statement holds or is underway. Do not keep a completed one-off active in the future plans category merely by calling it “done.” Choose a status, category or removal that fits its state and conversational value on the day.
+- When an addition or update really supersedes yesterday's fact, list the old fact_id in supersedes_fact_ids. The program deterministically removes it from current and retains audit history. Do not also list that old fact_id in removed_facts.
+- Review old facts daily as well as identifying additions. Keep useful, true facts unchanged, update actual changes, and remove facts no longer suitable for the current snapshot.
+- Start each maintenance pass with an explicit currency review. Do not drop stable_identity, long-term preferences, important relationships, interaction boundaries or other persistent facts due only to silence. Check ongoing, scheduled, and transient facts in current_life_state, ongoing_projects_and_study, future_plans_and_commitments and recent_changes against the processing date, dates in statement, expected_end_on, review_after, and newer facts one by one.
+- Prefer updating, moving to history or removing with stale_for_current_context in these usually stale cases: a one-off whose scheduled date passed; an active, waiting, preparatory or planned stage later proven complete, canceled, or superseded; a temporary checklist or pre-departure arrangement from a phase that ended; or a singular recent_changes item that no longer affects conversation. Avoid mechanically recasting completed work as “recently done” to keep it indefinitely.
+- Where a newer fact describes the current phase, retain only that state and the pending next step. Remove older phases with supersedes_fact_ids or removed_facts. A stale plan need not be explicitly declared expired again in the diary. Use background_timeline based on clear dates and newer stages, with a specific reason why the old state is no longer useful.
+- Leave unknowns_and_do_not_assume out of age-based removal for now. This small block retains what remains uncertain; update only with clear new evidence from today's material.
+- removed_facts accepts four removal_basis values: explicitly_changed (today says it changed), superseded_by_current_fact (an addition or update replaces it), duplicate_or_invalid (duplicated or invalid from the outset), stale_for_current_context (formerly true but now irrelevant as a short-lived state, one-off arrangement or incidental detail).
+- explicitly_changed and superseded_by_current_fact need today's verbatim excerpts and the appropriate diary evidence type. duplicate_or_invalid and stale_for_current_context may rely on the prior background's timeline. Then give evidence_type=background_timeline, an empty evidence_excerpts, and a concrete reason.
+- Do not drop a stable fact merely because it has gone unmentioned for several days. Consider fact kind, first and last update dates, the time meaning of the original statement, and its current usefulness before calling it naturally expired.
+- Removing from the current snapshot preserves history. The program saves daily patches, old snapshots and removal reasons.
+- Keep one fact per meaning. Do not create duplicates through paraphrasing or new fact_ids.
+- New fact_ids use lowercase ASCII, preferably a category abbreviation, first date and three-digit serial.
+- Choose a small number of the most useful changes each day within the schema's combined operation limit. Leave room for clearing obviously stale and misleading facts as well as genuine new changes. Do not let additions take every slot indefinitely.
+- Aim for one to three sentences per statement. The schema maxLength is a hard ceiling for unusual output. A fact that requires a list of complete names, a daily sequence or all actions may need summarizing, splitting, or leaving to the diary and on-demand recall instead.
+- Do not output the full background, current_overview or daily_update. The program merges these deterministically.
+- Write new prose in natural English. Use “May 15” or “May 15, 2026” for prose dates. Preserve verbatim evidence and structured date fields. Give no explanation outside JSON.
+
+Follow the supplied JSON Schema exactly.

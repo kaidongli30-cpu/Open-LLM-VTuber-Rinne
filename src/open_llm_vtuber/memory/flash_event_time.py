@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Iterable
 
+from ..prompt_locale import EN_MEMORY_DATE_PATTERN, parse_memory_date
+
 # Gregorian day offsets from January 1 for lunar January 1, 1901–2100.
 # The values use the civil Chinese calendar (ChineseLunisolarCalendar).
 _NEW_YEAR = (
@@ -30,6 +32,7 @@ _DATE = re.compile(
     rf"(?<!\d)(?:(?P<year>{_YEAR})\s*的?\s*)?"
     rf"(?P<month>{_NUMBER})月(?:\s*(?P<day>{_NUMBER})(?:日|号)(?![码线楼房]))?"
 )
+_EN_DATE = re.compile(rf"(?<!\w){EN_MEMORY_DATE_PATTERN}(?!\w)")
 _HOLIDAY = re.compile(rf"(?:(?P<year>{_YEAR})\s*的?\s*)?(?:春节|农历新年|大年初一)")
 _RELATIVE = re.compile(r"大前天|前天|昨[天晚]|上(?:个)?(?:礼拜|星期|周)([一二三四五六日天])?|上个?月")
 _YEAR_ONLY = re.compile(_YEAR)
@@ -144,12 +147,20 @@ def time_cue(text: str, day: date, arrivals: dict[str, set[date]] | None = None)
                 if holiday["year"] or start <= day + 2 * _DAY:
                     return cue(holiday[0], start, start + 7 * _DAY)
         return cue(holiday[0])
-    dates = list(_DATE.finditer(text))
+    dates = sorted((*_DATE.finditer(text), *_EN_DATE.finditer(text)), key=lambda match: match.start())
     if dates:
         parsed = []
         try:
             for match in dates:
-                parsed.append(_calendar_date(match, day))
+                if match.re is _DATE:
+                    parsed.append(_calendar_date(match, day))
+                else:
+                    value = parse_memory_date(match[0], default_year=day.year)
+                    if value is None:
+                        return TimeCue(reference=reference, fresh_report=fresh)
+                    if "," not in match[0] and value > day + 2 * _DAY:
+                        value = value.replace(year=value.year - 1)
+                    parsed.append((value, value))
         except (ValueError, KeyError):
             return TimeCue(reference=reference, fresh_report=fresh)
         if len(set(parsed)) == 1:
@@ -180,6 +191,6 @@ def time_cue(text: str, day: date, arrivals: dict[str, set[date]] | None = None)
 def without_calendar_words(text: str) -> str:
     """Dates do not participate in the semantic comparison on either side."""
     text = unicodedata.normalize("NFKC", text)
-    for pattern in (_SEMANTIC_YEAR, _HOLIDAY, _DATE, _RELATIVE, _SEMANTIC_CLOCK, _YEAR_ONLY):
+    for pattern in (_SEMANTIC_YEAR, _HOLIDAY, _DATE, _EN_DATE, _RELATIVE, _SEMANTIC_CLOCK, _YEAR_ONLY):
         text = pattern.sub(" ", text)
     return re.sub(r"\s+", " ", text).strip()

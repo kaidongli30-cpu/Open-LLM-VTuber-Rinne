@@ -23,6 +23,7 @@ from typing import Any, Awaitable, Callable
 
 from loguru import logger
 
+from ..prompt_locale import localized_text
 from . import prompts
 from .perception import VideoFile, mmss
 from .potplayer import STATUS_PAUSED, STATUS_PLAYING, STATUS_STOPPED
@@ -271,6 +272,7 @@ class WatchService:
         summarize: Callable[[list[str]], Awaitable[str | None]] | None,
         ledger,
         clock: Clock | None = None,
+        language: object = "zh",
     ) -> None:
         self.client_uid = client_uid
         self.settings = settings
@@ -289,6 +291,7 @@ class WatchService:
         self.summarize = summarize
         self.ledger = ledger
         self.clock = clock or Clock()
+        self.language = language
 
         self.watching_flag = False
         self._state_loaded = False
@@ -339,6 +342,7 @@ class WatchService:
             total=session.total,
             recent=recent,
             said=session.said_list(only_said=True)[-prompts.SAID_LINES :],
+            language=self.language,
         )
 
     def user_spoke(self) -> None:
@@ -555,7 +559,9 @@ class WatchService:
                     playing = Path(snap.path).stem
                 else:
                     playing = snap.title_name
-            self._spawn(self.start_program_turn(prompts.tick_text(playing), "tick"))
+            self._spawn(
+                self.start_program_turn(prompts.tick_text(playing, self.language), "tick")
+            )
             self._busy = True
 
     # ----- sessions -----
@@ -666,12 +672,12 @@ class WatchService:
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[陪看] 看完的概括没做出来：{}", type(exc).__name__)
         if not text:
-            text = "；".join(
+            separator = localized_text(self.language, "；", "; ", "、")
+            text = separator.join(
                 item.split("] ", 1)[-1] for item in summaries[-SUMMARY_FALLBACK_SLICES:]
             )
-        record = (
-            f"（和用户一起看了：{session.title}，看到 {mmss(session.position)}／"
-            f"{mmss(session.total)}。看到的内容：{text}）"
+        record = prompts.saved_watch_summary(
+            session.title, session.position, session.total, text, self.language
         )
         try:
             self.store_chat(record)
@@ -1037,6 +1043,7 @@ class WatchService:
             upcoming=[s for s in slices if start <= s.start < end],
             budget=session.budget.available,
             earliest=earliest,
+            language=self.language,
         )
         version = session.seek_version
         entry = dict(
@@ -1061,7 +1068,7 @@ class WatchService:
             if result.error == "cap":
                 self._on_cap()
             return
-        reply = prompts.parse_reply(result.reply)
+        reply = prompts.parse_reply(result.reply, self.language)
         entry.update(why=reply.why[:30], problem=reply.problem)
         if not reply.speak:
             entry["result"] = "silent"
@@ -1104,6 +1111,7 @@ class WatchService:
             cast=self._cast(session, event["position"]),
             said=session.said_list(),
             seek=event["seek"],
+            language=self.language,
         )
         entry = dict(
             kind=event["kind"], result="asking", position=mmss(event["position"])
@@ -1120,7 +1128,7 @@ class WatchService:
             if result.error == "cap":
                 self._on_cap()
             return
-        reply = prompts.parse_reply(result.reply)
+        reply = prompts.parse_reply(result.reply, self.language)
         entry.update(why=reply.why[:30], problem=reply.problem)
         if not reply.speak:
             entry["result"] = "silent"
@@ -1321,7 +1329,7 @@ class WatchService:
         line.said_text = text
         name = session.title if session is not None else ""
         try:
-            self.store_chat(f"（一起看 {name} {mmss(line.time)}）{text}")
+            self.store_chat(prompts.saved_watch_line(name, line.time, text, self.language))
         except Exception as exc:  # noqa: BLE001
             logger.warning("[陪看] 这句没写进聊天记录：{}", type(exc).__name__)
 

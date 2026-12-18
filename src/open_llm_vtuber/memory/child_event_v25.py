@@ -79,7 +79,8 @@ from . import child_event_hooks as hooks
 from . import daily_child_events as daily
 from .child_event_trial import DayFormatSkip
 from .child_event_v24 import recent_titles, writer_settings
-from ..reply_language import localize_written_prompt, reply_language_from_conf
+from ..prompt_locale import localized_prompt_path, localized_text
+from ..reply_language import prose_character_limit, prose_validation_limit, reply_language_from_conf
 from .daily_child_event_providers import (
     DEADLINE_ERROR,
     DailyChildEventGenerationResult,
@@ -196,7 +197,7 @@ class CutOffFailed(daily.ValidationError):
 
 
 def event_schema(
-    day: str, fields_first: bool = False, *, finished_descriptions: bool = False
+    day: str, fields_first: bool = False, *, finished_descriptions: bool = False, language="zh"
 ) -> dict:
     """The output format of one call.
 
@@ -210,7 +211,7 @@ def event_schema(
     word may be, and every other rule on the words, is the program's (``check_scene``).
     """
     schema = daily.event_json_schema(
-        day, min_memories=0, max_memories=SCHEMA_MAX_EVENTS
+        day, min_memories=0, max_memories=SCHEMA_MAX_EVENTS, language=language
     )
     items = schema["properties"]["memories"]["items"]
     properties = dict(items["properties"])
@@ -225,7 +226,7 @@ def event_schema(
     items["required"] = list(order)
     if finished_descriptions:
         items["properties"]["description"]["pattern"] = (
-            hooks.finished_description_pattern()
+            hooks.finished_description_pattern(language)
         )
     return schema
 
@@ -259,7 +260,7 @@ def _take_scenes(raw) -> list[dict[str, list[str]]]:
     return scenes
 
 
-def validate_response(text: str, day: str):
+def validate_response(text: str, day: str, *, language=None):
     """Strict schema check; a day may hold 0 to SCHEMA_MAX_EVENTS events.
 
     The scene fields are checked for structure only (present, arrays of strings); the events
@@ -275,7 +276,7 @@ def validate_response(text: str, day: str):
         day,
         min_memories=0,
         max_memories=SCHEMA_MAX_EVENTS,
-        language=reply_language_from_conf(),
+        language=reply_language_from_conf() if language is None else language,
     )
     normalized["memories"] = [
         {
@@ -294,8 +295,8 @@ def _without_space(text: str) -> str:
 def _location_unclear(item) -> bool:
     """The event's ``location_check`` starts with ``LOCATION_UNCLEAR_PREFIX`` (spaces taken out)."""
     location = item.get("location_check")
-    return isinstance(location, str) and _without_space(location).startswith(
-        LOCATION_UNCLEAR_PREFIX
+    return isinstance(location, str) and _without_space(location).casefold().startswith(
+        (LOCATION_UNCLEAR_PREFIX, "notspecifiedinthesource", "原文に明記なし")
     )
 
 
@@ -307,7 +308,7 @@ def _is_everyday_place(compact: str) -> bool:
     return compact.removeprefix("在") in SCENE_EVERYDAY_PLACES
 
 
-def check_scene(item, diary) -> tuple[dict[str, list[str]], list[dict[str, str]]]:
+def check_scene(item, diary, language="zh") -> tuple[dict[str, list[str]], list[dict[str, str]]]:
     """The program's check of one event's scene words: ``(kept, removed)``.
 
     Each word, with all spaces taken out, has to appear as it is in the day's diary (also
@@ -329,6 +330,13 @@ def check_scene(item, diary) -> tuple[dict[str, list[str]], list[dict[str, str]]
     """
     diary_text = _without_space(diary)
     blocked = {_without_space(word).casefold() for word in SCENE_BLOCKED_WORDS}
+    everyday = SCENE_EVERYDAY_PLACES
+    if language == "en":
+        blocked.update(("rinne", "theuser", "user", "i", "you", "he", "she", "they"))
+        everyday = ("home", "athome", "dorm", "thedorm", "dormitory", "thedormitory")
+    elif language == "ja":
+        blocked.update(("凜祢", "ユーザー", "私", "あなた", "彼", "彼女"))
+        everyday = ("家", "自宅", "寮", "家の中", "寮の中")
     kept: dict[str, list[str]] = {}
     removed: list[dict[str, str]] = []
     seen: set[str] = set()
@@ -342,7 +350,7 @@ def check_scene(item, diary) -> tuple[dict[str, list[str]], list[dict[str, str]]
                 reason = "location_unclear"
             elif not compact:
                 reason = "empty"
-            elif len(compact) > SCENE_WORD_MAX_CHARS:
+            elif len(compact) > prose_validation_limit(SCENE_WORD_MAX_CHARS, language):
                 reason = "too_long"
             elif compact.casefold() in blocked:
                 reason = "name_or_pronoun"
@@ -350,7 +358,9 @@ def check_scene(item, diary) -> tuple[dict[str, list[str]], list[dict[str, str]]
                 reason = "not_in_diary"
             elif compact in seen:
                 reason = "duplicate"
-            elif is_place and _is_everyday_place(compact):
+            elif is_place and (
+                _is_everyday_place(compact) or compact.casefold() in everyday
+            ):
                 reason = "everyday_place"
             elif len(words) >= SCENE_LIMITS[field]:
                 reason = "over_count"
@@ -364,28 +374,29 @@ def check_scene(item, diary) -> tuple[dict[str, list[str]], list[dict[str, str]]
 
 
 def item_issues(
-    item, diary, recent, frequencies, count, *, finished_descriptions=True
+    item, diary, recent, frequencies, count, *, finished_descriptions=True, language="zh"
 ) -> list[str]:
     """The v24 checks plus the v25 length limit, the "I" check and the cut-off check."""
     return (
         hooks.check_event(item, diary, recent, frequencies, count)
-        + hooks.length_reasons(item, MAX_DESCRIPTION_CHARS)
+        + hooks.length_reasons(item, prose_validation_limit(MAX_DESCRIPTION_CHARS, language))
         + hooks.cut_reasons(
-            item, MIN_DESCRIPTION_CHARS, finished_descriptions=finished_descriptions
+            item, prose_character_limit(MIN_DESCRIPTION_CHARS, language),
+            finished_descriptions=finished_descriptions, language=language
         )
-        + hooks.first_person_reasons(item)
+        + hooks.first_person_reasons(item, language)
     )
 
 
 def day_issues(
-    memories, diary, recent, frequencies, count, *, finished_descriptions=None
+    memories, diary, recent, frequencies, count, *, finished_descriptions=None, language="zh"
 ) -> list[list[str]]:
     """One reason list per event: its own checks plus "same event as an earlier one"."""
     if finished_descriptions is None:
         finished_descriptions = [True] * len(memories)
     issues = [
         item_issues(
-            item, diary, recent, frequencies, count, finished_descriptions=constrained
+            item, diary, recent, frequencies, count, finished_descriptions=constrained, language=language
         )
         for item, constrained in zip(memories, finished_descriptions, strict=True)
     ]
@@ -401,11 +412,12 @@ def _local_fallback(settings):
     return base
 
 
-def _writer_schema(day, settings, fields_first=False) -> dict:
+def _writer_schema(day, settings, fields_first=False, language="zh") -> dict:
     """The output format for the model ``settings`` names: only the local model (Ollama)
     gets the ``pattern`` on the description; the other providers get the plain format."""
     return event_schema(
-        day, fields_first, finished_descriptions=settings.llm_provider == "ollama_llm"
+        day, fields_first, finished_descriptions=settings.llm_provider == "ollama_llm",
+        language=language
     )
 
 
@@ -419,6 +431,7 @@ def call_writer(
     fields_first=False,
     *,
     schema=None,
+    language="zh",
 ):
     """One writer call; the local model may get its own, longer timeout."""
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -428,7 +441,7 @@ def call_writer(
         )
     fallback = False
     used_schema = (
-        schema if schema is not None else _writer_schema(day, settings, fields_first)
+        schema if schema is not None else _writer_schema(day, settings, fields_first, language)
     )
     try:
         result = caller(
@@ -447,7 +460,7 @@ def call_writer(
         # the remote call's did not.
         settings = _local_fallback(settings)
         used_schema = (
-            schema if schema is not None else _writer_schema(day, settings, fields_first)
+            schema if schema is not None else _writer_schema(day, settings, fields_first, language)
         )
         result = caller(
             day,
@@ -467,7 +480,7 @@ def call_writer(
     )
     finished_descriptions = (
         settings.llm_provider == "ollama_llm"
-        and pattern == hooks.finished_description_pattern()
+        and pattern == hooks.finished_description_pattern(language)
     )
     return DailyChildEventGenerationResult(
         result.text,
@@ -482,20 +495,23 @@ def _task_prompt_name(fields_first=False) -> str:
     return TASK_PROMPT_FIELDS_FIRST_NAME if fields_first else TASK_PROMPT_NAME
 
 
-def _prompts(day, diary, recent, fields_first=False):
-    system = (daily.PROMPT_ROOT / SYSTEM_PROMPT_NAME).read_text(encoding="utf8")
-    task = (daily.PROMPT_ROOT / _task_prompt_name(fields_first)).read_text(
+def _prompts(day, diary, recent, fields_first=False, *, language=None):
+    if language is None:
+        language = reply_language_from_conf()
+    system = localized_prompt_path(daily.PROMPT_ROOT / SYSTEM_PROMPT_NAME, language).read_text(
         encoding="utf8"
     )
-    language = reply_language_from_conf()
-    task = localize_written_prompt(task, language, add_rule=False, scale_prose=True)
+    task = localized_prompt_path(daily.PROMPT_ROOT / _task_prompt_name(fields_first), language).read_text(
+        encoding="utf8"
+    )
     task = task.replace("{MEMORY_DAY}", day).replace("{DIARY_TEXT}", diary)
-    system = daily.localize_event_prompt(system, language)
     task = task.replace("{RECENT_TITLES}", json.dumps(recent, ensure_ascii=False))
     sources = hooks._quotes(diary)[0]
     task = task.replace(
         "{ALLOWED_QUOTES}",
-        json.dumps(sources, ensure_ascii=False) if sources else "今天不要用引号",
+        json.dumps(sources, ensure_ascii=False) if sources else localized_text(
+            language, "今天不要用引号", "Do not use quotation marks today.", "今日はかぎ括弧を使わない。"
+        ),
     )
     return system, task
 
@@ -515,7 +531,7 @@ def _in_writing_order(item, fields_first=False):
     return {field: item[field] for field in FIELDS_FIRST_ORDER}
 
 
-def _failed_items(memories, issues, diary, fields_first=False):
+def _failed_items(memories, issues, diary, fields_first=False, language="zh"):
     failed = []
     for index, reasons in enumerate(issues):
         if not reasons:
@@ -523,7 +539,7 @@ def _failed_items(memories, issues, diary, fields_first=False):
         entry = {
             "item": _in_writing_order(memories[index], fields_first),
             "reasons": reasons,
-            "quote_feedback": hooks.quote_feedback(memories[index], diary),
+            "quote_feedback": hooks.quote_feedback(memories[index], diary, language),
         }
         earlier = _same_event_number(reasons)
         if earlier is not None:
@@ -583,6 +599,55 @@ _SAME_EVENT_DROP_RULE = (
 )
 
 
+_RULE_TRANSLATIONS = {
+    _LENGTH_RULE: (
+        "\nLength rule: Keep descriptions within 450 characters excluding whitespace. Aim for around 240 for a small event. In the first sentence, say which occasion it was. Keep only one or two identifying details and leave out the step-by-step account.",
+        "\n文字数の決まり：説明は空白を除いて150字以内。小さな出来事は80字程度。一文目でどの回かを伝え、見分けられる細部を一つか二つだけ残し、経緯を一つずつ書かない。",
+    ),
+    _SPEAKER_RECHECK: (
+        "\nWhen rewriting, check again sentence by sentence who said each line and who did each thing. In the diary, ‘I’ is Rinne and ‘he said…’ is what the user said.",
+        "\n書き直すときは、この言葉を誰が言い、この行動を誰がしたかを一文ずつ確認し直す。日記の「私」は凜祢で、「彼が言った……」はユーザーの発言。",
+    ),
+    _FIRST_PERSON_RULE: (
+        "\nPronoun rule: An entry marked description_first_person contains ‘I’ or ‘we’ outside quotes. Rewrite in the third person (Rinne/the user), without copying the diary's ‘I’. Words inside direct quotes do not count.",
+        "\n人称の決まり：description_first_person の項目には、引用の外に「私」（「私たち」を含む）がある。日記の「私」を写さず、第三人称（凜祢／ユーザー）で書き直す。引用内の原文は対象外。",
+    ),
+    _CUT_RULE: (
+        "\nCompleteness rule: An entry marked description_no_end_mark or description_too_short appears to stop halfway through (no sentence-ending punctuation or fewer than 120 characters). Rewrite the whole description from the start, tell what happened this time clearly, and end with sentence-ending punctuation.",
+        "\n完全性の決まり：description_no_end_mark または description_too_short の項目は、文末の句読点がないか40字未満で、途中で切れたように見える。説明全体を最初から書き直し、この回の出来事を明確に述べ、最後の文を文末の句読点で終える。",
+    ),
+    _DANGLING_RULE: (
+        "\nEnding rule: An entry marked description_dangling_end stopped at a speech verb such as ‘said’, ‘asked’ or ‘shouted’, or at a colon, before finishing what was said. Rewrite the whole description from the start. Either finish the quotation inside curly double quotes “”, or paraphrase it. Finish the event's account in the last sentence without stopping at the speech verb or colon.",
+        "\n結びの決まり：description_dangling_end の項目は「言った」「尋ねた」「叫んだ」などの発話動詞やコロンで発言の途中のまま終わっている。説明全体を最初から書き直す。引用するなら最後まで書いて「」に入れ、そうでなければ言い換える。最後の文で出来事を伝えきり、発話動詞やコロンで止めない。",
+    ),
+    _QUOTE_MARK_RULE: (
+        "\nUse curly double quotation marks “” for all quotations. Do not use straight double quotes.",
+        "\n引用はすべてかぎ括弧「」を使い、半角の二重引用符は使わない。",
+    ),
+    _SAME_EVENT_INTRO: (
+        "\nRepetition rule: An entry marked same_event_as_earlier:N covers the same event as the day's Nth entry (same_event_as shows that entry). Record the same event only once.",
+        "\n重複の決まり：same_event_as_earlier:N の項目は同じ日のN件目と同じ出来事を述べている（same_event_as はN件目の元の内容）。同じ出来事は一件だけ記録する。",
+    ),
+    "same_event_day": (
+        " When rewriting the whole day, merge the duplicates into one entry or drop the duplicate.",
+        "一日全体を書き直すときは重複を一件にまとめるか、重複した一方を削る。",
+    ),
+    "same_event_rewrite": (
+        " Replace this entry with a different event that actually occurs in the day's diary. If there is no other event to use, leave the entry as it is.",
+        "この項目は、当日の日記に実際にある別の出来事に書き換える。ほかに書ける出来事がなければ、元のままにする。",
+    ),
+    "same_event_drop": (
+        " Choose one: ① replace this entry with a different event that actually occurs in the day's diary, or ② if nothing else is worth a separate entry, return an empty memories array [] (an exception to keeping the same number of entries above).",
+        "次のどちらかを選ぶ。①当日の日記に実際にある別の出来事に書き換える。②ほかに独立して残す価値のある出来事がなければ、memories に空配列 [] を返す（上の「件数を保つ」の例外）。",
+    ),
+}
+
+
+def _rule(language, text, translation_key=None):
+    en, ja = _RULE_TRANSLATIONS[translation_key or text]
+    return localized_text(language, text, en, ja)
+
+
 def _repeats_an_earlier_event(reasons) -> bool:
     return _same_event_number(reasons) is not None
 
@@ -598,31 +663,38 @@ def _may_drop(issues, failed) -> bool:
     return bool(failed) and all(_repeats_an_earlier_event(issues[i]) for i in failed)
 
 
-def _extra_rules(kind, issues, failed) -> str:
+def _extra_rules(kind, issues, failed, language="zh") -> str:
     """The plain-words rule for each kind of problem that is being sent back."""
+    from .japanese_output import japanese_feedback
+
     reasons = [reason for item in issues for reason in item]
-    text = ""
+    chars = "".join(sorted(set("".join(reason.split(":", 1)[1] for reason in reasons
+                                      if reason.startswith("japanese_characters:")))))
+    text = "\n" + japanese_feedback(chars) if chars else ""
     if any(reason.startswith("description_too_long") for reason in reasons):
-        text += _LENGTH_RULE
+        text += _rule(language, _LENGTH_RULE)
     if any(reason.startswith("description_first_person") for reason in reasons):
-        text += _FIRST_PERSON_RULE
+        text += _rule(language, _FIRST_PERSON_RULE)
     cut = any(_is_cut_reason(reason) for reason in reasons)
     if any(
         reason.startswith(("description_no_end_mark", "description_too_short"))
         for reason in reasons
     ):
-        text += _CUT_RULE
+        text += _rule(language, _CUT_RULE)
     if any(reason.startswith("description_dangling_end") for reason in reasons):
-        text += _DANGLING_RULE
+        text += _rule(language, _DANGLING_RULE)
     if cut or any("malformed_quotes" in reason for reason in reasons):
-        text += _QUOTE_MARK_RULE
+        text += _rule(language, _QUOTE_MARK_RULE)
     if any(reason.startswith(hooks.SAME_EVENT_PREFIX) for reason in reasons):
         if kind == "count":
-            text += _SAME_EVENT_DAY_RULE
+            text += _rule(language, _SAME_EVENT_INTRO)
+            text += _rule(language, _SAME_EVENT_DAY_RULE.removeprefix(_SAME_EVENT_INTRO), "same_event_day")
         elif _may_drop(issues, failed):
-            text += _SAME_EVENT_DROP_RULE
+            text += _rule(language, _SAME_EVENT_INTRO)
+            text += _rule(language, _SAME_EVENT_DROP_RULE.removeprefix(_SAME_EVENT_INTRO), "same_event_drop")
         else:
-            text += _SAME_EVENT_REWRITE_RULE
+            text += _rule(language, _SAME_EVENT_INTRO)
+            text += _rule(language, _SAME_EVENT_REWRITE_RULE.removeprefix(_SAME_EVENT_INTRO), "same_event_rewrite")
     return text
 
 
@@ -709,48 +781,69 @@ def _merge_rewrites(
     return kept
 
 
-def _retry_task(task, kind, memories, issues, diary, fields_first=False):
-    failed = _failed_items(memories, issues, diary, fields_first)
-    rules = _extra_rules(kind, issues, [i for i, reasons in enumerate(issues) if reasons])
+def _retry_task(task, kind, memories, issues, diary, fields_first=False, language="zh"):
+    failed = _failed_items(memories, issues, diary, fields_first, language)
+    rules = _extra_rules(kind, issues, [i for i, reasons in enumerate(issues) if reasons], language)
     if kind == "count":
-        text = (
+        text = localized_text(
+            language,
             f"\n上次写了{len(memories)}件，超过一天{MAX_EVENTS}件的上限。"
             f"请整天重新判断：只留有自己记忆点、以后提起能认出是哪一次的至多{MAX_EVENTS}件，"
             "按值得记的程度从高到低排；几乎天天都有的互动和别的小事留在日记里，写进merged_or_discarded。"
-            "只输出规定的根字段。"
+            "只输出规定的根字段。",
+            f"\nThe last answer contained {len(memories)} events and exceeded the daily limit of {MAX_EVENTS}. "
+            f"Reassess the whole day. Keep at most {MAX_EVENTS} events that have distinctive details and can be recognized later. "
+            "Order them from most to least worth remembering. Leave near-daily interactions and other small moments in the diary and record them in merged_or_discarded. Output only the specified root fields.",
+            f"\n前の回答は{len(memories)}件で、一日の上限{MAX_EVENTS}件を超えた。"
+            f"一日全体を見直し、その回ならではの手がかりがあり、あとでどの回か分かる出来事を最大{MAX_EVENTS}件残す。"
+            "残す価値が高い順に並べ、ほぼ毎日のやり取りやほかの小さな出来事は日記に残して merged_or_discarded に記す。指定のルートフィールドだけを出力する。",
         )
         if failed:
-            text += "\n上次已发现的问题条目，重写时一并改正：\n" + json.dumps(
-                failed, ensure_ascii=False
-            )
-        return task + text + rules + _SPEAKER_RECHECK
+            text += localized_text(
+                language, "\n上次已发现的问题条目，重写时一并改正：\n",
+                "\nAlso fix these issues already found in the previous answer:\n",
+                "\n前の回答で見つかった以下の問題も、書き直すときに直す：\n",
+            ) + json.dumps(failed, ensure_ascii=False)
+        return task + text + rules + _rule(language, _SPEAKER_RECHECK)
     return (
         task
-        + "\n只重写以下不合格条目，保持条目顺序和件数；不新增其他事件。\n"
+        + localized_text(
+            language, "\n只重写以下不合格条目，保持条目顺序和件数；不新增其他事件。\n",
+            "\nRewrite only the entries below that failed checks. Keep their order and number. Do not add any other events.\n",
+            "\n以下の確認を通らなかった項目だけを書き直す。順番と件数を保ち、ほかの出来事は加えない。\n",
+        )
         + json.dumps(failed, ensure_ascii=False)
         + rules
-        + _SPEAKER_RECHECK
+        + _rule(language, _SPEAKER_RECHECK)
     )
 
 
-def generate_day(day, diary, recent, frequencies, count, call, fields_first=False):
+def generate_day(day, diary, recent, frequencies, count, call, fields_first=False, *, language=None):
     """Return ``(normalized, validation, metadata)`` for one day, 0 to ``MAX_EVENTS`` (5) events.
 
     Each event leaves with its scene words checked by ``check_scene``: the lists in
     ``normalized`` are the kept words, ``validation["scene"]`` has, per event, the words as
     the model wrote them, the words kept, and every word deleted with its reason.
     """
-    system, task = _prompts(day, diary, recent, fields_first)
+    if language is None:
+        language = reply_language_from_conf()
+    system, task = _prompts(day, diary, recent, fields_first, language=language)
+
+    from .japanese_output import event_characters, retained_japanese_characters
 
     def issues_of(memories, finished):
-        return day_issues(
-            memories, diary, recent, frequencies, count, finished_descriptions=finished
+        issues = day_issues(
+            memories, diary, recent, frequencies, count, finished_descriptions=finished, language=language
         )
+        for row, reasons in zip(memories, issues):
+            if chars := event_characters(language, row):
+                reasons.append("japanese_characters:" + chars)
+        return issues
 
     def published_issues(memories, finished):
         """The same, for the events as they would be published (after the quote repair)."""
         return issues_of(
-            [hooks.remove_unmatched_quotes(m, diary)[0] for m in memories],
+            [hooks.remove_unmatched_quotes(m, diary, language)[0] for m in memories],
             finished,
         )
 
@@ -762,7 +855,7 @@ def generate_day(day, diary, recent, frequencies, count, call, fields_first=Fals
     retry = "none"
     result = call(system, task, 0)
     try:
-        normalized, removed = validate_response(result.text, day)
+        normalized, removed = validate_response(result.text, day, language=language)
         finished = [finished_for(result)] * len(normalized["memories"])
         attempts.append(
             {
@@ -781,14 +874,22 @@ def generate_day(day, diary, recent, frequencies, count, call, fields_first=Fals
         result = call(
             system,
             task
-            + "\n上次输出未通过严格 JSON 检查："
+            + localized_text(
+                language, "\n上次输出未通过严格 JSON 检查：",
+                "\nThe previous output failed strict JSON validation: ",
+                "\n前の出力は厳密なJSONチェックを通らなかった：",
+            )
             + str(exc)
-            + "\n按原要求重写一次，只输出规定的根字段。"
-            + _SPEAKER_RECHECK,
+            + localized_text(
+                language, "\n按原要求重写一次，只输出规定的根字段。",
+                "\nRewrite once following the original requirements. Output only the specified root fields.",
+                "\n元の要件に従って一度書き直し、指定のルートフィールドだけを出力する。",
+            )
+            + _rule(language, _SPEAKER_RECHECK),
             1,
         )
         try:
-            normalized, removed = validate_response(result.text, day)
+            normalized, removed = validate_response(result.text, day, language=language)
         except (ValueError, RuntimeError) as final:
             raise DayFormatSkip(str(final)) from final
         finished = [finished_for(result)] * len(normalized["memories"])
@@ -823,7 +924,7 @@ def generate_day(day, diary, recent, frequencies, count, call, fields_first=Fals
             try:
                 answer = call(
                     system,
-                    _retry_task(task, retry, memories, issues, diary, fields_first),
+                    _retry_task(task, retry, memories, issues, diary, fields_first, language),
                     1,
                 )
             except DailyChildEventProviderError as exc:
@@ -838,7 +939,7 @@ def generate_day(day, diary, recent, frequencies, count, call, fields_first=Fals
                 rewrite_call_failed = {"kind": retry, "error": str(exc)[:200]}
             if answer is not None:
                 try:
-                    repaired, repaired_removed = validate_response(answer.text, day)
+                    repaired, repaired_removed = validate_response(answer.text, day, language=language)
                     if retry == "items":
                         answered = repaired["memories"]
                         if not answered and _may_drop(issues, failed):
@@ -875,7 +976,7 @@ def generate_day(day, diary, recent, frequencies, count, call, fields_first=Fals
     stripped = 0
     conversions = []
     for index, item in enumerate(memories):
-        memories[index], converted = hooks.remove_unmatched_quotes(item, diary)
+        memories[index], converted = hooks.remove_unmatched_quotes(item, diary, language)
         if converted:
             conversions.append(
                 {"before": item, "after": memories[index], "count": converted}
@@ -883,7 +984,7 @@ def generate_day(day, diary, recent, frequencies, count, call, fields_first=Fals
         stripped += converted
     scenes = []
     for index, item in enumerate(memories):
-        kept, deleted = check_scene(item, diary)
+        kept, deleted = check_scene(item, diary, language)
         scenes.append(
             {
                 "written": {
@@ -895,6 +996,8 @@ def generate_day(day, diary, recent, frequencies, count, call, fields_first=Fals
         )
         memories[index] = {**item, **kept}
     issues = issues_of(memories, finished[:MAX_EVENTS])
+    for row in memories:
+        retained_japanese_characters("events/v25", event_characters(language, row))
     validation = {
         "scene": scenes,
         "conversions": conversions,
@@ -1096,6 +1199,7 @@ def stage_v25(
     recent=None,
     jieba_cache=None,
     fields_first=False,
+    language=None,
 ):
     """Generate one day and stage it for publication; returns the manifest.
 
@@ -1104,6 +1208,8 @@ def stage_v25(
     ``fields_first`` is enabled, the task and output put checks before the title
     and the manifest records that order.
     """
+    if language is None:
+        language = reply_language_from_conf()
     history = Path(history)
     run_dir.mkdir(parents=True, exist_ok=True)
     log = run_dir / "run.log"
@@ -1140,6 +1246,7 @@ def stage_v25(
                 settings,
                 writer,
                 fields_first,
+                **({"language": language} if language != "zh" else {}),
             )
         used.append(result.metadata)
         daily._append_log(
@@ -1149,9 +1256,12 @@ def stage_v25(
         return result
 
     started = time.monotonic()
-    normalized, validation, metadata = generate_day(
-        day, diary, recent, frequencies, count, call, fields_first
-    )
+    from .japanese_output import background_source, source_characters
+
+    with background_source(source_characters(history, (day,), language)):
+        normalized, validation, metadata = generate_day(
+            day, diary, recent, frequencies, count, call, fields_first, language=language
+        )
     daily._write_json(run_dir / "normalized.json", normalized)
     daily._write_json(run_dir / "validation.json", validation)
     if any(
@@ -1165,7 +1275,7 @@ def stage_v25(
         daily._append_log(log, f"NOT_PUBLISHED {cut_off}")
         raise CutOffFailed(cut_off)
     manifest = daily._stage_publication(
-        staging, day, diary_path, normalized, time.monotonic() - started, metadata
+        staging, day, diary_path, normalized, time.monotonic() - started, metadata, language=language
     )
     review = staging / f"审阅_{day}.md"
     daily._write_text(
@@ -1175,9 +1285,11 @@ def stage_v25(
     )
     manifest.update(
         prompt_version=PROMPT_VERSION,
-        system_prompt_sha256=daily.sha256_file(daily.PROMPT_ROOT / SYSTEM_PROMPT_NAME),
+        system_prompt_sha256=daily.sha256_file(
+            localized_prompt_path(daily.PROMPT_ROOT / SYSTEM_PROMPT_NAME, language)
+        ),
         task_prompt_sha256=daily.sha256_file(
-            daily.PROMPT_ROOT / _task_prompt_name(fields_first)
+            localized_prompt_path(daily.PROMPT_ROOT / _task_prompt_name(fields_first), language)
         ),
         fallback_used=any(m.get("fallback_used", False) for m in used),
         writer_calls=used,
@@ -1195,7 +1307,7 @@ def stage_v25(
         scene_written_count=scene_counts(validation)["written"],
         scene_kept_count=scene_counts(validation)["kept"],
         scene_removed_count=scene_counts(validation)["removed"],
-        long_title_count=sum(len(x["title"]) > 30 for x in normalized["memories"]),
+        long_title_count=sum(len(x["title"]) > prose_character_limit(30, language) for x in normalized["memories"]),
         anchor_count=sum("title_missing_anchor" not in x for x in validation["issues"]),
     )
     if fields_first:

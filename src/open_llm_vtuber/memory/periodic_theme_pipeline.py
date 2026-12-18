@@ -3,17 +3,36 @@
 from __future__ import annotations
 
 import re
+from datetime import date
+from pathlib import Path
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 from typing import Callable
 
+from ..prompt_locale import (
+    MEMORY_DATE_PATTERN,
+    MONTH_NAMES,
+    format_memory_date,
+    localized_prompt_path,
+    localized_text,
+    parse_memory_date,
+)
 from ..reply_language import reply_language_from_conf
 
 _THEME_BLOCK = re.compile(r"<theme>\s*(.*?)\s*</theme>", re.DOTALL | re.I)
 _THEME_TAG = re.compile(r"</?theme\b", re.I)
 _DECISION_BLOCK = re.compile(r"<decision>\s*(.*?)\s*</decision>", re.DOTALL | re.I)
-_DATE = re.compile(r"\d{1,2}月\d{1,2}日")
-_DATE_PART = re.compile(r"(?:(\d{1,2})月)?(\d{1,2})日")
+_MIS_CLOSED_GROUNDED_TITLE = re.compile(
+    r"</continuous>\s*<grounded_title>\s*([^<>\r\n]+?)\s*</continuous>\s*(?=<reason>)",
+    re.I,
+)
+MEMORY_DATE = re.compile(MEMORY_DATE_PATTERN)
+_DATE_PART = re.compile(rf"{MEMORY_DATE_PATTERN}|(?<!\d)\d{{1,2}}日")
+KEY_DATE_LABEL = r"(?:关键日期[：:]|Key dates:[ \t]*|主な日付[：:])"
+DATED_THEME_HEADING = re.compile(
+    rf"^\s*【[^】\n]*[｜|][^】\n]*{MEMORY_DATE_PATTERN}[^】\n]*】\s*$", re.MULTILINE
+)
+_PROMPTS = Path(__file__).with_name("prompts")
 _NO_CONTINUOUS_THEMES = re.compile(
     r"<no_continuous_themes>\s*true\s*</no_continuous_themes>",
     re.I,
@@ -42,7 +61,80 @@ NO_CONTINUOUS_WEEK_BODY = "本周没有形成需要长期概括的跨日连续�
 NO_CONTINUOUS_MONTH_BODY = "本月没有形成需要长期概括的跨日或跨周连续脉络。"
 
 
+def periodic_prompt(name: str, chinese: str, language: str, **fields: str) -> str:
+    path = _PROMPTS / f"{name}.txt"
+    translated = localized_prompt_path(path, language)
+    return chinese if translated == path else translated.read_text(encoding="utf-8").format(**fields)
+
+
+def periodic_empty_body(weekly: bool, language: str) -> str:
+    if weekly:
+        return localized_text(
+            language, NO_CONTINUOUS_WEEK_BODY,
+            "This week had no continuous thread across days that needs a long-term summary.",
+            "今週は、長期的な要約が必要な日をまたぐ流れはありませんでした。",
+        )
+    return localized_text(
+        language, NO_CONTINUOUS_MONTH_BODY,
+        "This month had no continuous thread across days or weeks that needs a long-term summary.",
+        "今月は、長期的な要約が必要な日や週をまたぐ流れはありませんでした。",
+    )
+
+
+def is_periodic_empty_body(text: str) -> bool:
+    return any(
+        text.strip() == periodic_empty_body(weekly, language)
+        for weekly in (True, False) for language in ("zh", "en", "ja")
+    )
+
+
+def periodic_range_label(start: date, end: date, language: str, *, spaced: bool = False) -> str:
+    if language == "zh":
+        separator = " 至 " if spaced else "至"
+        return f"{start.isoformat()}{separator}{end.isoformat()}"
+    separator = " to " if language == "en" else "〜"
+    return separator.join(format_memory_date(day, language, with_year=True) for day in (start, end))
+
+
+def periodic_month_label(day: date, language: str) -> str:
+    return localized_text(language, day.strftime("%Y年%m月"),
+                          f"{MONTH_NAMES[day.month - 1]} {day.year}", f"{day.year}年{day.month}月")
+
+
+def periodic_document_header(
+    start: date, end: date, source_count: int, missing_dates: tuple[date, ...],
+    timestamp: str, *, weekly: bool, language: str,
+) -> list[str]:
+    kind = localized_text(language, "", "Weekly memory" if weekly else "Monthly memory",
+                          "週の記録" if weekly else "月の記録")
+    coverage = periodic_range_label(start, end, language, spaced=True)
+    generated_date, _, generated_time = timestamp.partition("T")
+    timestamp = f"{format_memory_date(date.fromisoformat(generated_date), language, with_year=True)} {generated_time}"
+    missing = ("; " if language == "en" else "、").join(
+        format_memory_date(day, language, with_year=True) for day in missing_dates
+    ) or localized_text(language, "", "None", "なし")
+    if language == "en":
+        completeness = "Incomplete sources" if missing_dates else "Complete sources"
+        return [f"Memory type: {kind}", f"Coverage: {coverage}", f"Generated at: {timestamp}",
+                f"Diaries read: {source_count}", f"Missing diaries: {missing}", f"Status: {completeness}"]
+    completeness = "資料が不完全" if missing_dates else "資料が揃っています"
+    return [f"記憶の種類：{kind}", f"対象期間：{coverage}", f"生成日時：{timestamp}",
+            f"読み込んだ日記：{source_count}日分", f"欠けている日記：{missing}", f"内容の状態：{completeness}"]
+
+
+def periodic_source_heading(day: date, language: str) -> str:
+    shown = format_memory_date(day, language, with_year=True)
+    return localized_text(language, f"【{day.isoformat()}的日记】",
+                          f"【Diary for {shown}】", f"【{shown}の日記】")
+
+
+def _feedback(zh: str, en: str, ja: str) -> str:
+    return localized_text(reply_language_from_conf(), zh, en, ja)
+
+
 def is_no_continuous_theme_summary(text: str) -> bool:
+    if any(is_periodic_empty_body(line) for line in text.splitlines()):
+        return True
     return NO_CONTINUOUS_WEEK_BODY in text or NO_CONTINUOUS_MONTH_BODY in text
 
 
@@ -210,26 +302,32 @@ def filter_candidates_by_continuity(
     if not candidate_blocks:
         if is_explicit_no_theme_response(candidate_text):
             return candidate_text
-        raise ValueError("候选层没有可供连续性审查的主题")
+        raise ValueError(_feedback("候选层没有可供连续性审查的主题", "No candidate topics were available for continuity review", "連続性を判定できる候補テーマがありません"))
 
+    allow_misclosed_title = reply_language_from_conf() in {"en", "ja"}
     decisions: dict[str, tuple[bool, str]] = {}
     for block in _DECISION_BLOCK.findall(audit_text):
         title = _field(block, "title")
         continuous = _field(block, "continuous").casefold()
         grounded_title = _field(block, "grounded_title")
         if not title or continuous not in {"true", "false"}:
-            raise ValueError("连续性裁判输出了缺少标题或真假判断的项目")
+            raise ValueError(_feedback("连续性裁判输出了缺少标题或真假判断的项目", "A continuity decision lacks a title or a true/false judgment", "連続性の判定に題名かtrue/falseがありません"))
+        if allow_misclosed_title and continuous == "true" and not grounded_title:
+            # Some replies close the grounded title with a second </continuous>.
+            titles = _MIS_CLOSED_GROUNDED_TITLE.findall(block)
+            if len(titles) == 1:
+                grounded_title = " ".join(titles[0].split())
         if continuous == "true" and not grounded_title:
-            raise ValueError(f"连续性裁判没有校正保留主题的标题：{title}")
+            raise ValueError(_feedback(f"连续性裁判没有校正保留主题的标题：{title}", f"The continuity review did not ground the title of a retained topic: {title}", f"連続性の判定で採用テーマの題名が確認されていません：{title}"))
         if any(character in grounded_title for character in "<>"):
-            raise ValueError(f"连续性裁判返回了非法标题：{title}")
+            raise ValueError(_feedback(f"连续性裁判返回了非法标题：{title}", f"The continuity review returned an invalid title: {title}", f"連続性の判定で無効な題名が出ました：{title}"))
         key = title.casefold()
         if key in decisions:
-            raise ValueError(f"连续性裁判重复判断主题：{title}")
+            raise ValueError(_feedback(f"连续性裁判重复判断主题：{title}", f"The continuity review judged the same topic twice: {title}", f"連続性の判定でテーマが重複しています：{title}"))
         decisions[key] = continuous == "true", grounded_title
 
     if not decisions:
-        raise ValueError("连续性裁判没有返回任何可解析判断")
+        raise ValueError(_feedback("连续性裁判没有返回任何可解析判断", "The continuity review returned no parseable decisions", "読み取れる連続性の判定がありません"))
 
     kept: list[str] = []
     missing: list[str] = []
@@ -237,7 +335,7 @@ def filter_candidates_by_continuity(
         title = _field(block, "title")
         key = title.casefold()
         if key not in decisions:
-            missing.append(title or "未命名候选")
+            missing.append(title or _feedback("未命名候选", "Untitled candidate", "題名のない候補"))
         elif decisions[key][0]:
             grounded_title = decisions[key][1]
             grounded_block = re.sub(
@@ -249,24 +347,46 @@ def filter_candidates_by_continuity(
             )
             kept.append(f"<theme>\n{grounded_block.strip()}\n</theme>")
     if missing:
-        raise ValueError("连续性裁判漏判主题：" + "、".join(missing))
+        raise ValueError(_feedback("连续性裁判漏判主题：", "The continuity review omitted these topics: ", "連続性の判定で漏れたテーマ：") + _feedback("、", ", ", "、").join(missing))
     if not kept:
         return "<no_continuous_themes>true</no_continuous_themes>"
     return "\n\n".join(kept)
 
 
-def _date_keys(text: str) -> tuple[tuple[int, int], ...]:
-    """Normalize abbreviated Chinese date lists such as 9月7日至12日."""
+def iter_theme_dates(text: str, *, year: int = 2000, default_month: int | None = None):
+    """Read full English and Japanese/Chinese dates and abbreviated CJK endpoints."""
+    previous_month = default_month
+    for part in _DATE_PART.finditer(text):
+        token = part.group()
+        day = parse_memory_date(token, default_year=year)
+        if day is None and previous_month and re.fullmatch(r"\d{1,2}日", token):
+            day = parse_memory_date(f"{previous_month}月{token}", default_year=year)
+        if day is not None:
+            previous_month = day.month
+            yield part, day
 
-    current_month: int | None = None
-    result: list[tuple[int, int]] = []
-    for match in _DATE_PART.finditer(text):
-        if match.group(1):
-            current_month = int(match.group(1))
-        if current_month is None:
-            continue
-        result.append((current_month, int(match.group(2))))
-    return tuple(dict.fromkeys(result))
+
+def _date_keys(text: str) -> tuple[tuple[int, int], ...]:
+    return tuple(dict.fromkeys((day.month, day.day) for _, day in iter_theme_dates(text)))
+
+
+def render_theme_heading(title: str, dates: str, language: str) -> str:
+    if language == "zh":
+        return f"【{title}｜关键日期：{dates}】"
+    parts = list(iter_theme_dates(dates))
+    if parts:
+        rendered = format_memory_date(parts[0][1], language)
+        for (previous, _), (current, day) in zip(parts, parts[1:]):
+            separator = dates[previous.end():current.start()]
+            is_range = re.fullmatch(r"\s*(?:至|から|〜|～|–|—|-|to|through)\s*", separator, re.I)
+            if language == "en":
+                rendered += " to " if is_range else ", "
+            else:
+                rendered += "から" if is_range else "、"
+            rendered += format_memory_date(day, language)
+        dates = rendered
+    label = localized_text(language, "关键日期：", "Key dates: ", "主な日付：")
+    return f"【{title}｜{label}{dates}】"
 
 
 def _uses_rinne_as_third_person(text: str) -> bool:
@@ -314,7 +434,7 @@ def parse_reviewed_themes(raw_text: str) -> tuple[ThemeCard, ...]:
     errors: list[str] = []
     fatal_errors: list[str] = []
     blocks = _THEME_BLOCK.findall(raw_text)
-    if not blocks and _NO_CONTINUOUS_THEMES.search(raw_text):
+    if not blocks and is_explicit_no_theme_response(raw_text):
         return ()
     for index, block in enumerate(blocks, start=1):
         title = _field(block, "title")
@@ -324,21 +444,21 @@ def parse_reviewed_themes(raw_text: str) -> tuple[ThemeCard, ...]:
         emotion = _field(block, "emotion")
         latest_state = _field(block, "latest_state")
         if _uses_rinne_as_third_person(f"{summary}\n{emotion}\n{latest_state}"):
-            fatal_errors.append(f"第{index}条把应使用第一人称的凛祢写成了第三人称")
+            fatal_errors.append(_feedback(f"第{index}条把应使用第一人称的凛祢写成了第三人称", f"Topic {index} wrote about Rinne in the third person where first person is required", f"{index}件目は一人称であるべき凜祢を三人称にしています"))
         if _has_unrelated_github_branch(title, summary, latest_state):
-            fatal_errors.append(f"第{index}条把独立的GitHub备份计划塞进了无关主题")
+            fatal_errors.append(_feedback(f"第{index}条把独立的GitHub备份计划塞进了无关主题", f"Topic {index} includes an independent GitHub backup plan in an unrelated topic", f"{index}件目は独立したGitHubへのバックアップ計画を無関係なテーマに入れています"))
         try:
             importance = int(_field(block, "importance"))
         except ValueError:
             importance = 0
         if not title or not dates or not summary or not continuity:
-            errors.append(f"第{index}条缺少标题、日期、连续性说明或摘要")
-        elif not _DATE.search(dates):
-            errors.append(f"第{index}条没有几月几日日期")
+            errors.append(_feedback(f"第{index}条缺少标题、日期、连续性说明或摘要", f"Topic {index} lacks a title, dates, continuity explanation, or summary", f"{index}件目に題名、日付、連続性の説明、要約のいずれかがありません"))
+        elif not MEMORY_DATE.search(dates):
+            errors.append(_feedback(f"第{index}条没有几月几日日期", f"Topic {index} has no month-and-day dates", f"{index}件目に月日がありません"))
         elif len(_date_keys(dates)) < 2:
-            errors.append(f"第{index}条只有一个日期，不是跨日连续脉络")
+            errors.append(_feedback(f"第{index}条只有一个日期，不是跨日连续脉络", f"Topic {index} has only one date and cannot be a continuous thread", f"{index}件目は日付が一つだけで、日をまたぐ流れになっていません"))
         elif importance not in {4, 5}:
-            errors.append(f"第{index}条重要性不是4或5")
+            errors.append(_feedback(f"第{index}条重要性不是4或5", f"Topic {index} does not have importance 4 or 5", f"{index}件目の重要度が4か5ではありません"))
         else:
             cards.append(
                 ThemeCard(
@@ -352,15 +472,15 @@ def parse_reviewed_themes(raw_text: str) -> tuple[ThemeCard, ...]:
                 )
             )
     if fatal_errors:
-        raise ValueError("；".join(fatal_errors))
+        raise ValueError(_feedback("；", "\n", "。").join(fatal_errors))
     if not blocks:
-        raise ValueError("没有可解析的重要主题")
+        raise ValueError(_feedback("没有可解析的重要主题", "No parseable topics of sufficient importance", "読み取れる重要なテーマがありません"))
     if not cards:
-        detail = "；".join(errors)
-        raise ValueError(detail or "没有可解析的重要主题")
+        detail = _feedback("；", "\n", "。").join(errors)
+        raise ValueError(detail or _feedback("没有可解析的重要主题", "No parseable topics of sufficient importance", "読み取れる重要なテーマがありません"))
     titles = [card.title.casefold() for card in cards]
     if len(titles) != len(set(titles)):
-        raise ValueError("存在重复主题标题")
+        raise ValueError(_feedback("存在重复主题标题", "Duplicate topic titles", "重複するテーマの題名があります"))
     return tuple(cards)
 
 
@@ -631,23 +751,31 @@ def render_periodic_themes(
     interval = "这一周" if weekly else "这个月"
     language = language or reply_language_from_conf()
     if not cards:
-        return (
-            NO_CONTINUOUS_WEEK_BODY
-            if memory_kind == "周记"
-            else NO_CONTINUOUS_MONTH_BODY
-        )
+        return periodic_empty_body(weekly, language)
 
     if language != "zh":
         overview = periodic_overview([card.title for card in cards], weekly, language)
         sections = [
-            f"【{card.title}｜关键日期：{card.dates}】\n\n"
+            f"{render_theme_heading(card.title, card.dates, language)}\n\n"
             + (" " if language == "en" else "").join(
                 text for text in (
                     (
                         "This theme changed in a way worth remembering. The original diaries hold the details."
                         if language == "en" else "覚えておきたい変化があった。詳しくはその日の日記に残してある。"
                     ) if _PRIVATE_ACTION_REPLAY.search(card.summary) else card.summary,
-                    card.emotion, card.latest_state,
+                    card.emotion,
+                    (
+                        localized_text(
+                            language, "",
+                            ("End-of-week status: " if weekly else "End-of-month status: ") + card.latest_state,
+                            ("週末時点：" if weekly else "月末時点：") + card.latest_state,
+                        )
+                        if card.latest_state and not re.match(
+                            r"^(?:As of\b|At the end of\b|End-of-(?:week|month)\b|週末時点|月末時点)",
+                            card.latest_state, re.I,
+                        )
+                        else card.latest_state
+                    ),
                 ) if text
             )
             for card in cards

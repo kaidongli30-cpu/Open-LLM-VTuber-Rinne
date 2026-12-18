@@ -6,6 +6,7 @@ from datetime import datetime, time
 from pathlib import Path
 import uuid
 
+from ..reply_language import reply_language_from_conf
 from . import daily_child_events as daily
 from .child_event_trial import RATES, TrialStop
 from .child_event_v24 import stage_v24, writer_settings
@@ -102,9 +103,11 @@ def rewrite(
     lock_root=None,
     enforce_time=False,
     prompt_version="v24",
+    language=None,
 ):
     # Only v24 (default, unchanged) and v25 can be written by this tool.
     stage = {"v24": stage_v24, "v25": stage_v25}[prompt_version]
+    locale = {"language": language} if language is not None else {}
     history, work, replaced = (
         Path(history).resolve(),
         Path(work).resolve(),
@@ -145,7 +148,7 @@ def rewrite(
             failed = work / "failed" / f"{day}_{uuid.uuid4().hex}"
             moved = False
             try:
-                stage(day, history, staging, run, settings, generator, caller)
+                stage(day, history, staging, run, settings, generator, caller, **locale)
                 after = {
                     str(p.relative_to(target)): daily.sha256_file(p)
                     for p in target.rglob("*")
@@ -229,6 +232,7 @@ def main():
         caller=ledger.call,
         enforce_time=args.formal,
         prompt_version=args.prompt_version,
+        language=reply_language_from_conf(args.config),
     )
 
 

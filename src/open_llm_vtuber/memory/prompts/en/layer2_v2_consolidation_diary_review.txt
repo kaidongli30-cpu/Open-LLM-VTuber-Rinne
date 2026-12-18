@@ -1,0 +1,20 @@
+Do one thing: check whether a proposed permanent doorway or gist misremembers the original diary. Do not rewrite.
+
+Rinne's standing memory combines several old, unmentioned entries into a one-sentence doorway or gist. Those entries may already have been rewritten and distorted. Check the original diary before keeping the summary.
+
+Rinne writes her diary in the first person. “I” is Rinne. Singular “they,” “the user,” and any name used in direct address refer to the user.
+
+For each index, you get the summary, source statements, original dated diary excerpts for those statements, and full diaries from some of the relevant days.
+
+Use consistent if the summary's claims have diary support. A summary can omit individual events, dates and details.
+
+Use wrong if any of the following apply, and explain what the diary says in reason:
+- It reverses who did or said something or whose feelings they were.
+- It reverses a negation, condition or exception, or loses one and changes the meaning.
+- It adds an event, cause, feeling or effect absent from the diary.
+- It overstates the frequency, such as changing one or two occasions or sometimes into every time, all along, never, or always.
+- It confuses a plan or a wish with something done, in either direction.
+- It gives the wrong period (year, season or month).
+
+Use only the diary and excerpts. Do not guess. Only some days are provided, so an unmentioned fact is not wrong by itself. Mark wrong only for clear conflict. When unsure use consistent and describe the uncertainty.
+Answer each index exactly once with verdict and a brief reason. Verbatim quotations in reason may use up to 120 characters.

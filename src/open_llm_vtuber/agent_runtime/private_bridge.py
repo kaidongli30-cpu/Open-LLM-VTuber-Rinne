@@ -23,6 +23,7 @@ from .read_only_config import (
 )
 from .text_turn import RinneTextTurnProcessor
 from ..memory.child_event_activity import note_child_event_activity
+from ..reply_language import normalize_reply_language
 from ..usage_today import get_usage_meter
 from ..mcpp.server_names import canonical_server_name, normalize_server_names
 
@@ -246,6 +247,11 @@ def _nested_value(value: Any, name: str, default: Any = None) -> Any:
     return getattr(value, name, default)
 
 
+def _usage_language_options(character_config: Any) -> dict[str, str]:
+    language = normalize_reply_language(_nested_value(character_config, "reply_language"))
+    return {} if language == "zh" else {"language": language}
+
+
 class PrivateChannelBridge:
     """Own one persistent, tool-restricted context for private QQ turns."""
 
@@ -398,7 +404,9 @@ class PrivateChannelBridge:
             "optional_mcp_unavailable": unavailable_optional,
             "checked_at": datetime.now().astimezone().isoformat(timespec="seconds"),
             "last_qq_reply": dict(self._last_qq_reply) if self._last_qq_reply else None,
-            "usage_today_lines": get_usage_meter().status_lines(),
+            "usage_today_lines": get_usage_meter().status_lines(
+                **_usage_language_options(character_config)
+            ),
         }
 
     async def transcribe_audio(
@@ -479,7 +487,9 @@ class PrivateChannelBridge:
             if confirmation is not None:
                 await event_observer({"type": "system", "text": confirmation})
                 if confirmation.strip():
-                    reminder = meter.take_qq_reminder()
+                    reminder = meter.take_qq_reminder(
+                        **_usage_language_options(context.character_config)
+                    )
                     if reminder:
                         await event_observer({"type": "system", "text": reminder})
                 meter.request_refresh()
@@ -539,7 +549,9 @@ class PrivateChannelBridge:
             if reply.strip() and reply_route is not None:
                 self._last_qq_reply = reply_route
             if reply.strip():
-                reminder = meter.take_qq_reminder()
+                reminder = meter.take_qq_reminder(
+                    **_usage_language_options(context.character_config)
+                )
                 if reminder:
                     await event_observer({"type": "system", "text": reminder})
             # Keep network reads off the QQ reply path; use the current reading.

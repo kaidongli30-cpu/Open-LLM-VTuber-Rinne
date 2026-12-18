@@ -4,6 +4,8 @@ import json
 import re
 from pathlib import PurePosixPath
 from typing import Any
+from ..prompt_locale import localized_text
+from ..reply_language import current_reply_language
 
 LIBRARY_NAVIGATION_TOOLS = frozenset(
     {
@@ -152,6 +154,32 @@ class LibraryTurnEvidence:
     def instructions(self) -> str:
         if not self.calls:
             return ""
+        language = current_reply_language()
+        if language != "zh":
+            repeated = self.navigation_exhausted
+            return localized_text(
+                language, "",
+                "【Library evidence for this turn】\n"
+                f"Search failed={self.failed_search}; No matching candidates={self.empty_search}; "
+                f"Read successfully={sorted(self.successful_reads)}; Read failures={sorted(self.failed_reads)}.\n"
+                "Only files actually read on this turn and new images supplied this turn are evidence of contents. "
+                "Search results show that a filename matches. Descriptions of old images do not prove that you found or saw one this turn. "
+                "Report failures honestly. Preserve these facts when rewriting and never turn a failure into a success. "
+                "If you did not find it, speak in your usual voice with the user. You may be affectionate, a little embarrassed, "
+                "or quietly apologetic. Do not read out search status or say the file does not exist."
+                + (" The same directory or query results have already been returned. Do not list or search again. "
+                   "Answer from the available results, opening a candidate file only if needed." if repeated else ""),
+                "【今回の資料庫の証拠】\n"
+                f"検索失敗={self.failed_search}；一致する候補なし={self.empty_search}；"
+                f"実際に読み取り成功={sorted(self.successful_reads)}；読み取り失敗={sorted(self.failed_reads)}。\n"
+                "内容の証拠にできるのは、今回実際に読めたファイルと今回新しく添付された画像だけです。"
+                "検索の候補はファイル名が一致したことを示すだけです。過去の画像の説明は、今回見つけたり見たりした証拠にはなりません。"
+                "失敗はそのまま伝え、書き直すときにも事実を保ち、失敗を成功に変えないでください。"
+                "見つからなかったら相手に普段どおりに話し、親しげに伝えたり、少し気まずそうにしたり、そっと謝ったりしても構いません。"
+                "検索の状態を読み上げたり、ファイルが存在しないと断定したりしないでください。"
+                + ("同じフォルダーや検索の結果はすでに返っています。再度一覧を出したり検索したりせず、今ある結果で答え、"
+                   "必要な場合だけ候補ファイルを開いてください。" if repeated else ""),
+            )
         return (
             "【本轮资料库证据】\n"
             f"检索失败={self.failed_search}；没有匹配候选={self.empty_search}；"
@@ -174,6 +202,7 @@ class LibraryTurnEvidence:
         failure = self.failed_search or self.empty_search or bool(self.failed_reads)
         if not failure:
             return reply
+        language = current_reply_language()
         if not self.successful_reads and not self.current_image:
             reports_failure = re.search(
                 r"没(?:有)?(?:能)?(?:找到|找着|搜到|翻到|翻出|打开|看清|看见|看到)|找不到|打不开|暂时没|还没",
@@ -189,14 +218,36 @@ class LibraryTurnEvidence:
             technical_fallback = any(
                 word in reply for word in ("资料库", "返回匹配", "检索", "搜索结果")
             )
+            if language == "en":
+                reports_failure = re.search(r"(?:could not|couldn['’]t|did not|didn['’]t|haven['’]t)\s+(?:find|open|read|see|make out)", reply, re.I)
+                claims_success = re.search(r"(?:\bi found\b|\bi (?:saw|opened|read)\b|in the (?:photo|picture|file))", reply, re.I)
+                claims_absence = re.search(r"(?:does not exist|doesn['’]t exist|isn['’]t in (?:your|the) (?:album|phone))", reply, re.I)
+                technical_fallback = bool(re.search(r"search results|returned a match|library retrieval", reply, re.I))
+            elif language == "ja":
+                reports_failure = re.search(r"見つからな|見つけられな|確認できな|開けな|読めな|見えな", reply)
+                claims_success = re.search(r"見つけた|見つかった|開けた|見えた|写真に写って", reply)
+                claims_absence = re.search(r"存在しない|保存されていない|アルバムにはない", reply)
+                technical_fallback = "検索結果" in reply or "検索が返" in reply
             if reports_failure and not (
                 claims_success or claims_absence or technical_fallback
             ):
                 return reply
             label = "那张照片" if self.image_requested else "那份文件"
+            english = "that photo" if self.image_requested else "that file"
+            japanese = "その写真" if self.image_requested else "そのファイル"
             if self.failed_search or self.failed_reads:
-                return f"[embarrassed]（有些不好意思地靠近你）用户，你说的{label}，这次还没能打开确认……抱歉呀，本来想和你一起再看看的。"
-            return f"[embarrassed]（轻轻捏了捏你的手）用户，我刚刚翻了一圈，还没翻到你说的{label}……有点不好意思，本来想拿出来和你一起看的。"
+                return localized_text(
+                    language,
+                    f"[embarrassed]（有些不好意思地靠近你）用户，你说的{label}，这次还没能打开确认……抱歉呀，本来想和你一起再看看的。",
+                    f"[embarrassed](I move a little closer, embarrassed.) I couldn’t open {english} to check it this time. I’m sorry. I wanted to look at it with you again.",
+                    f"[embarrassed]（少し照れながらそばに寄る）話してくれた{japanese}、今回は開いて確かめられなかったの……ごめんね。一緒にもう一度見たかったな。",
+                )
+            return localized_text(
+                language,
+                f"[embarrassed]（轻轻捏了捏你的手）用户，我刚刚翻了一圈，还没翻到你说的{label}……有点不好意思，本来想拿出来和你一起看的。",
+                f"[embarrassed](I gently squeeze your hand.) I had a look, but I still haven’t found {english}. I’m a little embarrassed. I wanted to take it out and see it with you.",
+                f"[embarrassed]（そっとあなたの手を握る）ひと通り探したけど、話してくれた{japanese}はまだ見つかってないの……ちょっと恥ずかしいな。一緒に見たかったんだけど。",
+            )
         # A successful subsequent read recovers a failed search, but not a
         # separate unreadable file in a multiple-file request.
         if self.failed_reads:
@@ -204,9 +255,17 @@ class LibraryTurnEvidence:
                 PurePosixPath(ref.replace("\\", "/")).name
                 for ref in sorted(self.failed_reads)
             ]
-            notice = "；".join(names)
+            notice = (", " if language == "en" else "；").join(names)
+            failure_terms = {
+                "zh": ("失败", "没能"), "en": ("failed", "could not", "couldn’t", "couldn't"),
+                "ja": ("失敗", "確認できな", "読めな", "開けな"),
+            }[language]
             if not all(
-                name in reply and ("失败" in reply or "没能" in reply) for name in names
+                name in reply and any(term in reply for term in failure_terms) for name in names
             ):
-                return f"{reply}\n另外，{notice}读取失败，我还没能确认它的内容。"
+                return localized_text(
+                    language, f"{reply}\n另外，{notice}读取失败，我还没能确认它的内容。",
+                    f"{reply}\nI also couldn’t read {notice}, so I haven’t been able to check the contents.",
+                    f"{reply}\nそれと、{notice}は読み取れなかったから、まだ中身を確かめられていないの。",
+                )
         return reply

@@ -14,7 +14,7 @@ from loguru import logger
 from .memory_llm_fallback import may_send_request
 from .message_time_context import memory_day_for_timestamp
 from .openai_compatible_stream import request_chat_completion_text
-from ..reply_language import localize_messages, reply_language_from_conf
+from ..reply_language import normalize_reply_language
 from .today_life_summary import (
     SUMMARY_PROMPT_VERSION,
     SummaryValidationError,
@@ -35,7 +35,7 @@ def request_summary_text(messages, provider: dict[str, Any], settings, *, review
     model = settings.model or provider["model"]
     payload = {
         "model": model,
-        "messages": localize_messages(messages, reply_language_from_conf()),
+        "messages": messages,
         "temperature": 0.2,
         "max_tokens": settings.max_output_tokens,
         "thinking": {
@@ -92,6 +92,7 @@ def generate_checkpoint(
     call=request_summary_text,
 ) -> str:
     settings = character_config.today_summary
+    language = normalize_reply_language(getattr(character_config, "reply_language", None))
     if not settings.enabled:
         return "disabled"
     day = memory_day or memory_day_for_timestamp(datetime.now()).isoformat()
@@ -115,6 +116,7 @@ def generate_checkpoint(
                 + str(provider["base_url"])
                 + str(settings.max_output_tokens)
                 + settings.reasoning_effort
+                + (language if language != "zh" else "")
             ).encode("utf-8")
         ).hexdigest()
         previous = store.previous_attempt(day)
@@ -142,9 +144,9 @@ def generate_checkpoint(
         )
         try:
             initial = call(
-                build_summary_request(covered, day), provider, settings, review=False
+                build_summary_request(covered, day, language=language), provider, settings, review=False
             )
-            summary = validate_plain_summary(initial)
+            summary = validate_plain_summary(initial, language=language)
             elapsed = round(time.perf_counter() - started, 3)
             store.save(day, covered, summary, turns=turns, model=model, seconds=elapsed)
             attempt.update(status="saved", seconds=elapsed)

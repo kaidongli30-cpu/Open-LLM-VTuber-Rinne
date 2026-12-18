@@ -10,6 +10,7 @@ from mcp.types import Tool
 from mcp.client.stdio import stdio_client
 
 from .server_registry import ServerRegistry
+from .tool_locale import mcp_text
 from ..privacy_logging import text_log_fields
 
 DEFAULT_TIMEOUT = timedelta(seconds=30)
@@ -47,6 +48,8 @@ class MCPClient:
         server_registery: ServerRegistry,
         send_text: Callable = None,
         client_uid: str = None,
+        *,
+        language: object = None,
     ) -> None:
         """Initialize the MCP Client."""
         self.exit_stack: AsyncExitStack = AsyncExitStack()
@@ -54,6 +57,7 @@ class MCPClient:
         self._list_tools_cache: Dict[str, List[Tool]] = {}  # Cache for list_tools
         self._send_text: Callable = send_text
         self._client_uid: str = client_uid
+        self._language = language
 
         if isinstance(server_registery, ServerRegistry):
             self.server_registery = server_registery
@@ -162,7 +166,10 @@ class MCPClient:
             error_text = (
                 response.content[0].text
                 if response.content and hasattr(response.content[0], "text")
-                else "Unknown server error"
+                else mcp_text(
+                    "Unknown server error", "Unknown server error",
+                    "サーバーで不明なエラーが発生しました。", language=self._language,
+                )
             )
             logger.error(
                 "MCPC: Error calling tool '{}': {}",

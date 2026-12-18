@@ -10,9 +10,11 @@ from threading import Thread
 
 from loguru import logger
 
+from ..prompt_locale import localized_text
 from ..official_route.record_storage import process_lock, replace_text
 from . import memory_status_report as memory_report
 from .message_time_context import memory_day_for_timestamp
+from .memory_notification_locale import with_memory_notification_locales
 
 
 RETRY_LIMIT = 3
@@ -22,6 +24,28 @@ ABANDONED = {
     "weekly": "连着三天没写成，先不写了；这一周照常用日记",
     "monthly": "连着三天没写成，先不写了；这个月照常用周记",
 }
+
+
+def _writing(language="zh"):
+    return localized_text(language, WRITING, "Writing in the background. You can keep chatting.",
+                 "バックグラウンドで作成中です。そのまま会話できます。")
+
+
+def _will_retry(language="zh"):
+    return localized_text(language, WILL_RETRY, "This attempt failed. We'll retry on the next startup tomorrow. Existing weekly memories and diaries stay available.",
+                 "今回は作成できませんでした。明日の起動時に再試行します。既存の週の記録や日記は引き続き使えます。")
+
+
+def _abandoned(kind, language="zh"):
+    if kind == "weekly":
+        return localized_text(language, ABANDONED[kind], "Writing failed three days in a row. This week's diaries are still available.",
+                     "三日続けて作成できなかったため、いったん終了します。今週の日記はそのまま使えます。")
+    return localized_text(language, ABANDONED[kind], "Writing failed three days in a row. This month's weekly memories are still available.",
+                 "三日続けて作成できなかったため、いったん終了します。今月の週の記録はそのまま使えます。")
+
+
+def _ready(language="zh"):
+    return localized_text(language, "写好了", "Ready", "作成できました")
 
 
 class PeriodicMemoryBusy(OSError):
@@ -84,9 +108,10 @@ def _can_attempt(previous: dict, day: str) -> bool:
 def _abandon(job, report, attempts, attempt, path, day):
     attempt["abandoned_on"] = day.isoformat()
     _save_attempts(path, attempts)
-    memory_report.record_step(report, job.kind, "failed", ABANDONED[job.kind])
+    message = _abandoned(job.kind)
+    memory_report.record_step(report, job.kind, "failed", message)
     logger.warning("[周记、月记] {}：{}", job.output_path.stem, ABANDONED[job.kind])
-    return "error", ABANDONED[job.kind]
+    return "error", "abandoned"
 
 
 def _generate_period(job, reference_time, report, attempts, path, day, announce):
@@ -116,7 +141,7 @@ def _generate_period(job, reference_time, report, attempts, path, day, announce)
         "consecutive": consecutive + 1,
     }
     _save_attempts(path, attempts)
-    memory_report.record_step(report, job.kind, "pending", WRITING)
+    memory_report.record_step(report, job.kind, "pending", _writing())
     announce()
     result = None
     try:
@@ -127,8 +152,8 @@ def _generate_period(job, reference_time, report, attempts, path, day, announce)
     if job.output_path.is_file():
         attempt["consecutive"] = 0
         _save_attempts(path, attempts)
-        memory_report.record_step(report, job.kind, "done", "写好了")
-        return "success", "写好了"
+        memory_report.record_step(report, job.kind, "done", _ready())
+        return "success", "ready"
     elif result is not None and result.status == "no_source":
         # Checking a period with no approved source is not a failed model run.
         attempt["consecutive"] = 0
@@ -137,18 +162,21 @@ def _generate_period(job, reference_time, report, attempts, path, day, announce)
     elif attempt["consecutive"] >= RETRY_LIMIT:
         return _abandon(job, report, attempts, attempt, path, day)
     else:
-        memory_report.record_step(report, job.kind, "failed", WILL_RETRY)
+        memory_report.record_step(report, job.kind, "failed", _will_retry())
         logger.warning("[周记、月记] {}：{}", key, WILL_RETRY)
-        return "error", WILL_RETRY
+        return "error", "retry"
 
 
-def _notification(level: str, description: str) -> dict:
-    return {
+def _notification(level: str, description) -> dict:
+    def heading(language):
+        return localized_text(language, "周记、月记整理", "Weekly and monthly memory", "週の記録と月の記録の整理")
+
+    return with_memory_notification_locales({
         "type": "memory-notification",
         "level": level,
-        "message": "周记、月记整理",
-        "description": description,
-    }
+        "message": heading("zh"),
+        "description": description("zh"),
+    }, message=heading, description=description)
 
 
 def _write_periodic_memories(
@@ -160,7 +188,7 @@ def _write_periodic_memories(
     def announce():
         nonlocal announced
         if not announced:
-            notifications.put(_notification("info", WRITING))
+            notifications.put(_notification("info", _writing))
             announced = True
 
     try:
@@ -193,8 +221,8 @@ def _write_periodic_memories(
                         job.output_path.stem,
                         type(exc).__name__,
                     )
-                    memory_report.record_step(report, job.kind, "failed", WILL_RETRY)
-                    outcome = "error", WILL_RETRY
+                    memory_report.record_step(report, job.kind, "failed", _will_retry())
+                    outcome = "error", "retry"
                 if outcome is not None:
                     outcomes[job.kind] = outcome
     except PeriodicMemoryBusy:
@@ -202,8 +230,8 @@ def _write_periodic_memories(
     except Exception as exc:
         logger.error("[周记、月记] 后台任务未完成：{}", type(exc).__name__)
         for kind in ("weekly", "monthly"):
-            memory_report.record_step(report, kind, "failed", WILL_RETRY)
-            outcomes[kind] = "error", WILL_RETRY
+            memory_report.record_step(report, kind, "failed", _will_retry())
+            outcomes[kind] = "error", "retry"
 
     if outcomes:
         level = (
@@ -211,10 +239,20 @@ def _write_periodic_memories(
             if any(outcome[0] == "error" for outcome in outcomes.values())
             else "success"
         )
-        description = "\n".join(
-            f"{memory_report.TASK_NAMES[kind]}｜{text}"
-            for kind, (_, text) in outcomes.items()
-        )
+        def description(language):
+            names = {
+                "weekly": localized_text(language, memory_report.TASK_NAMES["weekly"], "Weekly memory", "週の記録"),
+                "monthly": localized_text(language, memory_report.TASK_NAMES["monthly"], "Monthly memory", "月の記録"),
+            }
+            lines = []
+            for kind, (_, outcome) in outcomes.items():
+                if outcome == "abandoned":
+                    text = _abandoned(kind, language)
+                else:
+                    text = _ready(language) if outcome == "ready" else _will_retry(language)
+                lines.append(f"{names[kind]}｜{text}")
+            return "\n".join(lines)
+
         notifications.put(_notification(level, description))
 
 

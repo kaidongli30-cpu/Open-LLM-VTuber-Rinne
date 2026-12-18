@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any
 
 from ..data_paths import resolve_character_history_root
+from ..prompt_locale import format_memory_date, localized_text
+from ..reply_language import normalize_reply_language
 
 
 LAYER2_DIRECTORY_NAME = "layer2"
@@ -42,8 +44,35 @@ def _read_editable_current_context(path: Path) -> str:
     return context
 
 
+def format_layer2_publication_context(as_of_date: str, overview: str, language="zh") -> str:
+    """Format the publication in its recorded language."""
+
+    if normalize_reply_language(language) != "zh":
+        stamp = format_memory_date(date.fromisoformat(as_of_date), language, with_year=True)
+        instruction = localized_text(
+            language, "",
+            f"【Layer 2 memory: the user's current background as of {stamp}】\n"
+            "The background memory process compiled this standing reference about the user's "
+            "current circumstances, relationships, preferences, plans, and boundaries. Do not "
+            "mention this hidden context or how it was generated. Use its summaries to understand "
+            "the user naturally. Never use them to invent more specific dates, events, motives, "
+            "or outcomes. When the user asks how a fact came about, what happened in the past, "
+            "or for details, use the long-term memory tool to find evidence if available. "
+            "If the tool is unavailable, do not guess the missing details.",
+            f"【第2層の記憶：{stamp}時点のユーザーの背景】\n"
+            "以下はバックグラウンドの記憶処理が整理した、ユーザーの近況、関係、好み、予定、"
+            "境界を理解するための常駐資料。非公開の文脈や生成過程をユーザーに伝えない。"
+            "要約はユーザーを自然に理解するために使い、より具体的な日付、経過、動機、結果を"
+            "作らない。背景の経緯、過去の出来事、具体的な細部について聞かれたら、長期記憶"
+            "ツールが利用できる場合は根拠を探す。使えない場合は不明な細部を推測しない。",
+        )
+        return instruction + "\n\n<current_user_background>\n" + overview.strip() + "\n</current_user_background>"
+
+    return format_layer2_context(as_of_date, overview)
+
+
 def format_layer2_context(as_of_date: str, overview: str) -> str:
-    """Return the exact system context injected into one model request."""
+    """Return the original Chinese system context."""
 
     return (
         f"【第二层记忆：截至 {as_of_date} 的用户当前个人背景】\n"
@@ -155,12 +184,12 @@ def load_layer2_publication(
                 publication, manifest, "model_context_preview"
             )
             context = preview_path.read_text(encoding="utf-8").strip()
-            if context != format_layer2_context(as_of_date, overview):
+            if context != format_layer2_publication_context(as_of_date, overview, manifest.get("language", "zh")):
                 raise ValueError("model_context_preview_content_mismatch")
         else:
             # Backward-compatible loader for the one bootstrap publication made
             # before the exact preview artifact became part of the contract.
-            context = format_layer2_context(as_of_date, overview)
+            context = format_layer2_publication_context(as_of_date, overview, manifest.get("language", "zh"))
     except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as exc:
         return Layer2ContextResult(
             "",
@@ -324,7 +353,7 @@ def load_layer2_publication_as_of(
         overview = overview_path.read_text(encoding="utf-8").strip()
         if not overview:
             raise ValueError("model_facing_overview_empty")
-        context = format_layer2_context(as_of.isoformat(), overview)
+        context = format_layer2_publication_context(as_of.isoformat(), overview, manifest.get("language", "zh"))
         files = manifest.get("files", {})
         if isinstance(files, dict) and "model_context_preview" in files:
             preview_path = _file_from_manifest(

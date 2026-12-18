@@ -29,17 +29,17 @@ SUMMARY_MAX_OUTPUT_TOKENS = 2048
 _running: dict[str, tuple[Any, asyncio.Task]] = {}
 
 
-def summarizer(gemini, model: str, ledger):
+def summarizer(gemini, model: str, ledger, *, language: object = "zh"):
     """The text-only request that condenses what was watched (decision 22)."""
 
     from .perception import GeminiError
-    from .prompts import SUMMARY_PROMPT
+    from .prompts import summary_prompt
     from .usage import gemini_rmb, gemini_usage_tokens, gemini_worst_rmb
 
     async def summarize(summaries: list[str]) -> str | None:
         if not summaries or ledger.would_exceed(gemini_worst_rmb(model)):
             return None
-        text = SUMMARY_PROMPT + "\n" + "\n".join(summaries)
+        text = summary_prompt(language) + "\n" + "\n".join(summaries)
         started = time.perf_counter()
         try:
             reply = await gemini.generate(
@@ -134,6 +134,7 @@ def build_service(handler, websocket, client_uid: str, context, settings, projec
     from .usage import UsageLedger
 
     character = context.character_config
+    language = getattr(character, "reply_language", "zh")
     # The same root a desktop chat turn uses (RINNE_DATA_ROOT when set).
     history_root = character_history_root(character.conf_uid)
     absolute_root = Path(history_root)
@@ -145,7 +146,7 @@ def build_service(handler, websocket, client_uid: str, context, settings, projec
     make_perceiver = perceiver_factory(
         settings,
         gemini=gemini,
-        cache=PerceptionCache(watch_dir / "perception_cache"),
+        cache=PerceptionCache(watch_dir / "perception_cache", language=language),
         ledger=ledger,
         proxy_dir=project_root / cache_root() / PROXY_DIR_NAME,
         project_root=project_root,
@@ -205,8 +206,11 @@ def build_service(handler, websocket, client_uid: str, context, settings, projec
         conversation_tasks=handler.current_conversation_tasks,
         start_program_turn=start_program_turn,
         store_chat=store_chat,
-        summarize=summarizer(gemini, settings.perception_model, ledger),
+        summarize=summarizer(
+            gemini, settings.perception_model, ledger, language=language
+        ),
         ledger=ledger,
+        language=language,
     )
 
 

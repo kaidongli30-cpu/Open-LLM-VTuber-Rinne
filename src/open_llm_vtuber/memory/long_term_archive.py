@@ -13,6 +13,9 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+from ..prompt_locale import format_memory_date, localized_text
+from ..reply_language import current_reply_language, normalize_reply_language
+
 from ..data_paths import resolve_character_history_root
 from .periodic_theme_pipeline import is_no_continuous_theme_summary
 
@@ -77,11 +80,36 @@ class LongTermMemorySelection:
             key=lambda item: (item.start_date, item.end_date, item.kind),
         )
 
-    def to_llm_text(self) -> str:
+    def to_llm_text(self, language: str | None = None) -> str:
         """Format selected memories without exposing internal diagnostics."""
 
         if not self.total_entries:
             return ""
+
+        language = normalize_reply_language(language or current_reply_language())
+        if language != "zh":
+            sections = [localized_text(
+                language, "",
+                "These are long-term memories you wrote yourself. The system removed duplicate dates: "
+                "weekly memories and diaries are omitted for dates already covered by a monthly memory, "
+                "and diaries are omitted for dates covered by a weekly memory. Read them as past experiences. "
+                "If they conflict with something the user just stated clearly, follow the latest conversation.",
+                "以下はあなた自身が書いた長期記憶です。システムが日付の重複を除いています。"
+                "月の記録で扱う日付は週の記録と日記を重ねて提示せず、週の記録で扱う日付は日記を重ねて提示しません。"
+                "過去の経験として読み、ユーザーが今はっきり伝えた新しい状況と食い違う場合は、最新の会話を優先してください。",
+            )]
+            labels = (
+                {"monthly": "Monthly memory", "weekly": "Weekly memory", "diary": "Diary"}
+                if language == "en" else {"monthly": "月の記録", "weekly": "週の記録", "diary": "日記"}
+            )
+            separator = " to " if language == "en" else "〜"
+            punctuation = ": " if language == "en" else "："
+            for entry in self.ordered_entries():
+                period = format_memory_date(entry.start_date, language, with_year=True)
+                if entry.start_date != entry.end_date:
+                    period += separator + format_memory_date(entry.end_date, language, with_year=True)
+                sections.append(f"【{labels[entry.kind]}{punctuation}{period}】\n{entry.content}")
+            return "\n\n".join(sections)
 
         kind_labels = {"monthly": "月记", "weekly": "周记", "diary": "日记"}
         sections = [

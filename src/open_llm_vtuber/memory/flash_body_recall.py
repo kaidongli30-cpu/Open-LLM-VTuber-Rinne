@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .child_event_card import HEADER_LABELS
+
 import hashlib
 import re
 from bisect import bisect_left
@@ -29,7 +31,7 @@ class FlashBodyIndex:
             heading = self._clean("。".join(part for part in (card.title, card.scene) if part))
             body = "\n".join(
                 line for line in card.body.splitlines()
-                if not line.startswith(("事件名称：", "时间：", "景："))
+                if not line.startswith(HEADER_LABELS)
             )
             sentences = (self._clean(line) for line in _SENTENCE.split(body))
             texts = tuple(dict.fromkeys(text for text in (heading, *sentences) if text))

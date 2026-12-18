@@ -14,6 +14,8 @@ speaker attribution; v24 prompts require the latter separately.
 
 from __future__ import annotations
 
+from ..prompt_locale import localized_text
+
 import re
 from difflib import SequenceMatcher
 import unicodedata
@@ -152,19 +154,25 @@ def numeric_tokens(text):
             yield token
 
 
-def quote_feedback(item, diary):
+def quote_feedback(item, diary, language="zh"):
     feedback = []
-    sentences = [s.strip() for s in re.split(r'[。！？\n]', diary) if s.strip()]
+    separators = r"[.!?。！？\n]" if language == "en" else r"[。！？\n]"
+    sentences = [s.strip() for s in re.split(separators, diary) if s.strip()]
     for field in ('title', 'description'):
         for quote in _quotes(item[field])[0]:
             if not quote_allowed(quote, diary):
                 closest = max(sentences, key=lambda s: SequenceMatcher(None, _normalize(quote), _normalize(s)).ratio(), default='')
                 feedback.append({'field': field, 'unmatched': quote, 'closest_diary': closest,
-                                 'instruction': '这句未在日记自己的引号中，只在叙述里或无来源；请改为不带引号的转述，日记的我写凛祢、他写用户，不编造'})
+                                 'instruction': localized_text(
+                                     language,
+                                     '这句未在日记自己的引号中，只在叙述里或无来源；请改为不带引号的转述，日记的我写凛祢、他写用户，不编造',
+                                     "This line does not occur inside quotation marks in the diary. It appears only in the narration or has no source. Paraphrase without quotes, using Rinne for the diary's ‘I’ and the user for ‘he’. Do not invent anything.",
+                                     "この文は日記の引用内にはなく、地の文にしかないか、根拠がない。かぎ括弧を使わず言い換え、日記の「私」は凜祢、「彼」はユーザーと書く。創作しない。",
+                                 )})
     return feedback
 
 
-def remove_unmatched_quotes(item, diary):
+def remove_unmatched_quotes(item, diary, language="zh"):
     """Convert unsupported quotes to narration under the explicit trial policy."""
     result = dict(item)
     removed = 0
@@ -176,7 +184,15 @@ def remove_unmatched_quotes(item, diary):
                     wrapped = opening + quote + closing
                     occurrences = text.count(wrapped)
                     removed += occurrences
-                    text = text.replace(wrapped, narrative_pronouns(quote))
+                    if language == "en":
+                        quote_text = re.sub(r"\bI\b", "Rinne", quote)
+                        quote_text = re.sub(r"\b[Hh]e\b", "the user", quote_text)
+                    elif language == "ja":
+                        quote_text = re.sub(r"彼(?!女|ら)", "ユーザー", quote)
+                        quote_text = re.sub(r"私(?!立|用|信|服|語|的|物|生活|有|費)", "凜祢", quote_text)
+                    else:
+                        quote_text = narrative_pronouns(quote)
+                    text = text.replace(wrapped, quote_text)
         result[field] = text
     return result, removed
 
@@ -340,7 +356,7 @@ def _is_dangling_end(text: str) -> bool:
     return not (text[-1] in "。." and text[:-1].endswith(FINISHED_SPEECH_ENDINGS))
 
 
-def finished_description_pattern() -> str:
+def finished_description_pattern(language="zh") -> str:
     """JSON-schema ``pattern`` for a description that cannot stop in the middle of the writing.
 
     For the local model only (Ollama turns ``format`` into a grammar): neither a plain ``"``
@@ -353,11 +369,13 @@ def finished_description_pattern() -> str:
     the string for the wrong reason). The marks are sorted so that every run sends the same
     bytes.
     """
+    if language == "en":
+        return r'^[^"\\]*[' + "".join(sorted(END_MARKS - _PLAIN_QUOTES)) + "]$"
     return '^[^"\'\\\\]*[' + "".join(sorted(END_MARKS - _PLAIN_QUOTES)) + "]$"
 
 
 def cut_reasons(
-    item: Mapping[str, object], minimum: int, *, finished_descriptions: bool = True
+    item: Mapping[str, object], minimum: int, *, finished_descriptions: bool = True, language="zh"
 ) -> list[str]:
     """v27: reason codes when a description looks cut off in the middle of the writing.
 
@@ -386,7 +404,11 @@ def cut_reasons(
     text = description.rstrip()
     if text[-1] not in END_MARKS:
         reasons.append("description_no_end_mark")
-    elif finished_descriptions and _is_dangling_end(text):
+    elif finished_descriptions and (
+        _is_dangling_end(text) if language == "zh"
+        else bool(re.search(r"[:：][.!?。！？]$", text))
+        or language == "en" and bool(re.search(r"\b(?:said|asked|shouted|told)\.$", text, re.I))
+    ):
         reasons.append("description_dangling_end")
     return reasons
 
@@ -483,7 +505,7 @@ def outside_quotes(text: str) -> str:
     return _BOOK_TITLE.sub("", "".join(kept))
 
 
-def first_person_reasons(item: Mapping[str, object]) -> list[str]:
+def first_person_reasons(item: Mapping[str, object], language="zh") -> list[str]:
     """v25: ``description_first_person:N`` when 我 (我们 included) shows up N times
     outside quotations.
 
@@ -494,7 +516,12 @@ def first_person_reasons(item: Mapping[str, object]) -> list[str]:
     if not isinstance(description, str):
         return []
     text = outside_quotes(description)
-    for word in _SELF_WORDS:
-        text = text.replace(word, "")
-    count = text.count("我")
+    if language == "en":
+        count = len(re.findall(r"\b(?:I|me|my|mine|myself|we|us|our|ours|ourselves)\b", text, re.I))
+    elif language == "ja":
+        count = len(re.findall(r"私(?!立|用|信|服|語|的|物|生活|有|費)", text))
+    else:
+        for word in _SELF_WORDS:
+            text = text.replace(word, "")
+        count = text.count("我")
     return [f"description_first_person:{count}"] if count else []

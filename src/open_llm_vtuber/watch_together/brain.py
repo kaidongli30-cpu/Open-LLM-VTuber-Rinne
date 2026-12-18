@@ -23,8 +23,9 @@ from loguru import logger
 from ..agent.input_types import BatchInput, TextData, TextSource
 from ..memory.message_time_context import (
     add_message_time_context,
-    memory_day_for_timestamp,
+    format_current_time_context,
 )
+from ..reply_language import current_reply_language
 from .usage import (
     OFFICIAL_CHECK_RMB,
     UsageLedger,
@@ -36,21 +37,16 @@ from .usage import (
 RELAY_ERROR_PREFIXES = ("Error calling the chat endpoint", "__API_NOT_SUPPORT_TOOLS__")
 # Output allowance used for the worst-case estimate and when no usage arrives.
 ASSUMED_OUTPUT_TOKENS = 600
-WEEKDAYS = ("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日")
 BrainBackground = Callable[[datetime], Awaitable[dict]]
 
 
-def time_notification(now: datetime) -> str:
+def time_notification(now: datetime, language: object = "zh") -> str:
     """The exact current-time block of ``BasicMemoryAgent._to_messages``."""
 
-    return (
-        f"[当前时间：{now.strftime('%Y年%m月%d日 %H:%M')}，{WEEKDAYS[now.weekday()]}；"
-        f"当前记忆日：{memory_day_for_timestamp(now).isoformat()}（凌晨03:00分界）。"
-        "这是当前的准确时间与记忆日，如果回复中涉及信息请务必遵守]"
-    )
+    return format_current_time_context(now, language)
 
 
-def merge_same_role(messages: list[dict]) -> list[dict]:
+def merge_same_role(messages: list[dict], language: object = "zh") -> list[dict]:
     """Join neighbours of the same role into one message (a request copy only).
 
     A later part keeps its own time label inside the joined text, so the
@@ -69,14 +65,14 @@ def merge_same_role(messages: list[dict]) -> list[dict]:
             part = message["content"]
             stamp = message.get("timestamp")
             if "timestamp" in previous and isinstance(stamp, str):
-                part = add_message_time_context(part, stamp)
+                part = add_message_time_context(part, stamp, language=language)
             merged[-1] = {**previous, "content": previous["content"] + "\n\n" + part}
         else:
             merged.append(dict(message))
     return merged
 
 
-def history_messages(memory: list[dict]) -> tuple[list[str], list[dict]]:
+def history_messages(memory: list[dict], language: object = "zh") -> tuple[list[str], list[dict]]:
     """The history loop of ``_to_messages`` (legacy system folded), merged."""
 
     legacy: list[str] = []
@@ -91,17 +87,17 @@ def history_messages(memory: list[dict]) -> tuple[list[str], list[dict]]:
         stamp = message.get("timestamp")
         content = provider_message.get("content")
         if isinstance(stamp, str) and isinstance(content, str):
-            provider_message["content"] = add_message_time_context(content, stamp)
+            provider_message["content"] = add_message_time_context(content, stamp, language=language)
         messages.append(provider_message)
-    return legacy, merge_same_role(messages)
+    return legacy, merge_same_role(messages, language)
 
 
-def view_memory(memory: list[dict]) -> list[dict]:
+def view_memory(memory: list[dict], language: object = "zh") -> list[dict]:
     """Raw memory for the official route's own history builder, merged."""
 
     system = [m for m in memory if m.get("role") == "system"]
     turns = [m for m in memory if m.get("role") in ("user", "assistant")]
-    return [*system, *merge_same_role(turns)]
+    return [*system, *merge_same_role(turns, language)]
 
 
 def compose_system_prompt(agent, metadata: dict, legacy: list[str]) -> str:
@@ -183,9 +179,10 @@ def build_request(
     """Pure: copies the context, never touches the agent's turn state."""
 
     memory = [dict(m) for m in getattr(agent, "_memory", [])]
-    legacy, history = history_messages(memory)
+    language = current_reply_language()
+    legacy, history = history_messages(memory, language)
     system = compose_system_prompt(agent, metadata, legacy)
-    content = [dict(type="text", text=time_notification(now))]
+    content = [dict(type="text", text=time_notification(now, language))]
     content += [dict(type="text", text=block) for block in blocks if block]
     messages = [*history, dict(role="user", content=content)]
     request_metadata = dict(metadata, watch_together_request=True)
@@ -200,7 +197,7 @@ def build_request(
         system=system,
         messages=messages,
         input_data=input_data,
-        view=WatchAgentView(agent, view_memory(memory), system),
+        view=WatchAgentView(agent, view_memory(memory, language), system),
         user_text=blocks[0],
         now=now,
         characters=characters,

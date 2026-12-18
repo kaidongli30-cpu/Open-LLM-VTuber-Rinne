@@ -8,7 +8,9 @@ from datetime import date, timedelta
 from pathlib import Path
 
 from ..config_manager.daily_child_event import DailyChildEventGenerationConfig
-from ..reply_language import localize_written_prompt
+from ..prompt_locale import localized_prompt_path, localized_text
+from ..reply_language import reply_language_from_conf
+from .child_event_card import card_field_value
 from ..config_manager.utils import read_yaml
 from .daily_child_event_providers import (
     DailyChildEventGenerationResult,
@@ -145,26 +147,49 @@ def recent_titles(day, new_root, formal_root):
             raise TrialStop('previous_trial_date_missing')
         for path in sorted(directory.glob('*.txt')):
             for line in path.read_text(encoding='utf8').splitlines():
-                if line.startswith('事件名称：'):
-                    titles.append(line.removeprefix('事件名称：').strip())
+                if (title := card_field_value(line, 'title')) is not None:
+                    titles.append(title)
     return titles
 
 
 def generate_day(day, diary, recent, frequencies, count, call, *, language="zh"):
     from .child_event_hooks import _quotes, check_event, quote_feedback, remove_unmatched_quotes
-    system = (PROMPT_ROOT / 'child_event_system_v24.txt').read_text(encoding='utf8')
-    task = (PROMPT_ROOT / 'child_event_task_v24.txt').read_text(encoding='utf8')
-    task = localize_written_prompt(task, language, add_rule=False, scale_prose=True)
+    from .japanese_output import event_characters, japanese_feedback, retained_japanese_characters
+
+    def issues_for(item):
+        issues = check_event(item, diary, recent, frequencies, count)
+        if chars := event_characters(language, item):
+            issues.append(japanese_feedback(chars))
+        return issues
+
+    system = localized_prompt_path(PROMPT_ROOT / 'child_event_system_v24.txt', language).read_text(encoding='utf8')
+    task = localized_prompt_path(PROMPT_ROOT / 'child_event_task_v24.txt', language).read_text(encoding='utf8')
     task = task.replace('{MEMORY_DAY}', day).replace('{DIARY_TEXT}', diary)
     task = task.replace('{RECENT_TITLES}', json.dumps(recent, ensure_ascii=False))
     sources = _quotes(diary)[0]
-    task = task.replace('{ALLOWED_QUOTES}', json.dumps(sources, ensure_ascii=False) if sources else '今天不要用引号')
+    task = task.replace(
+        '{ALLOWED_QUOTES}',
+        json.dumps(sources, ensure_ascii=False) if sources else localized_text(
+            language, '今天不要用引号', 'Do not use quotation marks today.', '今日はかぎ括弧を使わない。'
+        ),
+    )
     result = call(system, task, 0)
     try:
         normalized, removed = validate_trial_response(result.text, day, language)
     except (ValueError, RuntimeError) as exc:
-        result = call(system, task + '\n上次输出未通过严格 JSON 检查：' + str(exc)
-                      + '\n按原要求重写一次，只输出规定的根字段。', 1)
+        result = call(
+            system,
+            task + localized_text(
+                language, '\n上次输出未通过严格 JSON 检查：',
+                '\nThe previous output failed strict JSON validation: ',
+                '\n前の出力は厳密なJSONチェックを通らなかった：',
+            ) + str(exc) + localized_text(
+                language, '\n按原要求重写一次，只输出规定的根字段。',
+                '\nRewrite once following the original requirements. Output only the specified root fields.',
+                '\n元の要件に従って一度書き直し、指定のルートフィールドだけを出力する。',
+            ),
+            1,
+        )
         try:
             normalized, removed = validate_trial_response(result.text, day, language)
         except (ValueError, RuntimeError) as final:
@@ -172,7 +197,7 @@ def generate_day(day, diary, recent, frequencies, count, call, *, language="zh")
         stripped = 0
         conversions = []
         for i, item in enumerate(normalized['memories']):
-            normalized['memories'][i], n = remove_unmatched_quotes(item, diary)
+            normalized['memories'][i], n = remove_unmatched_quotes(item, diary, language)
             if n:
                 conversions.append({'before': item, 'after': normalized['memories'][i], 'count': n})
             stripped += n
@@ -180,13 +205,20 @@ def generate_day(day, diary, recent, frequencies, count, call, *, language="zh")
                   for item in normalized['memories']]
         return normalized, {'conversions': conversions, 'quotes_removed': stripped, 'format_echo_removed': removed, 'attempts': [{'issues': ['schema_invalid']}, {'issues': issues}],
                             'issues': issues}, result.metadata
-    issues = [check_event(item, diary, recent, frequencies, count)
-              for item in normalized['memories']]
+    issues = [issues_for(item) for item in normalized['memories']]
     attempts = [{'issues': issues, 'format_echo_removed': removed}]
     failed = [i for i, reasons in enumerate(issues) if reasons]
     if failed:
-        retry_task = task + '\n只重写以下不合格条目，保持条目顺序和件数；不新增其他事件。\n' + json.dumps([
-            {'item': normalized['memories'][i], 'reasons': issues[i], 'quote_feedback': quote_feedback(normalized['memories'][i], diary)} for i in failed
+        retry_task = task + localized_text(
+            language, '\n只重写以下不合格条目，保持条目顺序和件数；不新增其他事件。\n',
+            '\nRewrite only the entries below that failed checks. Keep their order and number. Do not add any other events.\n',
+            '\n以下の確認を通らなかった項目だけを書き直す。順番と件数を保ち、ほかの出来事は加えない。\n',
+        ) + json.dumps([
+            {
+                'item': normalized['memories'][i],
+                'reasons': issues[i],
+                'quote_feedback': quote_feedback(normalized['memories'][i], diary, language),
+            } for i in failed
         ], ensure_ascii=False)
         retry = call(system, retry_task, 1)
         try:
@@ -207,11 +239,14 @@ def generate_day(day, diary, recent, frequencies, count, call, *, language="zh")
     stripped = 0
     conversions = []
     for i, item in enumerate(normalized['memories']):
-        normalized['memories'][i], n = remove_unmatched_quotes(item, diary)
+        normalized['memories'][i], n = remove_unmatched_quotes(item, diary, language)
         if n:
             conversions.append({'before': item, 'after': normalized['memories'][i], 'count': n})
         stripped += n
     issues = [check_event(item, diary, recent, frequencies, count) for item in normalized['memories']]
+    issues = [issues_for(item) for item in normalized['memories']]
+    for item in normalized['memories']:
+        retained_japanese_characters("events/v24", event_characters(language, item))
     return normalized, {'conversions': conversions, 'quotes_removed': stripped, 'format_echo_removed': removed, 'attempts': attempts, 'issues': issues}, result.metadata
 
 
@@ -225,6 +260,7 @@ def run(trial=TRIAL, config_path=Path('conf.yaml')):
     frequencies, count = build_document_frequency([
         p.read_text(encoding='utf8') for p in sorted(diaries.glob('diary_*.txt'))
     ])
+    language = reply_language_from_conf(config_path)
     settings = trial_settings(config_path)
     ledger = Ledger(trial / 'cost.json')
     for offset in range((LAST - FIRST).days + 1):
@@ -238,7 +274,7 @@ def run(trial=TRIAL, config_path=Path('conf.yaml')):
             return ledger.call(day, system, task, trial / 'calls-round3' / day / str(attempt), settings)
         try:
             normalized, validation, metadata = generate_day(
-                day, diary_path.read_text(encoding='utf8'), recent, frequencies, count, call,
+                day, diary_path.read_text(encoding='utf8'), recent, frequencies, count, call, language=language,
             )
         except DayFormatSkip as exc:
             write_json(target / 'skip.json', {'day': day, 'reason': str(exc)})
@@ -250,7 +286,7 @@ def run(trial=TRIAL, config_path=Path('conf.yaml')):
         event_dir.mkdir(parents=True, exist_ok=False)
         for index, item in enumerate(normalized['memories'], 1):
             filename = f"{day}_{index:02d}_{_safe_title(item['title'])}.txt"
-            (event_dir / filename).write_text(_render_event(day, item, diary_path), encoding='utf8')
+            (event_dir / filename).write_text(_render_event(day, item, diary_path, language), encoding='utf8')
         review = _render_review(day, normalized, 0, diary_path, metadata).replace('+ v2.3', '+ v2.4 试跑')
         review += '\n已改成转述，说话人请核对：' + str(validation.get('quotes_removed', 0)) + '\n## v24 程序检查\n' + json.dumps(validation, ensure_ascii=False, indent=2)
         (target / f'审阅_{day}.md').write_text(review, encoding='utf8')

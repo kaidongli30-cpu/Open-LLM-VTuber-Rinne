@@ -30,6 +30,8 @@ from .state import OfficialRouteState, estimate_turn_reserve
 from .request_budget import RequestBudget, safe_decisions
 from .record_storage import append_row
 from ..memory.message_time_context import add_message_time_context
+from ..prompt_locale import conversation_prompt, localized_text
+from ..reply_language import current_reply_language
 
 
 def _now(metadata=None):
@@ -186,19 +188,26 @@ class OfficialRouteRuntime:
         return self.state.parse_manual_command(text) if self.enabled else None
 
     async def handle_command(self, text, metadata=None):
+        language = current_reply_language()
         mode = self.parse_command(text)
         if mode is None:
             return None
         if mode == "invalid":
-            return "⚙ 没有这个指令。可用：/anthropic、/openai、/relay，/official 回到上次的官方通道"
+            return localized_text(
+                language, "⚙ 没有这个指令。可用：/anthropic、/openai、/relay，/official 回到上次的官方通道",
+                "⚙ Unknown command. Use /anthropic, /openai, or /relay (/apinebula). Use /official to return to the last official route.",
+                "⚙ このコマンドはありません。/anthropic、/openai、/relay（/apinebula）が使えます。/official で前回の公式ルートに戻ります。",
+            )
         await self.state.set_manual(mode, now=_now(metadata))
         await self.state.render_status(now=_now(metadata))
         selected = (await self.state.snapshot(now=_now(metadata)))["route"]
-        return {
+        original = {
             "anthropic": "⚙ 已切到 Anthropic",
             "openai": "⚙ 已切到 OpenAI",
             "apinebula": "⚙ 已切到中转站",
         }[selected]
+        name = {"anthropic": "Anthropic", "openai": "OpenAI", "apinebula": "APINebula"}[selected]
+        return localized_text(language, original, f"⚙ Switched to {name}", f"⚙ {name} に切り替えました")
 
     def _history(self, agent, current_text=None):
         memory = deepcopy(getattr(agent, "_memory", []))
@@ -226,9 +235,10 @@ class OfficialRouteRuntime:
 
     def _backgrounds(self, agent, metadata):
         from ..agent.agents.basic_memory_agent import SCREEN_TEXT_READING_INSTRUCTIONS
+        from .clean_view import CORE_PRINCIPLE_HEADINGS
 
         persona = getattr(agent, "_system", "")
-        if "【核心原则】" not in persona:
+        if not any(heading in persona for heading in CORE_PRINCIPLE_HEADINGS):
             raise ValueError("protected_anchor_missing")
         memory_rules = "\n\n".join(
             getattr(metadata.get(name), "decision_instructions", "")
@@ -239,7 +249,7 @@ class OfficialRouteRuntime:
             (
                 "persona",
                 persona,
-                dict(anchors=tuple(a for a in FIXED_ANCHORS if a in persona)),
+                dict(anchors=tuple(a for a in (*FIXED_ANCHORS, *CORE_PRINCIPLE_HEADINGS[1:]) if a in persona)),
             ),
             ("layer2", metadata.get("layer2_user_background", ""), dict(layer2=True)),
             ("recent", getattr(agent, "_recent_memory_context", ""), dict(recent=True)),
@@ -250,7 +260,8 @@ class OfficialRouteRuntime:
                 getattr(agent, "_official_tool_instructions", lambda: "")(),
                 {},
             ),
-            ("image_rules", SCREEN_TEXT_READING_INSTRUCTIONS, {}),
+            ("image_rules", conversation_prompt("screen_text_reading", current_reply_language(),
+                                               SCREEN_TEXT_READING_INSTRUCTIONS), {}),
             # SDK-generated field outside the protocol exemption list. Check
             # it once in background, then only reuse its A record at send.
             ("wire_protocol", "stream", {}),
@@ -595,7 +606,7 @@ class OfficialRouteRuntime:
                     "timestamp" if role == "user" else "assistant_timestamp"
                 )
                 content = (
-                    add_message_time_context(text, stamp)
+                    add_message_time_context(text, stamp, language=current_reply_language())
                     if isinstance(stamp, str)
                     else text
                 )

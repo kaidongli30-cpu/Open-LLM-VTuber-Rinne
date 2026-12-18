@@ -1,0 +1,7 @@
+Check a doorway or gist against its source facts. Do not rewrite. A doorway or gist is a summary and may omit separate events, dates, and scene details. Mark inconsistent if:
+- It adds an event, feeling, reason, or effect absent from the source.
+- It reverses who said or did something, whose feeling it is, or a negation, condition, or exception.
+- The source has a mutually agreed recurring rule but the summary loses the trigger or who must do what.
+- The source tells how it ended (the other person's response or the outcome), and the doorway gives no indication of it.
+- It lacks a subject or object or cannot be understood alone.
+Answer each index exactly once with consistent and a brief reason.

@@ -8,12 +8,19 @@ import json
 import re
 import unicodedata
 from collections import Counter
-from datetime import date, timedelta
+from datetime import timedelta
 from pathlib import Path
 
 from loguru import logger
 
-from ..reply_language import normalize_reply_language
+from .memory_wire import wire_values
+from ..prompt_locale import (
+    EN_MEMORY_DATE_PATTERN,
+    MONTH_NAMES,
+    localized_text,
+    parse_memory_date,
+)
+from ..reply_language import normalize_reply_language, prose_character_limit, prose_validation_limit
 from . import layer2_aging as aging
 from . import layer2_degradation as degradation
 from . import layer2_door_diary as diary
@@ -58,18 +65,41 @@ _EN_BODY_DATE = re.compile(
     re.IGNORECASE,
 )
 _ISO_EVENT_DATE = re.compile(r"(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)")
+_EN_IDENTITY_LEAD = re.compile(r"^The user is an?\s", re.IGNORECASE)
 
 
 def _age(current, stamp):
     return (v.day(current) - v.day(stamp)).days
 
 
+def review_retry_reason(reason, language):
+    """Localize review feedback produced by the program, keeping the model's reason."""
+    if reason == "原意审未能完成":
+        return localized_text(
+            language, reason, "The source consistency check did not complete.",
+            "出典との整合確認が完了しなかった。",
+        )
+    prefix = "门名和日记对不上："
+    if reason.startswith(prefix):
+        return localized_text(
+            language, prefix, "The doorway name disagrees with the diary: ",
+            "扉名が日記と一致しない：",
+        ) + reason[len(prefix):]
+    return reason
+
+
 def _request(kind, rows, errors, caller, directory):
-    task = json.dumps(rows, ensure_ascii=False) + "\n【只改这些编号和问题】\n"
+    language = getattr(caller, "language", "zh")
+    if kind == "memory_weight":
+        errors = {mid: review_retry_reason(reason, language) for mid, reason in errors.items()}
+    task = json.dumps(wire_values(rows, language), ensure_ascii=False) + localized_text(
+        language, "\n【只改这些编号和问题】\n",
+        "\n【Repair only these IDs and issues】\n", "\n【該当番号と問題だけを修正】\n",
+    )
     return degradation.recover_rows(
         caller,
         kind,
-        v.prompt(kind),
+        v.prompt(kind, language=language),
         task + json.dumps(errors, ensure_ascii=False),
         directory,
         list_key="decisions",
@@ -225,12 +255,17 @@ def verified_event_date(value, statement, current):
         raise ValueError("event_date_invalid") from None
     if stamp > v.day(current):
         raise ValueError("event_date_in_future")
-    if not any(
+    numeric_match = any(
         (year is None or year == stamp.year)
         and month == stamp.month
         and day == stamp.day
         for year, month, day in written_dates(statement)
-    ):
+    )
+    english_match = any(
+        parse_memory_date(written, default_year=stamp.year) == stamp
+        for written in re.findall(rf"\b{EN_MEMORY_DATE_PATTERN}\b", statement)
+    )
+    if not (numeric_match or english_match):
         raise ValueError("event_date_not_in_statement")
     return stamp.isoformat()
 
@@ -383,9 +418,26 @@ def sort_events(state, current, caller, directory, *, fact_ids=None):
                 dest = choice["destination"]
                 start, stamp = spans[fid]
                 fact = candidates[fid]
+                record = dict(choice)
+                # A move retires the whole row, including any standing identity
+                # at its start. A later anecdote cannot make that safe.
+                if (
+                    language == "en"
+                    and dest != "background"
+                    and fact["kind"] == "现状"
+                    and fact.get("temporal_class") in ("ongoing", "persistent")
+                    and _EN_IDENTITY_LEAD.match(fact["statement"])
+                ):
+                    record.update(
+                        model_destination=dest,
+                        destination="background",
+                        event_date=None,
+                        reason="The row includes the user's standing identity.",
+                    )
+                    dest = "background"
                 try:
                     event_date = verified_event_date(
-                        choice.get("event_date"), fact["statement"], current
+                        record.get("event_date"), fact["statement"], current
                     )
                 except ValueError as exc:
                     errors[fid] = str(exc)
@@ -396,7 +448,6 @@ def sort_events(state, current, caller, directory, *, fact_ids=None):
                 if dest == "archive" and age < EVENT_DAYS:
                     errors[fid] = "date_outside_destination"
                     continue
-                record = dict(**choice)
                 if dest == "memory":
                     source_date = spans[fid][1]
                     matches = [
@@ -494,15 +545,15 @@ def sort_events(state, current, caller, directory, *, fact_ids=None):
     return audit
 
 
-def _weight_errors(row, memory, diary_source=None):
+def _weight_errors(row, memory, diary_source=None, *, language="zh"):
     name = row["name"].strip()
     if not row["reason"].strip():
         return "empty_reason"
     if row["weight"] == "light":
         return "light_has_name" if name else None
-    if not name or len(name) > 25 or "\n" in name:
+    if not name or len(name) > prose_validation_limit(25, language) or "\n" in name:
         return "name_length"
-    if v.reader_user_word(name) or v.person_word(name) or v.obsolete_words(name):
+    if (language == "zh" and v.reader_user_word(name)) or v.person_word(name) or v.obsolete_words(name):
         return "name_language"
     source = diary_source["diaries"] if diary_source else _source(memory)
     original = "\n".join(str(value or "") for value in source.values())
@@ -511,12 +562,49 @@ def _weight_errors(row, memory, diary_source=None):
         for quote, _, _ in v.quote_spans(name)
     ):
         return "invented_quote"
-    if v.first_time_count(name) and not v.first_time_count(original):
+    if v.first_time_count(name, language) and not v.first_time_count(original, language):
         return "invented_first_time"
     return None
 
 
-def _weight_retry_message(code, name):
+def _weight_retry_message(code, name, language="zh"):
+    if normalize_reply_language(language) != "zh":
+        limit = prose_character_limit(25, language)
+        feedback = {
+            "name_language": (
+                f"Use a name under {limit} characters with the correct subject and no first or second person or relative dates outside quotations.",
+                f"{limit}文字以内で主体を正しく示し、引用外の一人称・二人称と相対日付を避ける。",
+            ),
+            "name_length": (
+                f"For heavy, give one line of at most {limit} characters stating who did what.",
+                f"heavy なら誰が何をしたか一行{limit}文字以内で書く。",
+            ),
+            "invented_quote": (
+                "Quote only the exact source text. If unsuitable, remove the quotation marks.",
+                "引用するのは原文にある発言だけ。適切な原文がなければ引用符を外す。",
+            ),
+            "invented_first_time": (
+                "The source does not explicitly say it was a first. Remove the claim and identify the event.",
+                "根拠に初めてと明記されていない。「初めて」を外し、出来事を示す。",
+            ),
+            "empty_reason": (
+                "Give one reason based on information in the memory.", "思い出の記述だけを使って理由を一文書く。",
+            ),
+            "light_has_name": (
+                "Use an empty name for light. Choose heavy only if it merits a name.",
+                "light の name は空にする。名前を残すべきときだけ heavy とする。",
+            ),
+            "id_missing_or_duplicate": (
+                "Submit exactly one decision per input ID.", "入力番号ごとに一件だけ決定を出す。",
+            ),
+            "unexpected_id": (
+                "Answer only input IDs, exactly once each.", "提示された番号だけに一度ずつ答える。",
+            ),
+        }
+        if code in feedback:
+            return localized_text(language, "", *feedback[code])
+        return code
+
     reader = v.READER_NAME
     intro = f"上次的名字「{name}」没通过："
     if code == "name_language":
@@ -576,21 +664,15 @@ def _append_to_door(state, memory, name):
     memory["faded_into"] = door_id
 
 
-def _anniversary_hints(line, memory):
+def _anniversary_hints(line, memory, language="zh"):
     first, last = v.day(memory["date_start"]), v.day(memory["date_end"])
-    matches = list(_ANNIVERSARY_DATE.finditer(line))
+    matches = list(v.ANNIVERSARY_DATE.finditer(line))
     result = []
     for i, match in enumerate(matches):
-        year, month, day = match.groups()
-        years = [int(year)] if year else range(first.year, last.year + 1)
-        for candidate_year in years:
-            try:
-                stamp = date(candidate_year, int(month), int(day))
-            except ValueError:
-                continue
-            if first <= stamp <= last:
-                break
-        else:
+        if not any(
+            (stamp := v.promise_dates.written_date(match[0], year)) and first <= stamp <= last
+            for year in range(first.year, last.year + 1)
+        ):
             continue
         end = matches[i + 1].start() if i + 1 < len(matches) else len(line)
         suffix = line[match.end() : end].strip()
@@ -603,7 +685,8 @@ def _anniversary_hints(line, memory):
         if not name:
             prefix = re.split(r"[、，,；;。！？]", line[: match.start()])[-1].strip()
             name = prefix.rstrip("：:").split("定在", 1)[0] or match[0]
-        result.append(f"落在纪念日上（{name}）")
+        result.append(localized_text(language, f"落在纪念日上（{name}）",
+                                     f"Falls on a listed special date ({name})", f"記念日に当たる（{name}）"))
     return list(dict.fromkeys(result))
 
 
@@ -618,7 +701,8 @@ def _deferred_for_diary(memory, current):
     return days >= 3
 
 
-def weigh_memories(state, memories, current, caller, directory, *, history=None, read_diary=None):
+def weigh_memories(state, memories, current, caller, directory, *, history=None, read_diary=None, language=None):
+    language = normalize_reply_language(language or getattr(caller, "language", None))
     anniversaries = state.get("anniversaries", {}).get("line", "")
     audit = dict(
         batches=0,
@@ -646,7 +730,7 @@ def weigh_memories(state, memories, current, caller, directory, *, history=None,
                 row = dict(**_source(memory), reading_line=memory.get("reading_line"))
                 if memory["memory_id"] in diary_sources:
                     row.update(diary_sources[memory["memory_id"]])
-                hints = _anniversary_hints(anniversaries, memory)
+                hints = _anniversary_hints(anniversaries, memory, language)
                 if hints:
                     row["anniversary_hint"] = "；".join(hints)
                 rows.append(row)
@@ -663,7 +747,10 @@ def weigh_memories(state, memories, current, caller, directory, *, history=None,
                 mid = choice["memory_id"]
                 if mid not in by_id or mid in errors:
                     continue
-                problem = _weight_errors(choice, by_id[mid], diary_sources.get(mid))
+                problem = _weight_errors(
+                    choice, by_id[mid], diary_sources.get(mid),
+                    language=language,
+                )
                 if problem:
                     errors[mid] = problem
                 else:
@@ -752,7 +839,7 @@ def weigh_memories(state, memories, current, caller, directory, *, history=None,
             if attempt == 0:
                 names = {row["memory_id"]: row["name"].strip() for row in choices}
                 retry_messages = {
-                    mid: _weight_retry_message(reason, names.get(mid, ""))
+                    mid: _weight_retry_message(reason, names.get(mid, ""), getattr(caller, "language", "zh"))
                     if mid in local_errors and mid not in semantic_errors
                     else reason
                     for mid, reason in errors.items()
@@ -821,7 +908,8 @@ def memory_window(state, current):
     return near, aged
 
 
-def advance(state, current, caller, examples, directory, *, history=None, read_diary=None):
+def advance(state, current, caller, examples, directory, *, history=None, read_diary=None, language=None):
+    language = normalize_reply_language(language or getattr(caller, "language", None))
     state["memory_timeline_version"] = VERSION
     near, aged = memory_window(state, current)
     lines = [
@@ -832,7 +920,7 @@ def advance(state, current, caller, examples, directory, *, history=None, read_d
             or memory.get("line_stale")
             or not memory.get("reading_line")
             or v.memory_text_errors(
-                memory["reading_line"], memory, current, timeline=True
+                memory["reading_line"], memory, current, timeline=True, language=language
             )
         )
     ]
@@ -850,6 +938,7 @@ def advance(state, current, caller, examples, directory, *, history=None, read_d
             Path(directory) / "memory_weight",
             history=history,
             read_diary=read_diary,
+            language=language,
         )
 
 
@@ -857,9 +946,9 @@ def assemble(state, current, *, previous_rows=(), language="zh"):
     lines = []
     anniversary = state["anniversaries"]["line"]
     if anniversary:
-        lines.append(dict(text="纪念日：" + anniversary, source_ids=["anniversaries"]))
+        lines.append(dict(text=localized_text(language, *v.ANNIVERSARY_LABELS) + anniversary, source_ids=["anniversaries"]))
     for _, door in sorted(state.get("memory_doors", {}).items()):
-        lines.append(memory_door_line(door))
+        lines.append(memory_door_line(door, language=language))
     memories, aged = memory_window(state, current)
     prior_by_id = {
         row["source_ids"][0]: row
@@ -877,11 +966,11 @@ def assemble(state, current, *, previous_rows=(), language="zh"):
         text = short_fallback(memory, current, language=language)
         if not text:
             continue
-        date = v.date_label(memory["date_start"], memory["date_end"], current)
-        lines.append(dict(text=date + "：" + text, source_ids=[memory["memory_id"]]))
+        date = v.date_label(memory["date_start"], memory["date_end"], current, language)
+        lines.append(dict(text=date + localized_text(language, "：", ": ", "：") + text, source_ids=[memory["memory_id"]]))
     return dict(
         block=4,
-        title=v.BLOCK_TITLES[4],
+        title=v.block_title(4, language),
         lines=lines,
         omitted=[],
         rendered_on=v.iso(current),
@@ -891,17 +980,21 @@ def assemble(state, current, *, previous_rows=(), language="zh"):
     )
 
 
-def memory_door_line(door):
+def memory_door_line(door, *, language="zh"):
     year, month = door["month"].split("-")
     # Keep all reverse links to the source memories even when the display
     # names of two of those memories happen to be identical.
+    label = localized_text(
+        language, f"门｜{year}年{int(month)}月：",
+        f"Door｜{MONTH_NAMES[int(month) - 1]} {year}: ", f"扉｜{year}年{int(month)}月：",
+    )
     return dict(
-        text=f"门｜{year}年{int(month)}月：" + "、".join(dict.fromkeys(door["names"])),
+        text=label + localized_text(language, "、", " / ", "、").join(dict.fromkeys(door["names"])),
         source_ids=[door["door_id"]],
     )
 
 
-def apply_manual_door_edits(state, added, removed, current, changes):
+def apply_manual_door_edits(state, added, removed, current, changes, *, language="zh"):
     """Treat an existing monthly door as an edit of its labels and reverse links."""
     doors = state.get("memory_doors", {})
     rows_by_source = {tuple(row["source_ids"]): row for row in removed}
@@ -913,9 +1006,16 @@ def apply_manual_door_edits(state, added, removed, current, changes):
     revised = {}
     ambiguous_deletion = False
     for text in added:
-        match = re.fullmatch(r"门｜([0-9]{4})年([0-9]{1,2})月：(.+)", text)
-        names = [name.strip() for name in match[3].split("、")] if match else []
-        month = f"{match[1]}-{int(match[2]):02d}" if match else ""
+        match = re.fullmatch(r"(?:门|扉)｜([0-9]{4})年([0-9]{1,2})月：(.+)", text)
+        english = re.fullmatch(r"Door｜(" + "|".join(MONTH_NAMES) + r") ([0-9]{4}): (.+)", text)
+        if match:
+            month = f"{match[1]}-{int(match[2]):02d}"
+            names = [name.strip() for name in match[3].split("、")]
+        elif english:
+            month = f"{english[2]}-{MONTH_NAMES.index(english[1]) + 1:02d}"
+            names = [name.strip() for name in english[3].split(" / ")]
+        else:
+            month, names = "", []
         if month not in removed_doors:
             # An invalid date, changed month or unidentifiable line may be an edit.
             # Keep unmatched old doors because a deletion cannot be inferred here.
@@ -933,7 +1033,7 @@ def apply_manual_door_edits(state, added, removed, current, changes):
                 rows.append(old_row)
             else:
                 del doors[month]
-                changes.append(f"块4 删了门：{door_id}")
+                changes.append(localized_text(language, f"块4 删了门：{door_id}", f"Block 4, removed doorway {door_id}.", f"第4欄の扉 {door_id} を削除。"))
             continue
         replacement = revised[month]
         old_names = list(dict.fromkeys(door["names"]))
@@ -955,7 +1055,7 @@ def apply_manual_door_edits(state, added, removed, current, changes):
                     )
             door["names"] = [rename[name] for name in door["names"]]
             if names != old_names:
-                changes.append(f"块4 改了门名：{door_id}")
+                changes.append(localized_text(language, f"块4 改了门名：{door_id}", f"Block 4, edited the names in doorway {door_id}.", f"第4欄の扉名 {door_id} を修正。"))
         elif (
             len(names) < len(old_names)
             and len(set(names)) == len(names)
@@ -968,18 +1068,22 @@ def apply_manual_door_edits(state, added, removed, current, changes):
             ]
             door["names"] = [name for name, _ in kept]
             door["door_sources"] = [source for _, source in kept]
-            changes.append(f"块4 删了门名：{door_id}")
+            changes.append(localized_text(language, f"块4 删了门名：{door_id}", f"Block 4, removed a name in doorway {door_id}.", f"第4欄の扉名 {door_id} の名前を削除。"))
         else:
             logger.warning("[第二层记忆] manual_door_invalid_edit:{}", door_id)
             rows.append(old_row)
             continue
-        rows.append(memory_door_line(door))
+        rows.append(memory_door_line(door, language=language))
 
     rows.extend(rows_by_source.values())
     return rows
 
 
 def _localized_sentence(text, language):
+    if language == "en":
+        text = re.sub(r"\s*[,;:]+\s*(?=[.!?。！？]?$)", "", text).rstrip()
+        if not text:
+            return ""
     punctuation = {
         "en": {"。": ".", "！": "!", "？": "?"},
         "ja": {".": "。", "!": "！", "?": "？"},
@@ -1010,7 +1114,7 @@ def short_fallback(memory, current, *, language="zh"):
         if not source:
             continue
         text = v.fallback_memory_text(v.clean(source))
-        if not v.memory_text_errors(text, memory, current, timeline=True) and not (
+        if not v.memory_text_errors(text, memory, current, timeline=True, language=language) and not (
             v.reader_user_word(text) or v.person_word(text) or v.obsolete_words(text)
         ):
             return text
@@ -1070,7 +1174,7 @@ def _event_clauses(text, *, language="zh"):
 
 def _valid_event_line(text, memory, current, *, language="zh"):
     return not (
-        v.memory_text_errors(text, memory, current, timeline=True)
+        v.memory_text_errors(text, memory, current, timeline=True, language=language)
         or _body_date_pattern(language).search(text)
         or v.reader_user_word(text)
         or v.person_word(text)
@@ -1155,7 +1259,7 @@ def reshape_once(
         path = directory / step
         if step == "manual":
             projection, _, _, audit = v.apply_manual_edits(
-                state, projection, edited_overview, current
+                state, projection, edited_overview, current, language=language
             )
             original = copy.deepcopy(state)
         elif step == "classification":
@@ -1181,7 +1285,7 @@ def reshape_once(
                     continue
                 if memory.get("faded_on"):
                     memory["legacy_faded_on"] = memory.pop("faded_on")
-            lines, weights = advance(state, current, caller, examples, path)
+            lines, weights = advance(state, current, caller, examples, path, language=language)
             audit = dict(memory_lines=lines, memory_weight=weights)
         elif step == "render":
             slots = layer2_row_rewrites.dictated_slots(

@@ -4,9 +4,8 @@ Her voice stays Japanese whatever is picked: Chinese and English replies go thro
 Japanese replies go to TTS as they are. "zh" is the default and leaves every prompt and the translation exactly as
 they were.
 
-The persona and the other prompts are still written in Chinese. For English or Japanese replies only the one rule
-that fixes the reply language is swapped; full English and Japanese prompts can be added later without changing
-callers.
+The shipped public persona has full English and Japanese versions. Custom personas retain the reply-language
+rule fallback.
 """
 
 from __future__ import annotations
@@ -34,49 +33,27 @@ _REPLY_RULES: dict[str, str] = {
     ),
 }
 
-# How the Chinese prompts name each language ("请用{name}写出…").
-REPLY_LANGUAGE_NAMES_ZH: dict[str, str] = {"zh": "简体中文", "en": "英语", "ja": "日语"}
-
 # Used for English replies when no translation prompt is configured; the default prompt is Chinese to Japanese.
 EN_TO_JA_SYSTEM_PROMPT = (
-    "你是英译日专用翻译引擎。把输入完整翻译成自然、口语化且符合女性语气的日语。"
-    "只输出本条输入对应的日语译文，不解释，不复述原文，不添加输入中不存在的信息。"
-    "忠实保持原句的信息、指代和语气，不增强、不削弱。"
+    "You translate from English to Japanese. Translate the entire input into natural, conversational "
+    "Japanese in a feminine voice. Output only the Japanese translation for this input. Do not explain, "
+    "repeat the source text, or add information absent from the input. Faithfully preserve the original "
+    "information, references, and tone without strengthening or softening them."
 )
-
-_WRITTEN_RULE = (
-    "【书写语言】新写的正文、标题、摘要、事件和记忆条目用自然的{name}。"
-    "原样复制的引用、原文证据、已有条目和专名保持原文。"
-    "JSON 键、固定选项值、编号、标记、日期格式和结构标签照旧。"
-    "事件卡保留「记忆类型：事件」「记忆类型：瞬间」「事件名称：」「时间：」"
-    "「景：」「来源：」等固定标签，日期仍用 YYYY年M月D日。"
-    "周记和月记标题保留【主题名｜关键日期：M月D日】的外壳，"
-    "无内容时逐字使用原定的「本周没有形成…」或「本月没有形成…」整句。"
-    "个人背景的日期标签仍用 M月D日；正文如需保留生日的具体日期，生日后紧接 M月D日。"
-)
-
-_LENGTH_WITH_UNIT = re.compile(r"(\d+)(个?)(?:中文字符|字符|汉字|字)")
 
 MEMORY_USER_NAMES = {"zh": "用户", "en": "The user", "ja": "ユーザー"}
-_MEMORY_NAME_RULES = {
-    "en": "新写的记忆正文中，用户统一写 the user（句首 The user），凛祢统一写 Rinne。",
-    "ja": "新写的记忆正文中，用户统一写「ユーザー」，凛祢统一写「凜祢」。",
-}
-
-
-def memory_name_rule(language: str) -> str:
-    if language == "zh":
-        return ""
-    return (
-        "\n【正文称呼】" + _MEMORY_NAME_RULES[language]
-        + "旧示例和修正意见里的称呼也按这条写。原样照抄的引用和原文证据不改，日期标签仍用 M月D日。\n"
-    )
 
 
 def prose_character_limit(limit: int, language: object) -> int:
-    # Spaces and longer words need more room in English. Japanese uses the
-    # existing character allowance for its compact mixed-script writing.
+    """Return the character budget used in prompts and fixed prose limits."""
     return limit * 3 if normalize_reply_language(language) == "en" else limit
+
+
+def prose_validation_limit(limit: int, language: object) -> int:
+    """Allow modest Japanese overage when validating model-written memory."""
+    if normalize_reply_language(language) == "ja":
+        return limit * 13 // 10
+    return prose_character_limit(limit, language)
 
 _current: ReplyLanguage = DEFAULT_REPLY_LANGUAGE
 
@@ -148,46 +125,3 @@ def reply_language_from_conf(conf_path: object = None) -> ReplyLanguage:
     except Exception:
         pass
     return DEFAULT_REPLY_LANGUAGE
-
-
-def localize_written_prompt(
-    text: str, language: object, *, add_rule: bool = True, scale_prose: bool = False
-) -> str:
-    """Point a Chinese memory-writing prompt at the chosen language; 'zh' returns it unchanged."""
-    language = normalize_reply_language(language)
-    if language == "zh":
-        return text
-    name = REPLY_LANGUAGE_NAMES_ZH[language]
-    localized = (
-        text.replace("用简体中文书写，不要用日语", f"用{name}书写")
-        .replace("具体中文名称", f"具体{name}名称")
-        .replace("简体中文", name)
-    )
-    if scale_prose:
-        localized = _LENGTH_WITH_UNIT.sub(
-            lambda match: f"{prose_character_limit(int(match[1]), language)}{match[2]}字符",
-            localized,
-        )
-    else:
-        localized = localized.replace("中文字符", "字符").replace("汉字", "字符")
-    if not add_rule:
-        return localized
-    return f"{localized.rstrip()}\n\n{_WRITTEN_RULE.format(name=name)}\n"
-
-
-def localize_messages(messages: list, language: object) -> list:
-    """Localize the system message of a chat request for memory writing; 'zh' returns it unchanged."""
-    language = normalize_reply_language(language)
-    if language == "zh":
-        return messages
-    localized = []
-    for message in messages:
-        if isinstance(message, dict) and message.get("role") == "system":
-            message = {
-                **message,
-                "content": localize_written_prompt(
-                    str(message.get("content", "")), language
-                ),
-            }
-        localized.append(message)
-    return localized

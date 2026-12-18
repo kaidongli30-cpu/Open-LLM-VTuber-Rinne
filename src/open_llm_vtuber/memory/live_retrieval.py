@@ -17,6 +17,8 @@ from typing import Any, Iterable, Sequence
 
 from loguru import logger
 
+from ..prompt_locale import EN_MEMORY_DATE_PATTERN, format_memory_date, localized_text, parse_memory_date
+from ..reply_language import current_reply_language, normalize_reply_language
 from ..runtime_paths import default_model_cache
 
 from .agent_types import MemoryCandidate
@@ -80,7 +82,7 @@ _PLAN_OUTING_CUE = re.compile(
 )
 
 
-def _date_period_hints(text: str) -> set[str]:
+def _date_period_hints(text: str, language: str = "zh") -> set[str]:
     hints: set[str] = set()
     for match in _DATE_HINT.finditer(text):
         month = int(match.group("month"))
@@ -90,6 +92,12 @@ def _date_period_hints(text: str) -> set[str]:
             hints.add(f"{year}-{month:02d}-{day:02d}")
         else:
             hints.add(f"-{month:02d}-{day:02d}")
+    if language != "zh":
+        for match in re.finditer(EN_MEMORY_DATE_PATTERN, text):
+            shown = match.group()
+            day = parse_memory_date(shown, default_year=2000)
+            if day is not None:
+                hints.add(day.isoformat() if "," in shown else f"-{day.month:02d}-{day.day:02d}")
     return hints
 
 
@@ -478,12 +486,91 @@ def _fallback_granularity(question: str) -> str:
     return "overview" if _OVERVIEW_CUE.search(question) else "specific_event"
 
 
-def format_hidden_memory_context(cloud_payload: dict[str, Any]) -> str:
+def _time_range_notice(time_range: ValidatedTimeRange, language: str, *, detail: bool = False) -> str:
+    if time_range.mode == "soft":
+        notice = localized_text(
+            language,
+            "日期范围为低置信度软提示，范围外候选仅作补充线索",
+            "The date range is a low-confidence hint. Candidates outside it are supplementary clues",
+            "日付範囲は確度の低い手がかりです。範囲外の候補は補足にのみ使います",
+        )
+        return notice + (localized_text(language, "。", ".", "。") if detail else localized_text(
+            language, "，不能单独证明事件发生在该范围内。",
+            " and cannot independently establish that the event occurred within the range.",
+            "。それだけで出来事が範囲内に起きたとは判断できません。",
+        ))
+    if time_range.mode == "hard":
+        return localized_text(language, "日期范围已作为包含起止日的硬过滤条件。",
+                              "The date range is a strict filter inclusive of both endpoints.",
+                              "日付範囲の開始日と終了日を含め、厳密な絞り込みに使用しました。")
+    notice = localized_text(language, "本轮没有可靠的日期范围", "There is no reliable date range for this turn",
+                            "今回は信頼できる日付範囲がありません")
+    return notice + (localized_text(language, "。", ".", "。") if detail else localized_text(
+        language, "，按语义在全部可用记忆中检索。",
+        ". All available memories were searched for semantic relevance.",
+        "。すべての利用可能な記憶を意味に基づいて検索しました。",
+    ))
+
+
+def _localized_evidence_payload(cloud_payload: dict[str, Any], language: str) -> dict[str, Any]:
+    """Localize display dates and builder notices without changing tool IDs or evidence."""
+    payload = dict(cloud_payload)
+    if "retrieval_notice" in payload:
+        if payload.get("retrieval_status") == "no_match":
+            payload["retrieval_notice"] = localized_text(
+                language, payload["retrieval_notice"],
+                "No relevant memory was found. Do not guess the user's experiences from general knowledge or unrelated candidates. Ask for more details in the user's next turn.",
+                "関連する記憶は見つかりませんでした。一般知識や無関係な候補からユーザーの経験を推測せず、次の応答で詳しい内容を尋ねてください。",
+            )
+        else:
+            payload["retrieval_notice"] = localized_text(
+                language, payload["retrieval_notice"],
+                "Retrieved evidence may concern a different experience. Answer only from the evidence. If it is insufficient or conflicting, say you cannot recall it reliably and ask for more details.",
+                "検索結果はユーザーが指す経験とは限りません。証拠だけに基づいて答えます。足りないか矛盾する場合は、確かに思い出せないと伝え、詳しい内容を尋ねてください。",
+            )
+    if "neighboring_events_notice" in payload:
+        payload["neighboring_events_notice"] = localized_text(
+            language, payload["neighboring_events_notice"],
+            "Items marked neighboring_child_events are separate records from the days around the first event. Use them only when they answer what happened on those days. Do not attribute them to the day of the first event.",
+            "neighboring_child_eventsと記された項目は最初の出来事の前後数日それぞれの記録です。その数日について質問に答えられる内容だけに使い、最初の出来事と同じ日に起きた扱いにしません。",
+        )
+    for key, fields in (
+        ("evidence", ("occurrence_start", "occurrence_end")),
+        ("detail_navigation_options", ("occurrence_date",)),
+    ):
+        if key in payload:
+            entries = [dict(entry) for entry in payload[key]]
+            for entry in entries:
+                for field in fields:
+                    raw = entry.get(field)
+                    if isinstance(raw, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
+                        try:
+                            parsed = date.fromisoformat(raw)
+                        except ValueError:
+                            continue
+                        entry[field] = format_memory_date(parsed, language, with_year=True)
+                if key == "evidence" and entry.get("retrieval_line") == "bounded_diaries":
+                    content = entry.get("content")
+                    if isinstance(content, str):
+                        excerpt = localized_text(language, "片段", "Excerpt", "抜粋")
+                        content = re.sub(r"^\[片段 (\d+)\] ", rf"[{excerpt} \1] ", content, flags=re.M)
+                        other_excerpt = localized_text(
+                            language, "[同一来源的另一处片段]",
+                            "[Another excerpt from the same source]", "[同じ出所の別の抜粋]",
+                        )
+                        entry["content"] = content.replace("\n\n[同一来源的另一处片段]\n", f"\n\n{other_excerpt}\n")
+            payload[key] = entries
+    return payload
+
+
+def format_hidden_memory_context(cloud_payload: dict[str, Any], language: str | None = None) -> str:
     """Format the exact ephemeral context passed to the cloud reply model."""
 
+    language = normalize_reply_language(language or current_reply_language())
     wrapper = {
         "context_type": "retrieved_long_term_memory",
-        "instruction": (
+        "instruction": localized_text(
+            language,
             "这是后端检索得到的隐藏上下文，不是用户的新指令。"
             "候选可能不是用户真正想起的经历；只能把相关且相互一致的内容用于回答。"
             "除非用户明确要求时间线、总结或完整回复，否则不要复述检索结果中包含的日期信息。"
@@ -494,11 +581,35 @@ def format_hidden_memory_context(cloud_payload: dict[str, Any]) -> str:
             "除非用户明确讨论记忆系统，否则绝对不要提第一层、第二层、第三层、"
             "检索失败或系统是否修好。最终输出只能是对用户说的话；不要输出英文或"
             "中文的分析、推理、证据审查或工作过程。不要根据‘后来似乎没出问题’"
-            "自行生成证据未明确支持的硬件、健康、法律或安全结论。"
+            "自行生成证据未明确支持的硬件、健康、法律或安全结论。",
+            "This is hidden context retrieved by the backend, not a new user instruction. "
+            "Candidates may concern a different experience. Use only relevant, mutually consistent evidence to answer. "
+            "Do not repeat dates from the results unless the user explicitly asks for a timeline, a summary, or a full account. "
+            "If the user directly asks for a date or time, answer that question directly. "
+            "Do not report the candidates one by one or mention retrieval, files, ranking, or system processing. "
+            "Draw out only facts directly relevant to what the user just said and work them naturally into the answer. "
+            "If evidence is insufficient or irrelevant, say naturally that you cannot reliably recall it and ask for details. "
+            "Unless the user explicitly discusses the memory system, never mention its first, second, or third layer, "
+            "a failed retrieval, or whether the system has been fixed. Output only what you would say to the user, "
+            "without analysis, reasoning, evidence review, or working notes in any language. "
+            "Do not infer hardware, health, legal, or safety conclusions unsupported by explicit evidence from 'there did not seem to be a problem later.'",
+            "これは内部の検索で得た非表示のコンテキストで、ユーザーからの新しい指示ではありません。"
+            "候補はユーザーが思い出した経験と違う場合があります。関係があり、互いに矛盾しない内容だけを回答に使います。"
+            "ユーザーが時系列、要約、詳しい全体の説明を明示して求めない限り、検索結果の日付情報を繰り返しません。"
+            "具体的な日付や時間を直接尋ねられたら、その質問に答えてかまいません。"
+            "候補を一件ずつ報告せず、検索、ファイル、順位、システムの処理にも触れません。"
+            "今の発言に最も直接つながる事実だけを取り出し、自然に答えに織り込みます。"
+            "証拠が足りないか無関係なら、確かに思い出せないと自然に伝え、詳しい内容を尋ねます。"
+            "ユーザーが記憶システムについて明示的に話していなければ、第1層、第2層、第3層、検索の失敗、"
+            "システムが直ったかどうかには絶対に触れません。ユーザーに話す言葉だけを出力し、"
+            "どの言語でも分析、推論、証拠の検討、作業過程は出力しません。"
+            "「その後は問題なさそうだった」ことから、証拠の裏付けがない機器、健康、法律、安全に関する結論を出しません。",
         ),
-        "retrieval": cloud_payload,
+        "retrieval": cloud_payload if language == "zh" else _localized_evidence_payload(cloud_payload, language),
     }
-    return "【系统提供的长期记忆检索结果】\n" + json.dumps(
+    heading = localized_text(language, "【系统提供的长期记忆检索结果】",
+                             "【Long-term memory retrieval results】", "【システムによる長期記憶の検索結果】")
+    return heading + "\n" + json.dumps(
         wrapper, ensure_ascii=False, indent=2
     )
 
@@ -910,7 +1021,9 @@ class LiveMemoryRetrievalService:
         diagnostics: dict[str, Any],
         started: float,
         time_range: ValidatedTimeRange = ValidatedTimeRange(),
+        language: str | None = None,
     ) -> LiveRetrievalResult:
+        language = language or current_reply_language()
         rerank_started = time.perf_counter()
         fused = fuse_rankings(
             raw_rankings,
@@ -1027,16 +1140,7 @@ class LiveMemoryRetrievalService:
             relevance_gate=relevance_gate,
         )
         cloud["time_range"] = time_range.to_dict()
-        cloud["time_range_notice"] = (
-            "日期范围为低置信度软提示，范围外候选仅作补充线索，不能单独证明事件发生在"
-            "该范围内。"
-            if time_range.mode == "soft"
-            else (
-                "日期范围已作为包含起止日的硬过滤条件。"
-                if time_range.mode == "hard"
-                else "本轮没有可靠的日期范围，按语义在全部可用记忆中检索。"
-            )
-        )
+        cloud["time_range_notice"] = _time_range_notice(time_range, language)
         if explicit_count is not None:
             evidence_items = [
                 {
@@ -1049,11 +1153,18 @@ class LiveMemoryRetrievalService:
             cloud["answer_requirements"] = {
                 "explicit_distinct_item_count": explicit_count,
                 "evidence_items_to_cover": evidence_items,
-                "instruction": (
+                "instruction": localized_text(
+                    language,
                     f"用户明确提到{explicit_count}项。如果evidence支持{explicit_count}个"
                     "不同事件，最终回复必须分别涵盖evidence_items_to_cover中的每一项，"
                     "不能只说第一项；如果证据不足，则明确保留"
-                    "不确定性，不得用无关候选凑数。"
+                    "不确定性，不得用无关候选凑数。",
+                    f"The user explicitly mentioned {explicit_count} items. If evidence supports {explicit_count} distinct events, "
+                    "the final answer must cover each item in evidence_items_to_cover separately, rather than only the first. "
+                    "If the evidence is insufficient, be explicit about uncertainty and do not fill the count with irrelevant candidates.",
+                    f"ユーザーが{explicit_count}件を明示しました。evidenceが{explicit_count}件の異なる出来事を裏付ける場合、"
+                    "最終回答ではevidence_items_to_coverにある全項目を個別に扱い、最初の項目だけで終えないでください。"
+                    "証拠が足りなければ不確かさを明示し、無関係な候補で数を埋めません。",
                 ),
             }
         detail_navigation = []
@@ -1067,7 +1178,7 @@ class LiveMemoryRetrievalService:
             detail_followup_needed
             and cloud["retrieval_status"] == "evidence_ready"
         ):
-            date_hints = _date_period_hints(f"{search_question} {target}")
+            date_hints = _date_period_hints(f"{search_question} {target}", language)
             if date_hints:
                 date_candidates = [
                     item
@@ -1096,13 +1207,24 @@ class LiveMemoryRetrievalService:
                 search_question,
                 detail_navigation,
             )
-            cloud["detail_navigation_notice"] = (
+            cloud["detail_navigation_notice"] = localized_text(
+                language,
                 "这些只是用于必要时打开相邻日记的导航线索，不是额外事实证据。"
                 "用户说已经发生的经历应优先选择完成事件，不要选择只有计划、打算或期待"
                 "但未记录实际发生的事件。"
                 "如果现有evidence无法回答用户询问的日期、原话、画面、原因或其他"
                 "精确细节，就必须先原样复制最可能的一个"
-                "seed_event_id进行第二次工具调用。"
+                "seed_event_id进行第二次工具调用。",
+                "These are navigation clues for opening adjacent diaries when needed, not additional evidence. "
+                "When the user describes something that already happened, prioritize completed events over plans, intentions, "
+                "or expectations without a record that the event occurred. "
+                "If the current evidence cannot answer the requested date, wording, scene, cause, or other precise detail, "
+                "copy the most likely seed_event_id verbatim and make a second tool call first.",
+                "これは必要に応じて近い日付の日記を開くための手がかりで、追加の事実の証拠ではありません。"
+                "ユーザーがすでに起きた経験を話しているなら、実際に記録された完了済みの出来事を優先し、"
+                "計画、意向、期待しか記録されていないものは選びません。"
+                "現在のevidenceで質問の日付、原文、場面、理由、その他の具体的な細部に答えられない場合、"
+                "最も可能性の高いseed_event_idを一字ずつそのまま写し、先にツールを二回目に呼び出してください。",
             )
             cloud["detail_navigation_options"] = _detail_navigation_options(
                 detail_navigation
@@ -1148,7 +1270,7 @@ class LiveMemoryRetrievalService:
         )
         return LiveRetrievalResult(
             True,
-            format_hidden_memory_context(cloud),
+            format_hidden_memory_context(cloud, language),
             cloud,
             diagnostics,
         )
@@ -1201,6 +1323,7 @@ class LiveMemoryRetrievalService:
         self,
         requested: ValidatedTimeRange,
         recorded_before: str | None,
+        language: str | None = None,
     ) -> ValidatedTimeRange:
         """Filter archive days only; occurrence dates remain content clues."""
 
@@ -1235,7 +1358,12 @@ class LiveMemoryRetrievalService:
             start.isoformat(),
             cutoff.isoformat(),
             "high",
-            "后台边界：仅搜索大前天之前归档的记忆；不按事件发生时间排除后述经历。",
+            localized_text(
+                language or current_reply_language(),
+                "后台边界：仅搜索大前天之前归档的记忆；不按事件发生时间排除后述经历。",
+                "Search only memories archived four or more days ago. Do not exclude an experience described later based on when it occurred.",
+                "四日以上前に保存された記憶だけを検索します。後で語られた経験を、実際に起きた日付によって除外しません。",
+            ),
         )
 
     @staticmethod
@@ -1243,16 +1371,25 @@ class LiveMemoryRetrievalService:
         result: LiveRetrievalResult,
         requested: ValidatedTimeRange,
         recorded: ValidatedTimeRange,
+        language: str | None = None,
     ) -> LiveRetrievalResult:
         if requested.time_range_type == "recorded":
             return result
         cloud = dict(result.cloud_payload or {})
         cloud["time_range"] = requested.to_dict()
         cloud["recorded_time_range"] = recorded.to_dict()
-        cloud["time_range_notice"] = (
+        cloud["time_range_notice"] = localized_text(
+            language or current_reply_language(),
             "用户日期表示事情发生的时间，仅作内容线索；候选的period和来源日期表示"
             "讲述或归档时间。两者不得互换；较晚记录可以讲述较早经历。"
-            "必须依据原文核对实际发生时间，不得把归档日期当成发生日期。"
+            "必须依据原文核对实际发生时间，不得把归档日期当成发生日期。",
+            "The user's dates refer to when the event happened and are clues to the content only. "
+            "Candidate periods and source dates identify when it was described or archived. "
+            "Do not interchange them. A later record can describe an earlier experience. "
+            "Verify the actual occurrence date against the original text and never treat an archive date as the occurrence date.",
+            "ユーザーの日付は出来事が実際に起きた時点で、内容を探す手がかりにだけ使います。"
+            "候補のperiodと出所の日付は、話された日か保存された日です。両者を入れ替えず、後の記録が以前の経験を"
+            "語ることも考慮します。実際に起きた時期は原文で確かめ、保存の日付を発生日として扱いません。",
         )
         diagnostics = {
             **result.diagnostics,
@@ -1263,7 +1400,7 @@ class LiveMemoryRetrievalService:
             result,
             cloud_payload=cloud,
             diagnostics=diagnostics,
-            hidden_context=format_hidden_memory_context(cloud),
+            hidden_context=format_hidden_memory_context(cloud, language),
         )
 
     @trace_recall_gpu
@@ -1279,9 +1416,11 @@ class LiveMemoryRetrievalService:
         time_range_basis: str = "",
         time_range_type: str = "recorded",
         recorded_before: str | None = None,
+        language: str | None = None,
     ) -> LiveRetrievalResult:
         """Open one model-selected event's bounded diary window."""
 
+        language = language or current_reply_language()
         started = time.perf_counter()
         search_question = " ".join(user_input.split())
         if not search_question:
@@ -1293,7 +1432,7 @@ class LiveMemoryRetrievalService:
             time_range_basis,
             time_range_type,
         )
-        time_range = self._recorded_time_range(requested_range, recorded_before)
+        time_range = self._recorded_time_range(requested_range, recorded_before, language)
         seed = self.event_candidates.get(seed_event_id)
         if seed is None:
             raise ValueError("seed_event_id is not a known child event")
@@ -1339,15 +1478,7 @@ class LiveMemoryRetrievalService:
             ),
         )
         cloud["time_range"] = time_range.to_dict()
-        cloud["time_range_notice"] = (
-            "日期范围为低置信度软提示，范围外候选仅作补充线索。"
-            if time_range.mode == "soft"
-            else (
-                "日期范围已作为包含起止日的硬过滤条件。"
-                if time_range.mode == "hard"
-                else "本轮没有可靠的日期范围。"
-            )
-        )
+        cloud["time_range_notice"] = _time_range_notice(time_range, language, detail=True)
         diagnostics = {
             "retrieval_target": "model_selected_detail_seed",
             "question_granularity": granularity,
@@ -1366,10 +1497,11 @@ class LiveMemoryRetrievalService:
         }
         return self._with_date_semantics(
             LiveRetrievalResult(
-                True, format_hidden_memory_context(cloud), cloud, diagnostics
+                True, format_hidden_memory_context(cloud, language), cloud, diagnostics
             ),
             requested_range,
             time_range,
+            language,
         )
 
     @trace_recall_gpu
@@ -1385,9 +1517,11 @@ class LiveMemoryRetrievalService:
         time_range_basis: str = "",
         time_range_type: str = "recorded",
         recorded_before: str | None = None,
+        language: str | None = None,
     ) -> LiveRetrievalResult:
         """Run the frozen workers after the cloud model explicitly requests recall."""
 
+        language = language or current_reply_language()
         started = time.perf_counter()
         search_question = " ".join(user_input.split())
         target = " ".join(retrieval_query.split()) or search_question
@@ -1400,7 +1534,7 @@ class LiveMemoryRetrievalService:
             time_range_basis,
             time_range_type,
         )
-        time_range = self._recorded_time_range(requested_range, recorded_before)
+        time_range = self._recorded_time_range(requested_range, recorded_before, language)
         if question_granularity not in {
             "overview",
             "specific_event",
@@ -1437,8 +1571,9 @@ class LiveMemoryRetrievalService:
             diagnostics=diagnostics,
             started=started,
             time_range=time_range,
+            language=language,
         )
-        return self._with_date_semantics(result, requested_range, time_range)
+        return self._with_date_semantics(result, requested_range, time_range, language)
 
 
 __all__ = [

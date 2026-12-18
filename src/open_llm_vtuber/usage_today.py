@@ -13,6 +13,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 from urllib.parse import urlsplit
 import uuid
 
@@ -22,6 +23,8 @@ import requests
 from .data_paths import character_history_root
 from .memory.message_time_context import MEMORY_DAY_BOUNDARY_HOUR
 from .official_route.record_storage import append_row, process_lock, replace_text
+from .prompt_locale import localized_text
+from .reply_language import normalize_reply_language
 
 # new-api billing usage is displayed in cents. APINebula's yuan mapping is
 # inferred from its dashboard on 2026-11-06; 推测，待核对。
@@ -31,7 +34,9 @@ MIN_REFRESH_SECONDS = 60
 LEASE_SECONDS = 45
 HTTP_TIMEOUT = (5, 10)
 # Why a reading failed, in words the reader can use. Each ends by saying chat is fine.
-# "密钥无效" and "连不上" keep their old words: the client translates those two itself.
+# The persisted reasons also serve readers of existing Chinese state files.
+ERROR_INVALID_KEY = "密钥无效"
+ERROR_UNREACHABLE = "连不上"
 ERROR_TIMEOUT = "查询等太久没回音，稍后会再试，不影响聊天"
 ERROR_NO_QUERY = "这家服务不提供用量查询，不影响聊天"
 ERROR_BUSY = "服务那边暂时忙或出错，稍后会再试，不影响聊天"
@@ -39,6 +44,100 @@ ERROR_UNREADABLE = "服务返回的内容看不懂，不影响聊天"
 ERROR_NO_BALANCE = "服务返回的内容里没有余额这一项，不影响聊天"
 ERROR_OTHER = "查询时出了意外，不影响聊天"
 ERROR_NOT_YET = "还没查询过，不影响聊天"
+
+_ERROR_TRANSLATIONS = {
+    ERROR_INVALID_KEY: ("Invalid API key", "APIキーが無効です"),
+    ERROR_UNREACHABLE: ("Could not connect", "接続できませんでした"),
+    ERROR_TIMEOUT: (
+        "The usage check timed out. It will retry later. Chat is unaffected.",
+        "利用状況の確認がタイムアウトしました。後で再試行します。会話には影響ありません。",
+    ),
+    ERROR_NO_QUERY: (
+        "This provider does not offer usage checks. Chat is unaffected.",
+        "このサービスでは利用状況を確認できません。会話には影響ありません。",
+    ),
+    ERROR_BUSY: (
+        "The provider is busy or unavailable. The usage check will retry later. Chat is unaffected.",
+        "サービスが混み合っているか、一時的なエラーが発生しています。後で再試行します。会話には影響ありません。",
+    ),
+    ERROR_UNREADABLE: (
+        "The provider's response could not be read. Chat is unaffected.",
+        "サービスからの応答を読み取れませんでした。会話には影響ありません。",
+    ),
+    ERROR_NO_BALANCE: (
+        "The provider did not return a balance. Chat is unaffected.",
+        "サービスから残高が返されませんでした。会話には影響ありません。",
+    ),
+    ERROR_OTHER: (
+        "The usage check failed unexpectedly. Chat is unaffected.",
+        "利用状況の確認中に予期しないエラーが発生しました。会話には影響ありません。",
+    ),
+    ERROR_NOT_YET: (
+        "Usage has not been checked yet. Chat is unaffected.",
+        "利用状況はまだ確認していません。会話には影響ありません。",
+    ),
+}
+_LABEL_TRANSLATIONS = {
+    "中转站": ("Relay", "中継サービス"),
+    "聊天": ("Chat", "会話"),
+    "看图看视频": ("Image and video analysis", "画像・動画の分析"),
+    "旧钥匙": ("Previous key", "以前のキー"),
+    "Anthropic 官方": ("Anthropic (official)", "Anthropic公式"),
+    "OpenAI 官方": ("OpenAI (official)", "OpenAI公式"),
+    "日记删改": ("Diary editing", "日記の編集"),
+    "博查搜索": ("Bocha Search", "Bocha検索"),
+}
+_UNEXPECTED_STATUS = re.compile(r"服务返回了意外的状态（([0-9]+)），不影响聊天")
+
+
+def _localize_error(error: str, language: object) -> str:
+    if status := _UNEXPECTED_STATUS.fullmatch(error):
+        code = status[1]
+        return localized_text(
+            language,
+            error,
+            f"The provider returned an unexpected status ({code}). Chat is unaffected.",
+            f"サービスから予期しないステータス（{code}）が返されました。会話には影響ありません。",
+        )
+    english, japanese = _ERROR_TRANSLATIONS.get(error, _ERROR_TRANSLATIONS[ERROR_OTHER])
+    return localized_text(language, error, english, japanese)
+
+
+def _localize_usage_item(item: dict, language: object) -> dict:
+    result = dict(item)
+    label = item.get("label")
+    if label in _LABEL_TRANSLATIONS:
+        english, japanese = _LABEL_TRANSLATIONS[label]
+        result["label"] = localized_text(language, label, english, japanese)
+    if isinstance(item.get("error"), str) and item["error"]:
+        result["error"] = _localize_error(item["error"], language)
+    if "parts" in item:
+        result["parts"] = [
+            _localize_usage_item(part, language) for part in item["parts"]
+        ]
+    return result
+
+
+def localize_usage_snapshot(snapshot: dict, language: object) -> dict:
+    """Render a raw snapshot for one recipient without changing shared readings."""
+    language = normalize_reply_language(language)
+    if language == "zh":
+        return snapshot
+    result = dict(snapshot)
+    for currency in ("cny", "usd"):
+        section = snapshot.get(currency)
+        if section is not None:
+            result[currency] = {
+                **section,
+                "items": [
+                    _localize_usage_item(item, language) for item in section["items"]
+                ],
+            }
+    if "counts" in snapshot:
+        result["counts"] = [
+            _localize_usage_item(item, language) for item in snapshot["counts"]
+        ]
+    return result
 
 
 def _status_error(status):
@@ -213,7 +312,7 @@ class UsageMeter:
             response = requests.get(source["url"], **kwargs)
             try:
                 if response.status_code in {401, 403}:
-                    return None, None, "密钥无效"
+                    return None, None, ERROR_INVALID_KEY
                 if response.status_code != 200:
                     return None, None, _status_error(response.status_code)
                 data = response.json()
@@ -230,7 +329,7 @@ class UsageMeter:
         except requests.Timeout:
             return None, None, ERROR_TIMEOUT
         except requests.ConnectionError:
-            return None, None, "连不上"
+            return None, None, ERROR_UNREACHABLE
         except (ValueError, KeyError, TypeError, AttributeError):
             return None, None, ERROR_UNREADABLE
         except requests.RequestException:
@@ -492,7 +591,7 @@ class UsageMeter:
         except (OSError, ValueError, TypeError):
             logger.warning("[今日用量] 保存提醒记录失败")
 
-    def take_qq_reminder(self):
+    def take_qq_reminder(self, *, language: object = "zh"):
         try:
             with process_lock(self.lock_path):
                 state = self._load()
@@ -509,40 +608,113 @@ class UsageMeter:
                 logger.info("[今日用量] 到提醒线 currency={} channel=qq", currency)
                 total, line = reminder["total"], reminder["line"]
                 if currency == "cny":
-                    return f"⚙ 今天已用 ¥{total:.2f}，到提醒线 ¥{line:g} 了。明细发 /status 看。"
-                return f"⚙ 官方今天已用 ${total:.2f}，到美元提醒线 ${line:g} 了。明细发 /status 看。"
+                    return localized_text(
+                        language,
+                        f"⚙ 今天已用 ¥{total:.2f}，到提醒线 ¥{line:g} 了。明细发 /status 看。",
+                        f"⚙ Today's spend is ¥{total:.2f}, reaching the ¥{line:g} alert threshold. Send /status for details.",
+                        f"⚙ 今日の利用額は¥{total:.2f}で、通知しきい値の¥{line:g}に達しました。詳細は /status で確認できます。",
+                    )
+                return localized_text(
+                    language,
+                    f"⚙ 官方今天已用 ${total:.2f}，到美元提醒线 ${line:g} 了。明细发 /status 看。",
+                    f"⚙ Today's official API spend is ${total:.2f}, reaching the ${line:g} alert threshold. Send /status for details.",
+                    f"⚙ 今日の公式API利用額は${total:.2f}で、通知しきい値の${line:g}に達しました。詳細は /status で確認できます。",
+                )
         except (OSError, ValueError, TypeError):
             logger.warning("[今日用量] 读取 QQ 提醒失败")
             return None
 
-    def status_lines(self):
-        result = self.snapshot()
+    def status_lines(self, *, language: object = "zh"):
+        result = localize_usage_snapshot(self.snapshot(), language)
         lines = []
         cny = result["cny"]
         if cny:
             details = []
             errors = []
+            error_separator = localized_text(language, "；", "; ", "；")
             for item in cny["items"]:
-                text = f"{item['label']} ¥{item['spent']:.2f}"
-                if item.get("balance") is not None:
-                    text += f"（余额 ¥{item['balance']:.2f}）"
+                label = item["label"]
+                text = f"{label} ¥{item['spent']:.2f}"
+                if (balance := item.get("balance")) is not None:
+                    text += localized_text(
+                        language,
+                        f"（余额 ¥{balance:.2f}）",
+                        f" (balance ¥{balance:.2f})",
+                        f"（残高 ¥{balance:.2f}）",
+                    )
                 details.append(text)
                 if item["status"] == "error":
                     if item.get("read_at"):
-                        errors.append(f"{item['label']}没读到，用的是 {_stamp(item['read_at']):%H:%M} 的数")
+                        read_at = f"{_stamp(item['read_at']):%H:%M}"
+                        errors.append(
+                            localized_text(
+                                language,
+                                f"{label}没读到，用的是 {read_at} 的数",
+                                f"{label} unavailable, using the {read_at} reading",
+                                f"{label}は取得できず、{read_at}時点の値を表示",
+                            )
+                        )
                     else:
-                        errors.append(f"{item['label']}：{item['error']}")
-            if all(item["status"] == "error" and not item.get("read_at") for item in cny["items"]):
-                lines.append("今天花费：没查到（" + "；".join(errors) + "）")
+                        errors.append(
+                            f"{label}{localized_text(language, '：', ': ', '：')}{item['error']}"
+                        )
+            error_text = error_separator.join(errors)
+            if all(
+                item["status"] == "error" and not item.get("read_at")
+                for item in cny["items"]
+            ):
+                lines.append(
+                    localized_text(
+                        language,
+                        f"今天花费：没查到（{error_text}）",
+                        f"Today's spend unavailable ({error_text})",
+                        f"今日の利用額：取得できませんでした（{error_text}）",
+                    )
+                )
             else:
-                line = f"今天花费（凌晨3点起）：¥{cny['total']:.2f}｜" + " · ".join(details)
-                lines.append(line + ("（" + "；".join(errors) + "）" if errors else ""))
+                total = cny["total"]
+                line = localized_text(
+                    language,
+                    f"今天花费（凌晨3点起）：¥{total:.2f}｜",
+                    f"Today's spend (since 03:00): ¥{total:.2f} | ",
+                    f"今日の利用額（午前3時から）：¥{total:.2f}｜",
+                ) + " · ".join(details)
+                if errors:
+                    line += localized_text(
+                        language,
+                        f"（{error_text}）",
+                        f" ({error_text})",
+                        f"（{error_text}）",
+                    )
+                lines.append(line)
         usd = result["usd"]
         if usd:
-            details = " · ".join(f"{item['label'].replace(' 官方', '')} ${item['spent']:.2f}" for item in usd["items"])
-            lines.append(f"官方：${usd['total']:.2f}｜" + details)
+            suffix = localized_text(language, " 官方", " (official)", "公式")
+            details = " · ".join(
+                f"{item['label'].replace(suffix, '')} ${item['spent']:.2f}"
+                for item in usd["items"]
+            )
+            total = usd["total"]
+            lines.append(
+                localized_text(
+                    language,
+                    f"官方：${total:.2f}｜",
+                    f"Official API: ${total:.2f} | ",
+                    f"公式API：${total:.2f}｜",
+                )
+                + details
+            )
         if result["counts"]:
-            lines.append(f"博查搜索：{result['counts'][0]['calls']} 次")
+            count = result["counts"][0]["calls"]
+            call_label = "call" if count == 1 else "calls"
+            lines.append(
+                localized_text(
+                    language,
+                    f"博查搜索：{count} 次",
+                    f"Bocha Search: {count} {call_label}",
+                    f"Bocha検索：{count}回",
+                )
+            )
         try:
             with process_lock(self.lock_path):
                 state = self._load()
@@ -551,8 +723,21 @@ class UsageMeter:
             seen = {}
         for currency, symbol in (("cny", "¥"), ("usd", "$")):
             if self.lines[currency] is not None:
-                suffix = "（今天已提醒）" if currency in seen else ""
-                lines.append(f"提醒线：{symbol}{self.lines[currency]:g}{suffix}")
+                threshold = f"{symbol}{self.lines[currency]:g}"
+                line = localized_text(
+                    language,
+                    f"提醒线：{threshold}",
+                    f"Alert threshold: {threshold}",
+                    f"通知しきい値：{threshold}",
+                )
+                if currency in seen:
+                    line += localized_text(
+                        language,
+                        "（今天已提醒）",
+                        " (already sent today)",
+                        "（本日は通知済み）",
+                    )
+                lines.append(line)
         return [line[:120] for line in lines[:6]]
 
     def record_extra_usage(self, row):

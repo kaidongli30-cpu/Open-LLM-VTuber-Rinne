@@ -21,19 +21,31 @@ from difflib import SequenceMatcher
 from pathlib import Path
 
 from jsonschema import Draft202012Validator
+from functools import partial
+
 from loguru import logger
 
+from .japanese_output import (
+    background_source, introduced_characters, japanese_feedback, retained_japanese_characters, source_characters,
+)
+
+from ..prompt_locale import (
+    EN_MEMORY_DATE_PATTERN, format_memory_date, localized_prompt_path, localized_text,
+)
 from ..reply_language import (
-    MEMORY_USER_NAMES, localize_written_prompt, memory_name_rule,
-    normalize_reply_language, reply_language_from_conf,
+    MEMORY_USER_NAMES,
+    normalize_reply_language, prose_character_limit, prose_validation_limit, reply_language_from_conf,
 )
 from . import layer2_degradation as degradation
 from . import layer2_promise_dates as promise_dates
 from . import layer2_runtime as runtime
+from .layer2_retry_feedback import content_feedback
+from .memory_wire import wire_label, wire_schema, wire_values
 from .memory_status_report import failure_stage, remember_model_failure
 from .child_event_hooks import _normalize, _quotes, quote_allowed
 from .layer2_context import (
     format_layer2_context,
+    format_layer2_publication_context,
     load_layer2_publication,
     load_current_layer2_context,
     sha256_file,
@@ -50,6 +62,25 @@ BLOCK_TITLES = {
     5: "以后的计划和约定",
     6: "不要假设的事",
 }
+LOCALIZED_BLOCK_TITLES = {
+    "en": dict(enumerate((
+        "About the user", "The user's recent life", "The user and Rinne now",
+        "Important memories", "Plans and promises", "Things not to assume",
+    ), 1)),
+    "ja": dict(enumerate((
+        "ユーザーについて", "ユーザーの最近の暮らし", "ユーザーと凜祢の今の関係",
+        "二人の大切な思い出", "これからの予定と約束", "思い込まないこと",
+    ), 1)),
+}
+ANNIVERSARY_LABELS = ("纪念日：", "Special dates: ", "記念日：")
+EDITABLE_ANNIVERSARY_LABELS = (*ANNIVERSARY_LABELS, "Anniversaries: ")
+DOOR_LABELS = ("门｜", "Door｜", "扉｜")
+
+
+def block_title(block, language="zh"):
+    return LOCALIZED_BLOCK_TITLES.get(normalize_reply_language(language), BLOCK_TITLES)[block]
+
+
 FACT_BLOCKS = (1, 2, 3, 5, 6)
 LEDGER_VERSION = "2.0-layer2-v2-ledger"
 PROJECTION_VERSION = "2.0-layer2-v2-blocks"
@@ -159,8 +190,29 @@ FIRST_TIME_PROBLEM = "写了‘第一次’，但证据里没有写着‘第一�
 MEMORY_FIRST_TIME_PROBLEM = "输入里没有‘第一次’，句子里不要写‘第一次’"
 
 
-def first_time_count(text):
-    return sum(text.count(word) for word in FIRST_TIME_WORDS)
+LOCALIZED_MANUAL_PREFIX = re.compile(
+    rf"^({EN_MEMORY_DATE_PATTERN}(?:–{EN_MEMORY_DATE_PATTERN})?|"
+    r"(?:\d{4}年)?\d{1,2}月\d{1,2}日〜(?:\d{4}年)?\d{1,2}月\d{1,2}日)[：:]\s*(.*)$"
+)
+
+
+def memory_reading_prefix(text):
+    match = LOCALIZED_MANUAL_PREFIX.match(text)
+    return (match[1], match[2]) if match else ("", DATE_PREFIX.sub("", text))
+
+
+def first_time_count(text, language="zh"):
+    old = sum(text.count(word) for word in FIRST_TIME_WORDS)
+    return old + localized_text(
+        language, 0,
+        len(re.findall(
+            r"\b(?:first time|had never before|first[- ]ever|"
+            r"first (?:virtual |real |in-person )?(?:kiss(?:ed)?|hug(?:ged)?|date|"
+            r"meeting|conversation|call|visit|trip))\b",
+            text, re.I,
+        )),
+        len(re.findall(r"初めて|はじめて|初回", text)),
+    )
 
 
 def day(value):
@@ -417,8 +469,15 @@ def ten_day(value, current):
     )
 
 
-def date_label(start, end, current):
+def date_label(start, end, current, language="zh"):
     a, b, now = day(start), day(end), day(current)
+    if normalize_reply_language(language) != "zh":
+        def label(value):
+            return format_memory_date(value, language, with_year=value.year != now.year)
+
+        if a == b:
+            return label(a)
+        return label(a) + localized_text(language, "到", "–", "〜") + label(b)
     prefix = f"{a.year}年" if a.year != now.year else ""
     left = prefix + f"{a.month}月{a.day}"
     if a == b:
@@ -506,7 +565,7 @@ def review_queue(state, current, *, premise_reviews=None):
     ))[:5]
 
 
-def fact_hints(fact, current):
+def fact_hints(fact, current, language="zh"):
     d = day(current)
     hints = []
     mentioned = day(display_last_mentioned(fact))
@@ -515,16 +574,23 @@ def fact_hints(fact, current):
         and fact["temporal_class"] == "transient"
         and mentioned < d - timedelta(days=30)
     ):
-        hints.append(ten_day(mentioned, d) + "以后没再提")
+        if language == "en":
+            month = mentioned.strftime("%B")
+            span = ("early " if mentioned.day <= 10 else "mid-" if mentioned.day <= 20 else "late ") + month
+            if mentioned.year != d.year:
+                span += f" {mentioned.year}"
+            hints.append(f"Not mentioned since {span}")
+        else:
+            hints.append(ten_day(mentioned, d) + localized_text(language, "以后没再提", "", "以降は言及なし"))
     if (
         fact["temporal_class"] == "scheduled"
         and fact.get("expected_end_on")
         and day(fact["expected_end_on"]) < d
     ):
         hints.append(
-            "原定"
-            + date_label(fact["expected_end_on"], fact["expected_end_on"], d)
-            + "，日子已过"
+            localized_text(language, "原定", "Originally scheduled for ", "当初の予定は")
+            + date_label(fact["expected_end_on"], fact["expected_end_on"], d, language)
+            + localized_text(language, "，日子已过", "; date passed", "、予定日経過")
         )
     return "；".join(hints)
 
@@ -545,13 +611,20 @@ def load_examples(root, *, transition=False):
     return examples
 
 
-def prompt(kind, examples_text=""):
-    text = (
-        (ROOT / "prompts" / f"layer2_v2_{kind}.txt")
-        .read_text(encoding="utf-8")
-        .replace("\r\n", "\n")
-    )
+def prompt(kind, examples_text="", *, language="zh"):
+    source = ROOT / "prompts" / f"layer2_v2_{kind}.txt"
+    path = localized_prompt_path(source, language)
+    text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+    built_in = isinstance(examples_text, _BuiltInExamples)
     title = EXAMPLE_HEADINGS.get(kind, kind)
+    if built_in and path != source:
+        examples_text = localized_prompt_path(DEFAULT_EXAMPLES_PATH, language).read_text(
+            encoding="utf-8"
+        )
+        if kind == "ledger_update":
+            title = localized_text(language, title, "Ledger update examples", "台帳更新の例")
+        elif kind == "memory_lines":
+            title = localized_text(language, title, "Memory line examples", "思い出の短文の例")
     match = re.search(
         r"^## " + re.escape(title) + r"\s*\n(.*?)(?=^## |\Z)",
         examples_text.replace("\r\n", "\n"),
@@ -560,9 +633,11 @@ def prompt(kind, examples_text=""):
     if not match:
         return text
     heading = (
-        "## 例子（编的，只示范写法）"
-        if isinstance(examples_text, _BuiltInExamples)
-        else "## 例子（用户确认过的写法）"
+        localized_text(language, "## 例子（编的，只示范写法）",
+                       "## Examples (invented, for style only)", "## 例（架空。書き方のみ）")
+        if built_in else
+        localized_text(language, "## 例子（用户确认过的写法）",
+                       "## Examples (approved by the user)", "## 例（ユーザー確認済み）")
     )
     return text + "\n\n" + heading + "\n\n" + match[1].strip()
 
@@ -573,12 +648,35 @@ def schema_path(kind):
     return ROOT / "layer2_v2_schemas" / (kind + ".json")
 
 
-def schema(kind):
-    return json.loads(schema_path(kind).read_text(encoding="utf-8"))
+def scale_prose_schema(definition, language):
+    if normalize_reply_language(language) != "en":
+        return definition
+
+    def visit(node, *, prose=False):
+        if isinstance(node, list):
+            return [visit(item, prose=prose) for item in node]
+        if not isinstance(node, dict):
+            return node
+        return {
+            key: prose_character_limit(value, language) if key == "maxLength" and prose
+            else visit(value, prose=prose or key in {
+                "topic", "statement", "title", "text", "happened", "why", "later",
+                "reason", "anniversaries_line",
+            })
+            for key, value in node.items()
+        }
+
+    return visit(definition)
 
 
-def ledger_update_schema(diary_days):
-    definition = schema("ledger_update")
+def schema(kind, *, language="zh"):
+    return scale_prose_schema(
+        json.loads(schema_path(kind).read_text(encoding="utf-8")), language,
+    )
+
+
+def ledger_update_schema(diary_days, *, language="zh"):
+    definition = schema("ledger_update", language=language)
     if diary_days <= 1:
         return definition
     for key in (
@@ -702,6 +800,8 @@ def parse_overview(text):
     blocks = {n: [] for n in BLOCK_TITLES}
     titles = {v: k for k, v in {**BLOCK_TITLES, **LEGACY_BLOCK_TITLES}.items()}
     titles.update({v: k for k, v in BLOCK_TITLES.items()})
+    for localized_titles in LOCALIZED_BLOCK_TITLES.values():
+        titles.update({title: block for block, title in localized_titles.items()})
     current = None
     for line in text.replace("\r\n", "\n").splitlines():
         if not line.strip():
@@ -715,13 +815,19 @@ def parse_overview(text):
             raise runtime.Layer2RuntimeError("v2_manual_edit_unparseable")
         elif line.startswith("- "):
             blocks[current].append(line[2:].strip())
-        elif current == 4 and line.startswith("门｜"):
+        elif current == 4 and line.startswith(DOOR_LABELS):
             blocks[current].append(line.strip())
         elif blocks[current]:
             blocks[current][-1] += " " + line.strip()
         else:
             raise runtime.Layer2RuntimeError("v2_manual_edit_unparseable")
     return blocks
+
+
+def _background_row_text(text, language):
+    if language == "ja":
+        return re.sub(r"^(?:[-*+•・][ \t　]+|[•・])+", "", text.lstrip()).strip()
+    return text
 
 
 def _projection_map(projection):
@@ -758,7 +864,7 @@ def _manual_fact_pairs(added, removed, facts, kept_ids):
     return {new: matches[new][fact] for new, fact in zip(new_indices, fact_indices)}
 
 
-def apply_manual_edits(state, projection, edited_overview, current):
+def apply_manual_edits(state, projection, edited_overview, current, *, language="zh"):
     metrics = dict(
         removed_lines=0,
         added_lines=0,
@@ -772,23 +878,25 @@ def apply_manual_edits(state, projection, edited_overview, current):
     result = copy.deepcopy(projection)
     original = _projection_map(projection)
     output = _projection_map(result)
+    tr = partial(localized_text, language)
     facts = {f["fact_id"]: f for f in state["facts"]}
     memories = {m["memory_id"]: m for m in state["memories"]}
     changed, changes = set(), []
     for b in BLOCK_TITLES:
         old = original.get(b, {}).get("lines", [])
-        remaining = Counter(x.strip() for x in edited[b])
+        remaining = Counter(_background_row_text(x.strip(), language) for x in edited[b])
         kept, removed = [], []
         for line in old:
-            text = line["text"].strip()
+            text = _background_row_text(line["text"].strip(), language)
             if remaining[text]:
                 kept.append(copy.deepcopy(line))
                 remaining[text] -= 1
             else:
                 removed.append(line)
-        old_counts = Counter(x["text"].strip() for x in old)
+        old_counts = Counter(_background_row_text(x["text"].strip(), language) for x in old)
         added = []
         for text in edited[b]:
+            text = _background_row_text(text, language)
             if old_counts[text]:
                 old_counts[text] -= 1
             else:
@@ -816,7 +924,7 @@ def apply_manual_edits(state, projection, edited_overview, current):
                 new_lines.append(dict(text=text, source_ids=[f["fact_id"]]))
                 kept_ids.add(f["fact_id"])
                 removed = [row for row in removed if row is not line]
-                changes.append(f"块{b} 手改事实：{f['fact_id']}")
+                changes.append(tr(f"块{b} 手改事实：{f['fact_id']}", f"Block {b}, fact edited by hand: {f['fact_id']}", f"第{b}欄の手修正：{f['fact_id']}"))
             for line in removed:
                 retired = []
                 for fid in line["source_ids"]:
@@ -837,7 +945,9 @@ def apply_manual_edits(state, projection, edited_overview, current):
                         retired.append(fid)
                         metrics["retired_facts"] += 1
                 changes.append(
-                    f"块{b} 删掉了一行（程序已退役：" + "、".join(retired) + "）"
+                    tr(f"块{b} 删掉了一行（程序已退役：" + "、".join(retired) + "）",
+                       f"Block {b}, removed a row and retired: " + ", ".join(retired),
+                       f"第{b}欄の一行を削除、引退：" + "、".join(retired))
                 )
             for index, text in enumerate(added):
                 if index in pairs:
@@ -857,43 +967,43 @@ def apply_manual_edits(state, projection, edited_overview, current):
                     facts[fid] = f
                 new_lines.append(dict(text=text, source_ids=[fid]))
                 metrics["new_manual_facts"] += 1
-                changes.append(f"块{b} 加了一行：“{text}”（程序已记成新事实 {fid}）")
+                changes.append(tr(f"块{b} 加了一行：“{text}”（程序已记成新事实 {fid}）", f"Block {b}, added “{text}” as fact {fid}.", f"第{b}欄に「{text}」を追加（新事実 {fid}）。"))
         else:
-            door_additions = [text for text in added if text.startswith("门｜")]
+            door_additions = [text for text in added if text.startswith(DOOR_LABELS)]
             door_removals = [
-                line for line in removed if line["text"].startswith("门｜")
+                line for line in removed if line["text"].startswith(DOOR_LABELS)
             ]
             if door_additions or door_removals:
                 from .layer2_timeline import apply_manual_door_edits
 
                 new_lines.extend(
                     apply_manual_door_edits(
-                        state, door_additions, door_removals, current, changes
+                        state, door_additions, door_removals, current, changes, language=language
                     )
                 )
-                added = [text for text in added if not text.startswith("门｜")]
+                added = [text for text in added if not text.startswith(DOOR_LABELS)]
                 removed = [
-                    line for line in removed if not line["text"].startswith("门｜")
+                    line for line in removed if not line["text"].startswith(DOOR_LABELS)
                 ]
             edited_ids = set()
             for text in added:
-                if text.startswith("纪念日："):
+                if stamp_label := next((p for p in EDITABLE_ANNIVERSARY_LABELS if text.startswith(p)), None):
                     state["anniversaries"].setdefault("previous", []).append(
                         dict(line=state["anniversaries"]["line"], until=iso(current))
                     )
                     state["anniversaries"].update(
-                        line=text[len("纪念日：") :],
+                        line=text[len(stamp_label) :],
                         origin="manual",
                         updated_on=iso(current),
                     )
                     new_lines.append(dict(text=text, source_ids=["anniversaries"]))
                     continue
-                match = MANUAL_PREFIX.match(text)
+                match = MANUAL_PREFIX.match(text) or LOCALIZED_MANUAL_PREFIX.match(text)
                 matching = [
                     line
                     for line in removed
                     if match
-                    and (oldmatch := MANUAL_PREFIX.match(line["text"]))
+                    and (oldmatch := MANUAL_PREFIX.match(line["text"]) or LOCALIZED_MANUAL_PREFIX.match(line["text"]))
                     and oldmatch[1] == match[1]
                     and line["source_ids"]
                     and line["source_ids"][0] in memories
@@ -902,7 +1012,7 @@ def apply_manual_edits(state, projection, edited_overview, current):
                 if matching:
                     matching.sort(
                         key=lambda line: SequenceMatcher(
-                            None, MANUAL_PREFIX.match(line["text"])[2], match[2]
+                            None, (MANUAL_PREFIX.match(line["text"]) or LOCALIZED_MANUAL_PREFIX.match(line["text"]))[2], match[2]
                         ).ratio(),
                         reverse=True,
                     )
@@ -935,10 +1045,16 @@ def apply_manual_edits(state, projection, edited_overview, current):
                     m.pop("timeline_shortened_on", None)
                     m.pop("timeline_fallback_line", None)
                     edited_ids.add(mid)
-                    changes.append(f"块4 改了一件回忆的句子：{mid}“{match[2].strip()}”")
+                    changes.append(tr(f"块4 改了一件回忆的句子：{mid}“{match[2].strip()}”", f"Block 4, changed memory {mid} to “{match[2].strip()}”.", f"第4欄の思い出 {mid} を「{match[2].strip()}」に更新。"))
                 else:
                     stamp = day(current)
-                    if match:
+                    parsed_date = (
+                        promise_dates.written_date(re.split(r"[–〜]", match[1], maxsplit=1)[0], stamp.year)
+                        if match and LOCALIZED_MANUAL_PREFIX.match(text) else None
+                    )
+                    if parsed_date is not None:
+                        stamp = parsed_date
+                    elif match and MANUAL_PREFIX.match(text):
                         dm = re.match(
                             r"(?:(\d{4})年)?(\d{1,2})月(\d{1,2}|[上中下]旬)?", match[1]
                         )
@@ -978,7 +1094,7 @@ def apply_manual_edits(state, projection, edited_overview, current):
                         "ten_day"
                         if match and "旬" in match[1]
                         else "month"
-                        if match and not re.search(r"\d日", match[1])
+                        if match and parsed_date is None and not re.search(r"\d日", match[1])
                         else "day"
                     )
                     m["evidence_history"].append(
@@ -986,13 +1102,13 @@ def apply_manual_edits(state, projection, edited_overview, current):
                     )
                     state["memories"].append(m)
                     memories[mid] = m
-                    changes.append(f"块4 加了一件回忆：{mid}“{body}”")
+                    changes.append(tr(f"块4 加了一件回忆：{mid}“{body}”", f"Block 4, added memory {mid}: “{body}”.", f"第4欄に思い出 {mid}「{body}」を追加。"))
                 new_lines.append(dict(text=text, source_ids=[mid]))
                 metrics["memory_changes"] += 1
             for line in removed:
                 for mid in line["source_ids"]:
                     if mid == "anniversaries":
-                        if not any(x.startswith("纪念日：") for x in added):
+                        if not any(x.startswith(EDITABLE_ANNIVERSARY_LABELS) for x in added):
                             state["anniversaries"].setdefault("previous", []).append(
                                 dict(
                                     line=state["anniversaries"]["line"],
@@ -1012,15 +1128,15 @@ def apply_manual_edits(state, projection, edited_overview, current):
                         0
                         if line["source_ids"] == ["anniversaries"]
                         else 1
-                        if line["text"].startswith("门｜")
+                        if line["text"].startswith(DOOR_LABELS)
                         else 2,
-                        line["source_ids"] if line["text"].startswith("门｜") else [],
+                        line["source_ids"] if line["text"].startswith(DOOR_LABELS) else [],
                     )
                 )
         output[b] = {
             **output.get(b, {}),
             "block": b,
-            "title": BLOCK_TITLES[b],
+            "title": block_title(b, language),
             "lines": new_lines,
         }
     result["blocks"] = [output[b] for b in sorted(output)]
@@ -1047,7 +1163,10 @@ def memory_source(memory):
     return view
 
 
-def ledger_task(state, current, diary_text, queue, manual_changes, *, premise_reviews=None):
+def ledger_task(state, current, diary_text, queue, manual_changes, *, premise_reviews=None,
+                language="zh"):
+    tr = partial(localized_text, language)
+    none = tr("（无）", "(none)", "（なし）")
     facts = sorted(
         (
             f
@@ -1065,18 +1184,18 @@ def ledger_task(state, current, diary_text, queue, manual_changes, *, premise_re
             [
                 f["fact_id"],
                 str(f["block"]),
-                f.get("kind") or "未分类",
+                wire_label("kind", f.get("kind"), language) or tr("未分类", "unclassified", "未分類"),
                 f["topic"],
                 last_mentioned(f),
                 clean(f["statement"])
                 + (
-                    "〔常驻〕"
+                    tr("〔常驻〕", "〔Pinned〕", "〔常駐〕")
                     if f.get("named_resident")
-                    else "〔用户亲手写〕"
+                    else tr("〔用户亲手写〕", "〔Written by the user〕", "〔ユーザーが手書き〕")
                     if f["origin"] == "manual"
                     else ""
                 )
-                + _ledger_promise_date_hint(f),
+                + _ledger_promise_date_hint(f, language),
             ]
         )
         for f in facts
@@ -1088,7 +1207,7 @@ def ledger_task(state, current, diary_text, queue, manual_changes, *, premise_re
                 m["date_start"]
                 + ("～" + m["date_end"] if m["date_start"] != m["date_end"] else ""),
                 *[
-                    clean(m.get(k, "")) or "（无）"
+                    clean(m.get(k, "")) or none
                     for k in ("title", "happened", "why", "later")
                 ],
             ]
@@ -1103,30 +1222,51 @@ def ledger_task(state, current, diary_text, queue, manual_changes, *, premise_re
     for f in queue:
         reasons = []
         if f.get("review_after") and f["review_after"] <= iso(current):
-            reasons.append(f"复查的日子 {f['review_after']} 到了")
+            stamp = f["review_after"]
+            reasons.append(tr(f"复查的日子 {stamp} 到了",
+                              f"Review due on {date_label(stamp, stamp, current, language)}",
+                              f"{date_label(stamp, stamp, current, language)}に再確認"))
         if f.get("expected_end_on") and f["expected_end_on"] < iso(current):
-            reasons.append(f"原定 {f['expected_end_on']} 结束，日子已过")
+            stamp = f["expected_end_on"]
+            reasons.append(tr(f"原定 {stamp} 结束，日子已过",
+                              f"Scheduled end passed ({date_label(stamp, stamp, current, language)})",
+                              f"当初の終了予定日を経過（{date_label(stamp, stamp, current, language)}）"))
         for memory in premise_reviews.get(f["fact_id"], ()):
             reasons.append(
-                f"它依靠的 {memory['date_end']} 那件事今天退出最近 10 天"
+                tr(
+                    f"它依靠的 {memory['date_end']} 那件事今天退出最近 10 天",
+                    f"The prerequisite memory from {date_label(memory['date_end'], memory['date_end'], current, language)} leaves the last 10 days today",
+                    f"前提となる{date_label(memory['date_end'], memory['date_end'], current, language)}の思い出が今日で直近10日から外れる",
+                ) +
                 f"（{memory['memory_id']}｜{clean(memory['title'])}｜"
                 f"{clean(memory_source(memory)['happened'])}）"
             )
         due.append(f["fact_id"] + "｜" + "；".join(reasons))
         for stamp, excerpts in historical.get(f["fact_id"], {}).items():
-            due.append(f"　仅供 {f['fact_id']} 核对前提的 {stamp} 原文：{excerpts}")
+            label = stamp if language == "zh" else date_label(stamp, stamp, current, language)
+            fid = f["fact_id"]
+            due.append(tr(f"　仅供 {fid} 核对前提的 {stamp} 原文：{excerpts}",
+                          f"  {label} source for checking the prerequisite of {fid} only: {excerpts}",
+                          f"　{fid}の前提確認専用の{label}の原文：{excerpts}"))
+    if language != "zh":
+        diary_text = re.sub(
+            r"(?m)^【日记日期】(\d{4}-\d{2}-\d{2})$",
+            lambda match: tr("", f"【Diary date】{format_memory_date(day(match[1]), language, with_year=True)}",
+                             f"【日記の日付】{format_memory_date(day(match[1]), language, with_year=True)}"),
+            diary_text,
+        )
     return "\n\n".join(
         [
-            f"【今天】{iso(current)}",
-            f"【底账目录】共 {len(facts)} 条。每行：编号｜块｜种类｜主题｜最后提到｜说法\n"
+            tr(f"【今天】{iso(current)}", f"【Today】{date_label(current, current, current, language)}", f"【今日】{date_label(current, current, current, language)}"),
+            tr(f"【底账目录】共 {len(facts)} 条。每行：编号｜块｜种类｜主题｜最后提到｜说法\n", f"【Ledger index】{len(facts)} facts: ID｜block｜kind｜topic｜last mentioned｜statement\n", f"【台帳一覧】全{len(facts)}件：番号｜欄｜種別｜テーマ｜最終言及日｜記述\n")
             + "\n".join(catalog),
-            f"【回忆】共 {len(memories)} 件。每行：编号｜日期｜标题｜那天｜为什么记｜后来\n"
+            tr(f"【回忆】共 {len(memories)} 件。每行：编号｜日期｜标题｜那天｜为什么记｜后来\n", f"【Memories】{len(memories)} items: ID｜date｜title｜what happened｜why it matters｜what followed\n", f"【思い出】全{len(memories)}件：番号｜日付｜題名｜その日｜覚えておく理由｜その後\n")
             + "\n".join(rows),
-            "【纪念日】" + (state["anniversaries"]["line"] or "（无）"),
-            f"【该复查的旧事实】共 {len(queue)} 条。每行：编号｜原因\n"
-            + ("\n".join(due) or "（无）"),
-            "【用户亲手改过的地方】\n" + ("\n".join(manual_changes) or "（无）"),
-            "【今天的日记】\n" + diary_text,
+            tr("【纪念日】", "【Special dates】", "【記念日】") + (state["anniversaries"]["line"] or none),
+            tr(f"【该复查的旧事实】共 {len(queue)} 条。每行：编号｜原因\n", f"【Old facts due for review】{len(queue)} facts: ID｜reason\n", f"【再確認が必要な古い事実】全{len(queue)}件：番号｜理由\n")
+            + ("\n".join(due) or none),
+            tr("【用户亲手改过的地方】\n", "【User edits】\n", "【ユーザーの手修正】\n") + ("\n".join(manual_changes) or none),
+            tr("【今天的日记】\n", "【Today's diary】\n", "【今日の日記】\n") + diary_text,
         ]
     )
 
@@ -1186,7 +1326,7 @@ def validate_ledger_update(
     validate_schema(
         "ledger_update",
         result,
-        definition=ledger_update_schema(max(1, len(included_diary_days or ()))),
+        definition=ledger_update_schema(max(1, len(included_diary_days or ())), language=language),
     )
     facts = {f["fact_id"]: f for f in state["facts"] if f["status"] == "current"}
     memories = {
@@ -1238,12 +1378,18 @@ def validate_ledger_update(
                 if obsolete_words(op["statement"]):
                     errors.append("obsolete_words")
                 size = len(op["statement"].strip())
-                if size > 150:
+                if size > prose_validation_limit(150, language):
+                    limit = prose_character_limit(150, language)
                     if accept_long_statement:
                         warnings.append("fact_statement_long")
                     else:
                         errors.append(
-                            f"说法有 {size} 个字，超过 150 个字；删掉过去的经过和不再要紧的细节"
+                            localized_text(
+                                language,
+                                f"说法有 {size} 个字，超过 150 个字；删掉过去的经过和不再要紧的细节",
+                                f"The statement has {size} characters, over the {limit}-character limit. Remove old steps and details that no longer matter.",
+                                f"記述は{size}文字で上限{limit}文字を超えている。過去の経過や不要な詳細を削る。",
+                            )
                         )
                 for k in ["expected_end_on"]:
                     if op.get(k):
@@ -1390,23 +1536,23 @@ def validate_ledger_update(
                     errors.append("obsolete_words")
             current_firsts = old_firsts = 0
             if key in ("added_facts", "updated_facts"):
-                current_firsts = first_time_count(op["statement"])
+                current_firsts = first_time_count(op["statement"], language)
                 if key == "updated_facts":
                     old_firsts = first_time_count(
-                        facts.get(op["fact_id"], {}).get("statement", "")
+                        facts.get(op["fact_id"], {}).get("statement", ""), language
                     )
             elif key == "added_memories":
                 current_firsts = sum(
-                    first_time_count(op[k])
+                    first_time_count(op[k], language)
                     for k in ("title", "happened", "why", "later")
                 )
             elif key == "updated_memories":
-                current_firsts = first_time_count(op["later"])
+                current_firsts = first_time_count(op["later"], language)
                 old_firsts = first_time_count(
-                    memories.get(op["memory_id"], {}).get("later", "")
+                    memories.get(op["memory_id"], {}).get("later", ""), language
                 )
             if current_firsts > old_firsts and not any(
-                first_time_count(x) for x in op.get("evidence_excerpts", [])
+                first_time_count(x, language) for x in op.get("evidence_excerpts", [])
             ):
                 errors.append(FIRST_TIME_PROBLEM)
             if required and not op.get("evidence_excerpts"):
@@ -1427,7 +1573,7 @@ def validate_ledger_update(
         ]
     if result["anniversaries_line"] and obsolete_words(result["anniversaries_line"]):
         problems["anniversaries_line"] = ["obsolete_words"]
-    if reader_user_word(result["anniversaries_line"]):
+    if language == "zh" and reader_user_word(result["anniversaries_line"]):
         problems.setdefault("anniversaries_line", []).append(
             "anniversaries_person_reference"
         )
@@ -1477,7 +1623,7 @@ def problem_messages(
     timeline=False,
     language="zh",
 ):
-    """Keep diagnostic codes local; give the model actionable Chinese feedback."""
+    """Keep diagnostic codes local and give the model concrete repair instructions."""
     messages = []
     known = {f["fact_id"]: f for f in (state or {}).get("facts", [])}
     memory_map = {m["memory_id"]: m for m in memories}
@@ -1492,6 +1638,57 @@ def problem_messages(
         fid = op.get("fact_id", op.get("memory_id", op.get("temp_id", key)))
         label = f"{key}（{fid}）" if op else key
         for code in codes:
+            if language != "zh":
+                tr = partial(localized_text, language)
+                if code in {"quote_not_in_diary", "quote_darling_reported"}:
+                    for found, body in getattr(problems, "quote_issues", {}).get(key, ()):
+                        if found != code or (code, body) in named_quotes:
+                            continue
+                        named_quotes.add((code, body))
+                        if code == "quote_not_in_diary":
+                            text = tr(
+                                "", f"“{body[:20]}” does not occur verbatim in the diary. Copy the actual words or paraphrase without quotation marks.",
+                                f"「{body[:20]}」は日記に逐字一致する原文がない。実際の発言を写すか引用符を外して言い換える。",
+                            )
+                        else:
+                            text = tr(
+                                "", f"“{body[:20]}” is Rinne reporting the user's words. Remove the quotation marks and preserve the original speaker and attribution.",
+                                f"「{body[:20]}」は凜祢がユーザーの発言を伝えた箇所。引用符を外し、実際の話し手と帰属を保つ。",
+                            )
+                        messages.append(f"{label}: {text}")
+                    continue
+                if code == "source_date_mismatch":
+                    text = tr("", f"Set source_date to {iso(current)}.", f"source_date は {iso(current)} にする。")
+                elif code == "line_length":
+                    limit = prose_character_limit(memory_limit(memory_map[key], current, timeline=timeline), language)
+                    text = tr("", f"Summarize the event within {limit} characters.",
+                              f"出来事を{limit}文字以内に要約する。")
+                elif code == "wrong_mode":
+                    mode = wire_label("mode", memory_mode(memory_map[key], current, timeline=timeline), language)
+                    text = tr("", f"Set mode to {mode}.", f"mode を「{mode}」にする。")
+                elif code == "block_mismatch":
+                    text = tr("", f"Set block to {facts[0]['block']}.", f"block を{facts[0]['block']}にする。")
+                elif code == "key_quote_missing":
+                    excerpts = " / ".join(q[:20] for q in key_quotes(memory_map[key]))
+                    text = tr("", f"Include at least one key original quote: {excerpts}",
+                              f"重要な発言の原文を少なくとも一つ引用する：{excerpts}")
+                elif code == "retire_reason_mismatch":
+                    text = tr("", "Explain why this specific fact no longer holds, or keep it.",
+                              "この事実自体が成立しなくなった理由を示す。根拠がなければ保持する。")
+                elif code.startswith("speaker_inconsistent:"):
+                    text = code.partition(":")[2]
+                elif code.startswith("japanese_characters:"):
+                    text = japanese_feedback(code.partition(":")[2])
+                elif code == FIRST_TIME_PROBLEM:
+                    text = content_feedback("statement_first_time", language)
+                elif code == MEMORY_FIRST_TIME_PROBLEM:
+                    text = content_feedback("memory_first_time", language)
+                elif code.startswith(("The statement has ", "記述は")):
+                    text = code
+                else:
+                    text = content_feedback(code, language)
+                messages.append(f"{label}: {text}")
+                continue
             text = None
             extra = {
                 "person_word": "引号外不写‘你’‘我’，凛祢读来会当成在说她自己：指用户写“用户”，指凛祢写凛祢或她；原话放进引号",
@@ -1743,13 +1940,16 @@ def problem_messages(
 
 def _repair_task(task, result, problems, *, kind="ledger_update", **context):
     lines = problem_messages(kind, result, problems, **context)
+    tr = partial(localized_text, context.get("language", "zh"))
     return (
         task
-        + "\n\n【上一次提交的内容】\n"
-        + json.dumps(result, ensure_ascii=False)
-        + "\n\n【上一次提交的问题】\n"
+        + tr("\n\n【上一次提交的内容】\n", "\n\n【Previous submission】\n", "\n\n【前回の提出内容】\n")
+        + json.dumps(wire_values(result, context.get("language", "zh")), ensure_ascii=False)
+        + tr("\n\n【上一次提交的问题】\n", "\n\n【Issues in the previous submission】\n", "\n\n【前回の提出の問題】\n")
         + "\n".join(f"{i}. {text}" for i, text in enumerate(lines, 1))
-        + "\n\n请重新提交完整的结果：改正这些问题，没有问题的部分照旧。"
+        + tr("\n\n请重新提交完整的结果：改正这些问题，没有问题的部分照旧。",
+             "\n\nResubmit the complete result with these corrections. Preserve everything else.",
+             "\n\n指摘された箇所を直し、他は保ったまま、結果の全体を再提出する。")
     )
 
 
@@ -1797,7 +1997,7 @@ def _call_ledger_packet(
             else:
                 degradation.note(audit, "ledger_update", [item], code)
         result[key] = kept
-    validate_schema("ledger_update", result, definition=definition)
+    validate_schema("ledger_update", result, definition=definition or schema("ledger_update", language=getattr(caller, "language", "zh")))
     return result
 
 
@@ -1816,7 +2016,7 @@ def call_ledger_update(
     language = normalize_reply_language(getattr(caller, "language", None))
     diary_days = max(1, len(included_diary_days or ()))
     memory_limit = MAX_NEW_MEMORIES * diary_days
-    definition = ledger_update_schema(diary_days) if diary_days >= 2 else None
+    definition = ledger_update_schema(diary_days, language=language) if diary_days >= 2 else None
     format_audit, format_rejected_ids = {}, {}
     from .layer2_promise_premises import premise_diary_parts
 
@@ -1830,11 +2030,14 @@ def call_ledger_update(
         ))
     attempts_before = _attempt_count(caller)
     save_json(run_dir / "review_due.json", [f["fact_id"] for f in queue])
-    task = ledger_task(state, current, diary_text, queue, manual_changes, premise_reviews=reviews)
+    task = ledger_task(
+        state, current, diary_text, queue, manual_changes, premise_reviews=reviews,
+        language=language,
+    )
     started = time.monotonic()
     result = _call_ledger_packet(
         caller,
-        prompt("ledger_update", examples_text),
+        prompt("ledger_update", examples_text, language=language),
         task,
         run_dir / "ledger_update/attempts",
         definition,
@@ -1861,7 +2064,7 @@ def call_ledger_update(
         first_time=sum(FIRST_TIME_PROBLEM in x for x in issues.values()),
         extra_memories=max(0, len(prepared["added_memories"]) - memory_limit),
         long_statement=sum(
-            any(x.startswith("说法有 ") for x in errors) for errors in issues.values()
+            any(x.startswith(("说法有 ", "The statement has ", "記述は")) for x in errors) for errors in issues.values()
         ),
         promise_stale=sum("promise_stale" in x for x in issues.values()),
         promise_done_no_evidence=sum(
@@ -1883,7 +2086,7 @@ def call_ledger_update(
     if issues:
         result = _call_ledger_packet(
             caller,
-            prompt("ledger_update", examples_text),
+            prompt("ledger_update", examples_text, language=language),
             _repair_task(task, result, issues, state=state, current=current, language=language),
             run_dir / "ledger_update/content_retry/attempts",
             definition,
@@ -2160,7 +2363,7 @@ def apply_ledger_update(state, result, current, queue, *, diary_parts=None, prem
             ]
             f["promise_statement_source"] = "diary" if diary_dates else "editorial"
             new_plan = old_block != 5 and not f.get("promise_agreed_on")
-            new_terms = wording_changed and op["reason"].startswith(promise_dates.NEW_AGREEMENT)
+            new_terms = wording_changed and op["reason"].startswith(promise_dates.NEW_AGREEMENT_PREFIXES)
             if diary_dates and (new_plan or new_terms):
                 f.update(promise_agreed_on=max(diary_dates), promise_agreed_on_source="diary")
             else:
@@ -2260,15 +2463,15 @@ def memory_mode(memory, current, *, timeline=False):
     return "近" if age <= 7 else "远"
 
 
+ANNIVERSARY_DATE = re.compile(r"(?:(?:\d{4}年)?\d{1,2}月\d{1,2}日|\b" + EN_MEMORY_DATE_PATTERN + r"\b)")
+
+
 def anniversary_memory(memory, state):
     text = state.get("anniversaries", {}).get("line", "")
-    dates = re.findall(r"(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日", text)
     return any(
-        (not y or int(y) == day(memory[k]).year)
-        and int(m) == day(memory[k]).month
-        and int(d) == day(memory[k]).day
-        for y, m, d in dates
-        for k in ("date_start", "date_end")
+        promise_dates.written_date(stamp, point.year) == point
+        for stamp in ANNIVERSARY_DATE.findall(text)
+        for point in (day(memory["date_start"]), day(memory["date_end"]))
     )
 
 
@@ -2293,9 +2496,9 @@ def retention_protected(memory, state):
     return memory.get("retention", {}).get("decision") == "keep"
 
 
-def memory_display_date(memory, state, current):
+def memory_display_date(memory, state, current, language="zh"):
     if memory_mode(memory, current) == "近" or anniversary_memory(memory, state):
-        return date_label(memory["date_start"], memory["date_end"], current)
+        return date_label(memory["date_start"], memory["date_end"], current, language)
     left = ten_day(memory["date_start"], current)
     right = ten_day(memory["date_end"], current)
     return left if left == right else left + "到" + right
@@ -2354,9 +2557,10 @@ def named_resident_row(fact_id, statement, *, warnings=None, strict=False):
     return dict(text=text, source_ids=[fact_id])
 
 
-def memory_text_errors(text, memory, current, anniversaries="", *, timeline=False):
+def memory_text_errors(text, memory, current, anniversaries="", *, timeline=False, language="zh"):
     errors = []
-    if not text or len(text) > memory_limit(memory, current, timeline=timeline):
+    limit = prose_validation_limit(memory_limit(memory, current, timeline=timeline), language)
+    if not text or len(text) > limit:
         errors.append("line_length")
     if CLOCK.search(text) or (timeline and COUNTED_HOUR.search(text)):
         errors.append("precise_clock")
@@ -2365,15 +2569,20 @@ def memory_text_errors(text, memory, current, anniversaries="", *, timeline=Fals
             errors.append("memory_multiple_sentences")
         if quote_spans(text):
             errors.append("memory_direct_quote")
-    if memory_mode(memory, current, timeline=timeline) != "近" and any(
+    if (language != "zh" or memory_mode(memory, current, timeline=timeline) != "近") and any(
         not anniversary_body_date(match.group(), anniversaries)
         for match in BODY_DATE.finditer(text)
     ):
         errors.append("precise_body_date")
+    if language == "en" and any(
+        written not in promise_dates.written_dates(anniversaries)
+        for written in re.findall(r"\b" + EN_MEMORY_DATE_PATTERN + r"\b", text)
+    ) and "precise_body_date" not in errors:
+        errors.append("precise_body_date")
     return errors
 
 
-def memories_to_write(state, current):
+def memories_to_write(state, current, *, language="zh"):
     return [
         m["memory_id"]
         for m in sorted(
@@ -2389,50 +2598,55 @@ def memories_to_write(state, current):
                 m,
                 current,
                 state.get("anniversaries", {}).get("line", ""),
+                language=language,
             )
         )
     ]
 
 
-def memory_task(memories, current, anniversaries="", *, timeline=False):
+def memory_task(memories, current, anniversaries="", *, timeline=False, language="zh"):
+    tr = partial(localized_text, language)
+    empty = tr("（无）", "(none)", "（なし）")
     parts = [
-        f"【今天】{iso(current)}",
-        f"【要写的回忆】共 {len(memories)} 件。",
-        "【正文可保留几号的纪念日】" + anniversaries,
+        tr(f"【今天】{iso(current)}", f"【Today】{date_label(current, current, current, language)}",
+           f"【今日】{date_label(current, current, current, language)}"),
+        tr(f"【要写的回忆】共 {len(memories)} 件。", f"【Memories to write】{len(memories)} items.",
+           f"【書く思い出】全{len(memories)}件。"),
+        tr("【正文可保留几号的纪念日】", "【Special dates allowed as exact dates】", "【本文に月日を書ける記念日】") + anniversaries,
     ]
     for m in map(memory_source, memories):
         mode = memory_mode(m, current, timeline=timeline)
         parts.append(
             "\n".join(
                 [
-                    "编号：" + m["memory_id"],
-                    "模式：" + mode,
-                    "字数上限：" + str(memory_limit(m, current, timeline=timeline)),
-                    "日期："
-                    + m["date_start"]
+                    tr("编号：", "ID: ", "番号：") + m["memory_id"],
+                    tr("模式：", "Mode: ", "モード：") + wire_label("mode", mode, language),
+                    tr("字数上限：", "Character limit: ", "文字数上限：") + str(prose_character_limit(memory_limit(m, current, timeline=timeline), language)),
+                    tr("日期：", "Dates: ", "日付：")
                     + (
-                        "～" + m["date_end"] if m["date_start"] != m["date_end"] else ""
+                        m["date_start"] + ("～" + m["date_end"] if m["date_start"] != m["date_end"] else "")
+                        if language == "zh" else date_label(m["date_start"], m["date_end"], current, language)
                     ),
-                    "标题：" + clean(m["title"]),
-                    "那天：" + clean(m["happened"]),
-                    "为什么记：" + clean(m["why"]),
-                    "后来：" + (clean(m["later"]) or "（无）"),
+                    tr("标题：", "Title: ", "題名：") + clean(m["title"]),
+                    tr("那天：", "What happened: ", "その日：") + clean(m["happened"]),
+                    tr("为什么记：", "Why it matters: ", "覚えておく理由：") + clean(m["why"]),
+                    tr("后来：", "What followed: ", "その後：") + (clean(m["later"]) or empty),
                     *(
-                        ["锚点理由：" + m["retention"]["reason"]]
+                        [tr("锚点理由：", "Anchor reason: ", "記憶の手がかりの理由：") + m["retention"]["reason"]]
                         if (not timeline or mode == "近")
                         and m.get("retention", {}).get("reason", "").strip()
                         else []
                     ),
-                    "现在的句子："
-                    + (clean(m["reading_line"]) if m["reading_line"] else "（无）"),
+                    tr("现在的句子：", "Current sentence: ", "現在の文：")
+                    + (clean(m["reading_line"]) if m["reading_line"] else empty),
                 ]
             )
         )
     return "\n\n".join(parts)
 
 
-def check_memory_lines(result, memories, current, anniversaries="", *, timeline=False):
-    validate_schema("memory_lines", result)
+def check_memory_lines(result, memories, current, anniversaries="", *, timeline=False, language="zh"):
+    validate_schema("memory_lines", result, definition=schema("memory_lines", language=language))
     expected = {m["memory_id"]: m for m in memories}
     actual = Counter(x["memory_id"] for x in result["lines"])
     issues = {}
@@ -2447,23 +2661,23 @@ def check_memory_lines(result, memories, current, anniversaries="", *, timeline=
         else:
             x = rows[0]
             text = x["text"].strip()
-            stripped = DATE_PREFIX.sub("", text)
+            stripped = memory_reading_prefix(text)[1]
             if text != stripped:
                 warnings.append("date_prefix_removed")
             text = stripped
             if x["mode"] != memory_mode(m, current, timeline=timeline):
                 errors.append("wrong_mode")
             errors.extend(
-                memory_text_errors(text, m, current, anniversaries, timeline=timeline)
+                memory_text_errors(text, m, current, anniversaries, timeline=timeline, language=language)
             )
             if obsolete_words(text):
                 errors.append("obsolete_words")
-            if first_time_count(text) and not any(
-                first_time_count(m.get(k) or "")
+            if first_time_count(text, language) and not any(
+                first_time_count(m.get(k) or "", language)
                 for k in ("title", "happened", "why", "later", "reading_line")
             ):
                 errors.append(MEMORY_FIRST_TIME_PROBLEM)
-            if reader_user_word(QUOTED.sub("", text)):
+            if language == "zh" and reader_user_word(QUOTED.sub("", text)):
                 errors.append("user_word")
             if person_word(text):
                 errors.append("person_word")
@@ -2490,7 +2704,7 @@ def check_memory_lines(result, memories, current, anniversaries="", *, timeline=
 def call_memory_lines(state, current, memory_ids, caller, examples_text, run_dir):
     timeline = bool(state.get("memory_timeline_version"))
     if timeline:
-        from .layer2_timeline import VERSION, review
+        from .layer2_timeline import VERSION, review, review_retry_reason
     attempts_before = _attempt_count(caller)
     Path(run_dir).mkdir(parents=True, exist_ok=True)
     by_id = {m["memory_id"]: m for m in state["memories"]}
@@ -2525,19 +2739,23 @@ def call_memory_lines(state, current, memory_ids, caller, examples_text, run_dir
         batch = selected[i : i + 10]
         pending = batch
         accepted = {}
+        japanese_fallback = {}
         issues = {}
         result = None
         for retry in range(2):
             if not pending:
                 break
+            language = normalize_reply_language(getattr(caller, "language", None))
             task = memory_task(
                 pending,
                 current,
                 state.get("anniversaries", {}).get("line", ""),
                 timeline=timeline,
+                language=language,
             )
             if retry:
-                task += "\n\n【上一次的问题】\n" + "\n".join(
+                task += localized_text(language, "\n\n【上一次的问题】\n",
+                                       "\n\n【Previous issues】\n", "\n\n【前回の問題】\n") + "\n".join(
                     problem_messages(
                         "memory_lines",
                         result,
@@ -2545,13 +2763,14 @@ def call_memory_lines(state, current, memory_ids, caller, examples_text, run_dir
                         memories=pending,
                         current=current,
                         timeline=timeline,
+                        language=language,
                     )
                 )
             try:
                 metrics["api_attempt_count"] += 1
                 result = caller.call(
                     "memory_lines",
-                    prompt("memory_lines", "" if timeline else examples_text),
+                    prompt("memory_lines", "" if timeline else examples_text, language=language),
                     task,
                     Path(run_dir)
                     / "memory_lines"
@@ -2581,6 +2800,7 @@ def call_memory_lines(state, current, memory_ids, caller, examples_text, run_dir
                     current,
                     state.get("anniversaries", {}).get("line", ""),
                     timeline=timeline,
+                    language=language,
                 )
                 if retry and issues:
                     for mid, reasons in list(issues.items()):
@@ -2608,6 +2828,7 @@ def call_memory_lines(state, current, memory_ids, caller, examples_text, run_dir
                                 current,
                                 state.get("anniversaries", {}).get("line", ""),
                                 timeline=timeline,
+                                language=language,
                             )
                             if not still_bad:
                                 valid.update(repaired)
@@ -2634,8 +2855,21 @@ def call_memory_lines(state, current, memory_ids, caller, examples_text, run_dir
                         / "review",
                     )
                     for mid, reason in failures.items():
-                        issues[mid] = ["原意不合：" + reason]
+                        if language == "zh":
+                            issues[mid] = ["原意不合：" + reason]
+                        else:
+                            issues[mid] = [
+                                "speaker_inconsistent:" + review_retry_reason(reason, language)
+                            ]
                         del valid[mid]
+                for mid, text in list(valid.items()):
+                    if chars := introduced_characters(language, (text,)):
+                        if retry:
+                            retained_japanese_characters("background/memory_lines", chars)
+                            warnings.append("japanese_characters_retained:" + chars)
+                        else:
+                            japanese_fallback[mid] = valid.pop(mid)
+                            issues[mid] = ["japanese_characters:" + chars]
                 accepted.update(valid)
                 for code in ("person_word", "user_word"):
                     metrics["rule_metrics"][code] += sum(
@@ -2667,6 +2901,12 @@ def call_memory_lines(state, current, memory_ids, caller, examples_text, run_dir
                     raise
                 metrics["warnings"].append("memory_call_failed")
                 break
+        for mid, text in japanese_fallback.items():
+            if mid not in accepted:
+                chars = introduced_characters(language, (text,))
+                retained_japanese_characters("background/memory_lines", chars)
+                metrics["warnings"].append("japanese_characters_retained:" + chars)
+                accepted[mid] = text
         for m in batch:
             mid = m["memory_id"]
             if mid in accepted:
@@ -2731,17 +2971,18 @@ def call_memory_lines(state, current, memory_ids, caller, examples_text, run_dir
 
 
 RETIRE_LABELS = {
-    "changed_today": "结束了",
-    "replaced": "被取代",
-    "plan_done": "做完了或日子已过",
-    "duplicate": "重复",
-    "stale": "过了时效",
-    "manual_removed": "用户亲手删掉",
-    "row_rewrite": "逐条收起",
+    "changed_today": ("结束了", "Ended", "終了"),
+    "replaced": ("被取代", "Replaced", "差し替え"),
+    "plan_done": ("做完了或日子已过", "Completed or the date has passed", "完了または期日を過ぎた"),
+    "duplicate": ("重复", "Duplicate", "重複"),
+    "stale": ("过了时效", "No longer current", "有効期間を過ぎた"),
+    "manual_removed": ("用户亲手删掉", "Removed by the user", "ユーザーが削除"),
+    "row_rewrite": ("逐条收起", "Archived row by row", "行ごとに保管"),
 }
 
 
-def block_changes(before, state, block, current, old_hints, *, verbatim_ids=()):
+def block_changes(before, state, block, current, old_hints, *, verbatim_ids=(), language="zh"):
+    tr = partial(localized_text, language)
     previous = {f["fact_id"]: f for f in before["facts"]}
     now = {f["fact_id"]: f for f in state["facts"]}
     changes = []
@@ -2751,14 +2992,14 @@ def block_changes(before, state, block, current, old_hints, *, verbatim_ids=()):
         here = f["status"] == "current" and f["block"] == block
         was = old and old["status"] == "current" and old["block"] == block
         if here:
-            hints[fid] = fact_hints(f, current)
+            hints[fid] = fact_hints(f, current, language)
         if fid in verbatim_ids:
             continue
         if here:
             if not old:
-                changes.append(f"新加：{fid}（{f['topic']}）")
+                changes.append(tr(f"新加：{fid}（{f['topic']}）", f"Added: {fid} ({f['topic']})", f"追加：{fid}（{f['topic']}）"))
             elif old["block"] != block:
-                changes.append(f"移进这一块：{fid}（{f['topic']}，从块{old['block']}）")
+                changes.append(tr(f"移进这一块：{fid}（{f['topic']}，从块{old['block']}）", f"Moved in: {fid} ({f['topic']}, from block {old['block']})", f"この欄へ移動：{fid}（{f['topic']}、第{old['block']}欄から）"))
             elif old != f and any(
                 old.get(k) != f.get(k)
                 for k in (
@@ -2770,18 +3011,24 @@ def block_changes(before, state, block, current, old_hints, *, verbatim_ids=()):
                 )
             ):
                 changes.append(
-                    f"更新：{fid}（{f['topic']}）；原来的说法：{old['statement']}"
+                    tr(f"更新：{fid}（{f['topic']}）；原来的说法：{old['statement']}", f"Updated: {fid} ({f['topic']}). Prior statement: {old['statement']}", f"更新：{fid}（{f['topic']}）。前の記述：{old['statement']}")
                 )
             if hints[fid] != old_hints.get(fid, "") and hints[fid]:
-                changes.append(f"提示有变化：{fid}（{f['topic']}）：{hints[fid]}")
+                changes.append(tr(f"提示有变化：{fid}（{f['topic']}）：{hints[fid]}", f"Hint changed: {fid} ({f['topic']}): {hints[fid]}", f"ヒントが変化：{fid}（{f['topic']}）：{hints[fid]}"))
         if was and not here:
             if f["status"] == "current":
-                changes.append(f"移出这一块：{fid}（{f['topic']}，移到块{f['block']}）")
+                changes.append(tr(f"移出这一块：{fid}（{f['topic']}，移到块{f['block']}）", f"Moved out: {fid} ({f['topic']}, to block {f['block']})", f"この欄から移動：{fid}（{f['topic']}、第{f['block']}欄へ）"))
             else:
-                r = f["retired"] or {}
-                changes.append(
-                    f"退役：{fid}（{f['topic']}）；理由：{RETIRE_LABELS.get(r.get('basis'), r.get('basis', ''))}：{r.get('reason', '')}"
-                )
+                retirement = f["retired"] or {}
+                basis = retirement.get("basis", "")
+                label = tr(*RETIRE_LABELS.get(basis, (basis, basis, basis)))
+                reason = retirement.get("reason", "")
+                topic = f["topic"]
+                changes.append(tr(
+                    f"退役：{fid}（{topic}）；理由：{label}：{reason}",
+                    f"Retired: {fid} ({topic}). Reason: {label}: {reason}",
+                    f"取り下げ：{fid}（{topic}）。理由：{label}：{reason}",
+                ))
     return changes, hints
 
 
@@ -2805,23 +3052,28 @@ def _backfill_promise_dates(state):
             ensure_promise_agreement_day(fact)
 
 
-def _ledger_promise_date_hint(fact):
+def _ledger_promise_date_hint(fact, language="zh"):
     if fact["block"] != 5 or not (stamp := promise_agreement_day(fact)):
         return ""
+    label = stamp if language == "zh" else format_memory_date(
+        day(stamp), language, with_year=True
+    )
     if promise_dates.agreement_is_estimated(fact):
         if _original_promise_dates(fact):
             return ""
-        return f"〔说定日估计：最晚{stamp}〕"
-    return f"〔说定日：{stamp}〕"
+        return localized_text(language, f"〔说定日估计：最晚{stamp}〕",
+                              f"〔Estimated agreement date: by {label}〕", f"〔推定合意日：遅くとも{label}〕")
+    return localized_text(language, f"〔说定日：{stamp}〕",
+                          f"〔Agreement date: {label}〕", f"〔合意日：{label}〕")
 
 
-def _promise_date_labels(facts, current):
+def _promise_date_labels(facts, current, language="zh"):
     labels = {}
     for fact in facts:
         if alternatives := _original_promise_dates(fact):
             labels[fact["fact_id"]] = alternatives
         elif stamp := promise_agreement_day(fact):
-            labels[fact["fact_id"]] = (date_label(stamp, stamp, current),)
+            labels[fact["fact_id"]] = (date_label(stamp, stamp, current, language),)
     return labels
 
 
@@ -2842,17 +3094,20 @@ def _missing_promise_dates(text, source_ids, date_labels, current):
     return [] if dates.intersection(promise_dates.written_date(label, year) for label in required) else sorted(required)
 
 
-def _complete_promise_date(text, fact, label):
+def _complete_promise_date(text, fact, label, language="zh"):
     if _original_promise_dates(fact):
         return fallback_line_text(fact["statement"])
     if promise_dates.agreement_is_estimated(fact):
         verb = "说好" if fact.get("kind") == "约定" else "提过"
-        return f"到{label}已经{verb}：{text}"
-    return f"{label}：{text}"
+        en_verb = "agreed" if fact.get("kind") == "约定" else "mentioned"
+        ja_verb = "合意済み" if fact.get("kind") == "约定" else "言及済み"
+        return localized_text(language, f"到{label}已经{verb}：{text}",
+                              f"By {label} ({en_verb}): {text}", f"{label}までに{ja_verb}：{text}")
+    return label + localized_text(language, "：", ": ", "：") + text
 
 
 def _with_promise_dates(
-    lines, date_labels, current, verbatim_ids, facts_by_id, *, locked_ids=None
+    lines, date_labels, current, verbatim_ids, facts_by_id, *, locked_ids=None, language="zh"
 ):
     completed = []
     for row in lines:
@@ -2883,7 +3138,7 @@ def _with_promise_dates(
             fid = item["source_ids"][0]
             if _missing_promise_dates(item["text"], [fid], date_labels, current):
                 item["text"] = _complete_promise_date(
-                    item["text"], facts_by_id[fid], date_labels[fid][0]
+                    item["text"], facts_by_id[fid], date_labels[fid][0], language
                 )
         # Count the added bullets and line breaks as well as the added text.
         old_size = len(row["text"]) + 3 - row.get("promise_date_extra_chars", 0)
@@ -2899,19 +3154,32 @@ def _with_promise_dates(
     lines[:] = completed
 
 
-def _promise_date_hint(fact, labels):
+def _promise_date_hint(fact, labels, language="zh"):
     values = labels.get(fact["fact_id"])
     if not values:
         return ""
     if _original_promise_dates(fact):
-        return "原文日期任选其一：" + "、".join(values)
+        return localized_text(language, "原文日期任选其一：", "Use one original date: ", "原文の日付から一つ選ぶ：") + "、".join(values)
     if promise_dates.agreement_is_estimated(fact):
-        return "说定日估计：最晚" + values[0]
-    return "说定日：" + values[0]
+        return localized_text(language, "说定日估计：最晚", "Estimated agreement date: by ", "推定合意日：遅くとも") + values[0]
+    return localized_text(language, "说定日：", "Agreement date: ", "合意日：") + values[0]
 
 
-def block_task(block, facts, old_lines, changes, hints, current, full):
-    agreement_labels = _promise_date_labels(facts, current) if block == 5 else {}
+def _fact_kind_hint(kind, language):
+    labels = {
+        "底线": ("hard boundary", "厳守事項"),
+        "长久": ("enduring", "長期"),
+        "约定": ("agreement", "約束"),
+        "现状": ("current", "現状"),
+        "一次": ("one-off", "一度限り"),
+    }
+    english, japanese = labels.get(kind, (kind, kind))
+    return localized_text(language, f"种类：{kind}", f"Kind: {english}", f"種別：{japanese}")
+
+
+def block_task(block, facts, old_lines, changes, hints, current, full, *, language="zh"):
+    tr = partial(localized_text, language)
+    agreement_labels = _promise_date_labels(facts, current, language) if block == 5 else {}
     rows = [
         "｜".join(
             [
@@ -2920,7 +3188,7 @@ def block_task(block, facts, old_lines, changes, hints, current, full):
                 clean(f["statement"]),
                 hints.get(f["fact_id"], "")
                 + (
-                    "；锚点判断："
+                    tr("；锚点判断：", "; Anchor assessment: ", "；記憶の手がかり判定：")
                     + f["anchor_review"].get("kind", "")
                     + "："
                     + f["anchor_review"]["reason"]
@@ -2928,15 +3196,15 @@ def block_task(block, facts, old_lines, changes, hints, current, full):
                     and f["anchor_review"].get("reason", "").strip()
                     else ""
                 )
-                + ("；" + date_hint if (date_hint := _promise_date_hint(f, agreement_labels)) else ""),
+                + ("；" + date_hint if (date_hint := _promise_date_hint(f, agreement_labels, language)) else ""),
             ]
         )
         for f in sorted(facts, key=lambda f: (f["topic"], f["fact_id"]))
     ]
     old = (
-        "无，从头写这一块。"
+        tr("无，从头写这一块。", "None. Write this block from scratch.", "なし。最初からこの欄を書く。")
         if full
-        else f"共 {len(old_lines)} 行。每行：行号｜内容〔依据〕\n"
+        else tr(f"共 {len(old_lines)} 行。每行：行号｜内容〔依据〕\n", f"{len(old_lines)} lines: line number｜text〔sources〕\n", f"全{len(old_lines)}行：行番号｜内容〔出典〕\n")
         + "\n".join(
             f"L{i}｜{clean(line['text'])}〔" + "、".join(line["source_ids"]) + "〕"
             for i, line in enumerate(old_lines, 1)
@@ -2944,12 +3212,12 @@ def block_task(block, facts, old_lines, changes, hints, current, full):
     )
     return "\n\n".join(
         [
-            f"【今天】{iso(current)}",
-            f"【这一块】块{block}：{BLOCK_TITLES[block]}",
-            f"【这一块的事实】共 {len(facts)} 条。每行：编号｜主题｜说法｜提示\n"
+            tr(f"【今天】{iso(current)}", f"【Today】{date_label(current, current, current, language)}", f"【今日】{date_label(current, current, current, language)}"),
+            tr(f"【这一块】块{block}：{BLOCK_TITLES[block]}", f"【This block】Block {block}: {block_title(block, language)}", f"【この欄】第{block}欄：{block_title(block, language)}"),
+            tr(f"【这一块的事实】共 {len(facts)} 条。每行：编号｜主题｜说法｜提示\n", f"【Facts for this block】{len(facts)} facts: ID｜topic｜statement｜hints\n", f"【この欄の事実】全{len(facts)}件：番号｜テーマ｜記述｜ヒント\n")
             + "\n".join(rows),
-            "【旧版】" + old,
-            "【这次的变化】\n" + ("\n".join(changes) or "（无）"),
+            tr("【旧版】", "【Previous version】", "【前回版】") + old,
+            tr("【这次的变化】\n", "【Changes this time】\n", "【今回の変更】\n") + ("\n".join(changes) or tr("（无）", "(none)", "（なし）")),
         ]
     )
 
@@ -2987,14 +3255,14 @@ def background_line_limit(block, sources, recent_ids):
 
 
 def check_block(
-    result, block, facts, *, recent_ids=None, allow_overlength=False, current=None
+    result, block, facts, *, recent_ids=None, allow_overlength=False, current=None, language="zh"
 ):
-    validate_schema("block_render", result)
+    validate_schema("block_render", result, definition=schema("block_render", language=language))
     errors = {}
     warnings = []
     ids = {f["fact_id"] for f in facts}
     agreement_labels = (
-        _promise_date_labels(facts, current) if block == 5 and current else {}
+        _promise_date_labels(facts, current, language) if block == 5 and current else {}
     )
     if result["block"] != str(block):
         errors["block"] = ["block_mismatch"]
@@ -3023,7 +3291,7 @@ def check_block(
             for f in facts
         ):
             errors.setdefault(f"lines[{i}]", []).append("nontransient_unmentioned")
-        if reader_user_word(QUOTED.sub("", text)):
+        if language == "zh" and reader_user_word(QUOTED.sub("", text)):
             errors.setdefault(f"lines[{i}]", []).append("user_word")
         if person_word(text):
             errors.setdefault(f"lines[{i}]", []).append("person_word")
@@ -3036,8 +3304,9 @@ def check_block(
         warnings.extend(render_flags(text))
         if recent_ids is not None and block in (1, 2, 3, 5):
             sources = [f for f in facts if f["fact_id"] in line["source_fact_ids"]]
-            limit = background_line_limit(block, sources, recent_ids)
-            if len(text) > limit:
+            base_limit = background_line_limit(block, sources, recent_ids)
+            if len(text) > prose_validation_limit(base_limit, language):
+                limit = prose_character_limit(base_limit, language)
                 if allow_overlength:
                     warnings.append(f"background_line_overlength:{i + 1}:{limit}")
                 else:
@@ -3093,6 +3362,7 @@ def _call_block_render(
     from . import layer2_limits as limits
     from . import layer2_timeline as timeline
 
+    language = normalize_reply_language(getattr(caller, "language", None))
     attempts_before = _attempt_count(caller)
     old = _projection_map(projection).get(block, {})
     facts = limits.visible_facts(state, block, current)
@@ -3125,6 +3395,7 @@ def _call_block_render(
         current,
         old.get("hint_snapshot", {}),
         verbatim_ids=verbatim_ids,
+        language=language,
     )
     decision33 = bool(state.get("memory_timeline_version"))
     recent_ids = None
@@ -3144,9 +3415,9 @@ def _call_block_render(
         }
         for fact in facts:
             fid = fact["fact_id"]
-            parts = [hints.get(fid, ""), f"种类：{fact.get('kind', '')}"]
+            parts = [hints.get(fid, ""), _fact_kind_hint(fact.get("kind", ""), language)]
             if fid in recent_ids:
-                parts.append("最近提到")
+                parts.append(localized_text(language, "最近提到", "Mentioned recently", "直近に言及"))
             hints[fid] = "；".join(part for part in parts if part)
         previous_day = state.get("as_of_date")
         if (
@@ -3177,12 +3448,15 @@ def _call_block_render(
                 ):
                     newly_aged.update(ids - resident_ids)
         if newly_aged:
-            changes.append("已满十天，改成一句总括：" + "、".join(sorted(newly_aged)))
+            changes.append(localized_text(language, "已满十天，改成一句总括：",
+                                          "Now ten days old: summarize in one sentence: ",
+                                          "10日経過、一文に要約：") + "、".join(sorted(newly_aged)))
     display = {f["fact_id"]: limits.display_policy(f, current)[0] for f in facts}
     verbatim_ids = (set(verbatim_ids) & display.keys()) | resident_ids
-    agreement_labels = _promise_date_labels(facts, current) if block == 5 else {}
+    agreement_labels = _promise_date_labels(facts, current, language) if block == 5 else {}
+    ledger_label = localized_text(language, "账本", "Ledger: ", "台帳：")
     review_facts = [
-        dict(f, statement=f"{f['statement']}（账本{_promise_date_hint(f, agreement_labels)}）")
+        dict(f, statement=f"{f['statement']}（{ledger_label}{_promise_date_hint(f, agreement_labels, language)}）")
         if f["fact_id"] in agreement_labels
         else f
         for f in facts
@@ -3211,7 +3485,7 @@ def _call_block_render(
         ):
             policy_changed.update(faded)
     if policy_changed or set(previous_display) - set(display):
-        changes.append("显示分档发生变化")
+        changes.append(localized_text(language, "显示分档发生变化", "The display tier changed.", "表示区分が変わった。"))
     full = (
         force_full
         or not old.get("lines")
@@ -3249,7 +3523,7 @@ def _call_block_render(
         output = copy.deepcopy(old)
         if agreement_labels:
             _with_promise_dates(
-                output["lines"], agreement_labels, current, verbatim_ids, facts_by_id
+                output["lines"], agreement_labels, current, verbatim_ids, facts_by_id, language=language
             )
         output["render_mode"] = "unchanged"
         output["shortening_unchanged"] = limits.shortening_records(state, old)
@@ -3279,15 +3553,26 @@ def _call_block_render(
         for row in old_lines
         if row not in locked and set(row["source_ids"]) & editable_ids
     ]
-    task = block_task(block, editable, editable_old, changes, hints, current, full)
-    task += "\n【局部回答】只返回输入事实对应的新行；未交给你的旧行由程序拼回，不要输出它们。"
+    task = block_task(block, editable, editable_old, changes, hints, current, full, language=language)
+    tr = partial(localized_text, language)
+    task += tr(
+        "\n【局部回答】只返回输入事实对应的新行；未交给你的旧行由程序拼回，不要输出它们。",
+        "\n【Partial answer】Return new lines for the facts provided. The program restores other old lines.",
+        "\n【部分回答】提示された事実に対応する新しい行だけを返す。提示されていない行はプログラムが戻す。",
+    )
     task += (
-        "\n【显示要求】所有输入事实必须引用；行长按最近提到和种类核对："
+        tr("\n【显示要求】所有输入事实必须引用；行长按最近提到和种类核对：",
+           "\n【Display requirements】Cite all input facts. Check length against recency and kind: ",
+           "\n【表示要件】全入力事実を参照し、直近の言及と種別で行長を確認する：")
         if decision33
-        else "\n【显示要求】所有输入事实必须引用；faded行不超过60字，只写月或旬："
+        else tr("\n【显示要求】所有输入事实必须引用；faded行不超过60字，只写月或旬：",
+                "\n【Display requirements】Cite all input facts. Faded lines use at most 180 characters, with dates limited to the month or part of the month: ",
+                "\n【表示要件】全入力事実を参照する。faded は60文字以内、日付は月か旬まで：")
     ) + json.dumps({fid: display[fid] for fid in editable_ids}, ensure_ascii=False)
     if state.get("length_request"):
-        task += "\n【超限写短】保持原意及全部来源，尽量写短：" + json.dumps(
+        task += tr("\n【超限写短】保持原意及全部来源，尽量写短：",
+                   "\n【Shorten to fit】Preserve meaning and all sources. Use as few characters as possible: ",
+                   "\n【上限に合わせて短縮】原意と全出典を保ち、なるべく短くする：") + json.dumps(
             state["length_request"], ensure_ascii=False
         )
     save_json(
@@ -3303,7 +3588,7 @@ def _call_block_render(
     )
     if not editable:
         if agreement_labels:
-            _with_promise_dates(locked, agreement_labels, current, verbatim_ids, facts_by_id)
+            _with_promise_dates(locked, agreement_labels, current, verbatim_ids, facts_by_id, language=language)
         metadata["lines"] = locked
         return metadata, dict(
             mode="unchanged",
@@ -3314,19 +3599,22 @@ def _call_block_render(
         )
     if merge_groups:
         task += (
-            "\n【要合并的一组】每组的事实合成比旧版更少的行，每个编号仍须作为来源，原规矩逐条保留：\n"
+            tr("\n【要合并的一组】每组的事实合成比旧版更少的行，每个编号仍须作为来源，原规矩逐条保留：\n",
+               "\n【Groups to merge】Use fewer lines for each group and cite each ID. Preserve every original rule.\n",
+               "\n【統合する組】各組を以前より少ない行にまとめ、各番号を参照し、元のルールをすべて残す。\n")
             + json.dumps(merge_groups, ensure_ascii=False)
         )
     warnings = []
     attempts = 0
     rule_metrics = dict(line_quotes_stripped=0, person_word=0, user_word=0)
     fallback_codes = set()
+    japanese_fallback = None
     for retry in range(2):
         try:
             attempts += 1
             value = caller.call(
                 "block_render",
-                prompt("block_render", "" if decision33 else examples_text),
+                prompt("block_render", "" if decision33 else examples_text, language=language),
                 task,
                 Path(run_dir)
                 / "blocks"
@@ -3341,7 +3629,9 @@ def _call_block_render(
                     for fid in row["source_fact_ids"]
                     if fid in fact_map
                 )
-                row["text"], count = strip_line_quotes(row["text"], source)
+                row["text"], count = strip_line_quotes(
+                    _background_row_text(row["text"], language), source
+                )
                 rule_metrics["line_quotes_stripped"] += count
             problems, warnings = check_block(
                 value,
@@ -3350,6 +3640,7 @@ def _call_block_render(
                 recent_ids=recent_ids,
                 allow_overlength=bool(retry),
                 current=current,
+                language=language,
             )
             for code in ("person_word", "user_word"):
                 rule_metrics[code] += sum(
@@ -3406,6 +3697,19 @@ def _call_block_render(
                     )
             if not problems and not block_preserved(value, locked):
                 problems["protected_lines"] = ["protected_line_changed"]
+            if not problems:
+                locked_keys = {(row["text"], tuple(row["source_ids"])) for row in locked}
+                for index, row in enumerate(value["lines"]):
+                    if (row["text"], tuple(row["source_fact_ids"])) in locked_keys:
+                        continue
+                    if chars := introduced_characters(language, (row["text"],)):
+                        if retry:
+                            retained_japanese_characters("background/block_render", chars)
+                            warnings.append("japanese_characters_retained:" + chars)
+                        else:
+                            problems[f"lines[{index}]"] = ["japanese_characters:" + chars]
+                if problems:
+                    japanese_fallback = copy.deepcopy(value)
             save_json(
                 Path(run_dir)
                 / "blocks"
@@ -3461,6 +3765,7 @@ def _call_block_render(
                     problems,
                     kind="block_render",
                     facts=editable,
+                    language=language,
                 )
         except Exception as exc:
             if getattr(exc, "fatal_trial", False):
@@ -3470,6 +3775,15 @@ def _call_block_render(
             break
     else:
         problems = True
+    if not metadata["lines"] and japanese_fallback is not None:
+        metadata["lines"] = [
+            dict(text=row["text"], source_ids=row["source_fact_ids"])
+            for row in japanese_fallback["lines"]
+        ]
+        metadata["omitted"] = japanese_fallback["omitted"]
+        chars = introduced_characters(language, (row["text"] for row in metadata["lines"]))
+        retained_japanese_characters("background/block_render", chars)
+        warnings.append("japanese_characters_retained:" + chars)
     if not metadata["lines"]:
         fallback, debt = limits.fallback_checked(
             before, facts, old_lines, current, verbatim_ids=verbatim_ids
@@ -3490,6 +3804,7 @@ def _call_block_render(
             verbatim_ids,
             facts_by_id,
             locked_ids=None if metadata["render_mode"] == "fallback" else locked_ids,
+            language=language,
         )
     if attempts_before is not None:
         attempts = _attempt_count(caller) - attempts_before
@@ -3566,7 +3881,7 @@ def assemble_memories(state, current, *, previous_rows=(), language="zh"):
     if state["anniversaries"]["line"]:
         lines.append(
             dict(
-                text="纪念日：" + state["anniversaries"]["line"],
+                text=localized_text(language, *ANNIVERSARY_LABELS) + state["anniversaries"]["line"],
                 source_ids=["anniversaries"],
             )
         )
@@ -3574,15 +3889,15 @@ def assemble_memories(state, current, *, previous_rows=(), language="zh"):
         if m["status"] == "current":
             lines.append(
                 dict(
-                    text=memory_display_date(m, state, current)
-                    + "："
+                    text=memory_display_date(m, state, current, language)
+                    + localized_text(language, "：", ": ", "：")
                     + (m["reading_line"] or m["title"]),
                     source_ids=[m["memory_id"]],
                 )
             )
     return dict(
         block=4,
-        title=BLOCK_TITLES[4],
+        title=block_title(4, language),
         lines=lines,
         omitted=[],
         rendered_on=iso(current),
@@ -3593,11 +3908,12 @@ def assemble_memories(state, current, *, previous_rows=(), language="zh"):
 
 
 def render_overview(projection):
+    language = projection.get("language", "zh")
     return "\n\n".join(
         "### "
-        + BLOCK_TITLES[int(b["block"])]
+        + block_title(int(b["block"]), language)
         + "\n"
-        + "\n".join("- " + clean(x["text"]) for x in b["lines"])
+        + "\n".join("- " + _background_row_text(clean(x["text"]), language) for x in b["lines"])
         for b in sorted(projection["blocks"], key=lambda b: int(b["block"]))
         if b["lines"]
     )
@@ -3615,6 +3931,9 @@ def _finish(state, projection, metrics, current):
     state["prior_length_excess"] = {str(k): val for k, val in planning_excess.items()}
     state["as_of_date"] = iso(current)
     projection["as_of_date"] = iso(current)
+    if projection.get("language", "zh") != "zh":
+        for block in projection["blocks"]:
+            block["title"] = block_title(int(block["block"]), projection["language"])
     metrics.update(
         current_fact_count=sum(f["status"] == "current" for f in state["facts"]),
         memory_count=sum(m["status"] == "current" for m in state["memories"]),
@@ -3681,6 +4000,8 @@ def initial_render(state, as_of, caller, examples_text, run_dir):
     language = normalize_reply_language(getattr(caller, "language", None))
     projection["blocks"].append(assemble_memories(state, as_of, language=language))
     projection["blocks"].sort(key=lambda b: b["block"])
+    if language != "zh":
+        projection["language"] = language
     return _finish(state, projection, metrics, as_of)
 
 
@@ -3701,13 +4022,14 @@ def process_day(
 ):
     if not allow_backdated and day(current_day) <= day(state["as_of_date"]):
         raise runtime.Layer2RuntimeError("v2_day_must_advance")
+    language = normalize_reply_language(getattr(caller, "language", None))
     state = copy.deepcopy(state)
     discard_legacy_memory_targets(state)
     _backfill_promise_dates(state)
     run_dir = Path(run_dir)
     with failure_stage("读手改的个人背景"):
         projection, changed, manual, manual_metrics = apply_manual_edits(
-            state, base_projection, edited_overview, current_day
+            state, base_projection, edited_overview, current_day, language=language
         )
         save_json(run_dir / "manual_edits.json", manual)
     before = copy.deepcopy(state)
@@ -3780,14 +4102,14 @@ def process_day(
     if state.get("memory_timeline_version"):
         metrics["memory_lines"], metrics["memory_weight"] = advance(
             state, current_day, caller, examples_text, run_dir,
-            history=history, read_diary=read_diary,
+            history=history, read_diary=read_diary, language=language,
         )
     else:
         with failure_stage("写回忆句"):
             metrics["memory_lines"] = call_memory_lines(
                 state,
                 current_day,
-                memories_to_write(state, current_day),
+                memories_to_write(state, current_day, language=language),
                 caller,
                 examples_text,
                 run_dir,
@@ -3829,11 +4151,12 @@ def process_day(
         metrics["blocks"][str(b)] = m
     with failure_stage("排版第 4 栏"):
         previous_rows = _projection_map(projection).get(4, {}).get("lines", ())
-        language = normalize_reply_language(getattr(caller, "language", None))
         output["blocks"].append(
             assemble_memories(state, current_day, previous_rows=previous_rows, language=language)
         )
     output["blocks"].sort(key=lambda b: b["block"])
+    if language != "zh":
+        output["language"] = language
     due = set(ledger_metrics["review_due_ids"])
     retired = {x["fact_id"] for x in update["retired_facts"]}
     reviewed = {x["fact_id"] for x in update["reviewed_facts"]}
@@ -4004,7 +4327,52 @@ def _format_changed_paths(value, rules):
     return changed
 
 
-def _format_repair_task(original, anchor, issues):
+def _format_repair_task(original, anchor, issues, *, language="zh"):
+    if language != "zh":
+        tr = partial(localized_text, language)
+        headings = tr(
+            "",
+            "\n\n【Repair formatting without reconsidering content】\n"
+            "The previous candidate did not match the tool format. Fix only the format issues below. "
+            "Keep the selected facts and memories, valid field values, and list items. "
+            "Do not reconsider which items to remember or replace them with empty lists. "
+            "The tool arguments must still satisfy the original format. Only excerpts specifically "
+            "identified as unmatched may be replaced with actual verbatim diary text.\n"
+            "【Issues to repair】\n",
+            "\n\n【形式のみ修正。内容の判定をやり直さない】\n"
+            "前回の候補はツール形式に不適合だった。以下の形式の問題だけを直す。"
+            "選んだ事実や思い出、有効なフィールド値、リストの項目を保つ。記憶するかを再判定せず、"
+            "空リストに置き換えない。修正後もツールの引数形式をすべて守る。"
+            "明示的に不一致と示された抜粋だけ、日記にある原文に置き換えてよい。\n"
+            "【修正点】\n",
+        )
+        guidance = {
+            "invalid_evidence_quote": tr("", "Copy an exact diary excerpt.", "日記の一致する原文を逐字引用する。"),
+            "restore_original_valid_content": tr("", "Restore the original valid value.", "元の有効な値に戻す。"),
+            "additionalProperties": tr("", "Remove only the extra fields.", "余分なフィールドだけを取り除く。"),
+            "required": tr("", "Supply the missing required fields.", "不足している必須フィールドを補う。"),
+            "minItems": tr("", "Meet the minimum list size.", "リストの最小件数を守る。"),
+            "maxItems": tr("", "Meet the maximum list size.", "リストの最大件数を守る。"),
+            "minLength": tr("", "Meet the minimum character count.", "最小文字数を守る。"),
+            "maxLength": tr("", "Meet the maximum character count.", "最大文字数を守る。"),
+            "enum": tr("", "Choose an allowed value.", "許可された値を選ぶ。"),
+            "type": tr("", "Use the required value type.", "指定の型で提出する。"),
+            "pattern": tr("", "Use the required pattern.", "指定の表記を使う。"),
+            "format": tr("", "Use the required format.", "指定の形式を使う。"),
+        }
+        return (
+            original + headings
+            + "\n".join(
+                json.dumps(item["path"], ensure_ascii=False) + ": "
+                + guidance.get(item["rule"], tr("", "Correct this field only.", "この項目だけを直す。"))
+                + (" " + json.dumps(wire_label(item["path"][-1] if item["path"] else None, item["expected"], language), ensure_ascii=False) if "expected" in item else "")
+                for item in issues
+            )
+            + tr("", "\n【Original candidate】\n", "\n【修正対象の元の候補】\n")
+            + json.dumps(wire_values(anchor, language), ensure_ascii=False)
+        )
+
+
     messages = []
     for item in issues:
         path = item["path"]
@@ -4102,20 +4470,20 @@ class ModelCaller:
         tool_name=None,
     ):
         settings = self.settings
-        system_prompt = localize_written_prompt(system_prompt, self.language)
-        system_prompt += memory_name_rule(self.language)
-        definition = schema(kind) if definition is None else definition
+        definition = schema(kind, language=self.language) if definition is None else definition
         url = runtime.cloud_runner._request_url_for_settings(settings)
         name = tool_name or TOOL_NAMES[kind]
-        description = (
-            definition["description"] if tool_name else TOOL_DESCRIPTIONS[kind]
-        )
+        if self.language == "zh":
+            description = definition["description"] if tool_name else TOOL_DESCRIPTIONS[kind]
+        else:
+            description = localized_text(self.language, "", "Submit the requested result.",
+                                         "指定された処理結果を提出する。")
         if settings.llm_provider == "deepseek_llm":
             function = dict(
                 name=name,
                 description=description,
                 strict=True,
-                parameters=deepseek_request_schema(definition),
+                parameters=wire_schema(deepseek_request_schema(definition), self.language),
             )
         else:
             function = dict(
@@ -4128,13 +4496,18 @@ class ModelCaller:
                     properties={
                         "result_json": dict(
                             type="string",
-                            description="严格符合任务格式的完整 JSON 对象文本",
+                            description=localized_text(
+                                self.language, "严格符合任务格式的完整 JSON 对象文本",
+                                "Complete JSON object as text, matching the task schema.",
+                                "タスク形式に厳密に従う完全な JSON オブジェクトのテキスト。",
+                            ),
                         )
                     },
                 ),
             )
-            task_prompt += "\n\n【输出格式】\n" + json.dumps(
-                definition, ensure_ascii=False
+            task_prompt += localized_text(self.language, "\n\n【输出格式】\n",
+                                          "\n\n【Output format】\n", "\n\n【出力形式】\n") + json.dumps(
+                wire_schema(definition, self.language), ensure_ascii=False
             )
         payload = dict(
             model=settings.model,
@@ -4174,7 +4547,7 @@ class ModelCaller:
             attempt_payload = copy.deepcopy(payload)
             if anchor_attempt is not None:
                 attempt_payload["messages"][1]["content"] = _format_repair_task(
-                    task_prompt, anchor, repair_issues
+                    task_prompt, anchor, repair_issues, language=self.language
                 )
             attempt_dir = Path(attempts_dir) / f"attempt_{attempt:02d}"
             attempt_dir.mkdir(parents=True, exist_ok=False)
@@ -4219,6 +4592,7 @@ class ModelCaller:
                 value = json.loads(calls[0]["function"]["arguments"])
                 if settings.llm_provider != "deepseek_llm":
                     value = json.loads(value["result_json"])
+                value = wire_values(value, self.language, decode=True)
                 if kind == "boundary_kind":
                     # P2b owns the single retry and whole-batch fallback.
                     save_json(attempt_dir / "tool_arguments.json", value)
@@ -4418,12 +4792,18 @@ def _write_publication(
         save_json(staging / "background.json", state)
         save_json(staging / "projection_result.json", projection)
         save_json(staging / "publication_metrics.json", metrics)
+        language = projection.get("language", "zh")
         overview = render_overview(projection)
         (staging / "model_facing_overview.md").write_text(
             overview, encoding="utf-8", newline="\n"
         )
+        context = (
+            format_layer2_context(iso(as_of), overview)
+            if language == "zh"
+            else format_layer2_publication_context(iso(as_of), overview, language)
+        )
         (staging / "model_context_preview.md").write_text(
-            format_layer2_context(iso(as_of), overview) + "\n",
+            context + "\n",
             encoding="utf-8",
             newline="\n",
         )
@@ -4431,8 +4811,11 @@ def _write_publication(
             examples_text = load_examples(root, transition=transition)
         built_in = isinstance(examples_text, _BuiltInExamples)
         hash_text = examples_text if built_in else examples_text.replace("\r\n", "\n")
+        if built_in and language != "zh":
+            hash_text = localized_prompt_path(DEFAULT_EXAMPLES_PATH, language).read_bytes().decode()
         prompt_hash = {
-            k: hashlib.sha256(prompt(k).encode()).hexdigest() for k in TOOL_NAMES
+            k: hashlib.sha256(prompt(k, language=language).encode()).hexdigest()
+            for k in TOOL_NAMES
         }
         prompt_hash["examples"] = hashlib.sha256(hash_text.encode("utf-8")).hexdigest()
         manifest = dict(
@@ -4442,6 +4825,7 @@ def _write_publication(
             published_at=runtime._iso_now(),
             as_of_date=iso(as_of),
             diary_sha256=diary_sha256,
+            **({"language": language} if language != "zh" else {}),
             **metadata,
             provider=provider_safe,
             prompt_sha256=prompt_hash,
@@ -4688,20 +5072,22 @@ def run_daily_layer2_update_v2(memory_day, history_root, config_path, settings):
                     load_current_layer2_context(history).context
                 )
             )
-            state, projection, metrics = process_day(
-                state,
-                projection,
-                current,
-                text,
-                edited,
-                caller,
-                examples,
-                run_dir,
-                history=history,
-                included_diary_days=included_days,
-                allow_backdated=current == day(state["as_of_date"]),
-                read_diary=bootstrap_reader,
-            )
+            allowed = source_characters(history, included_days or (memory_day,), language)
+            with background_source(allowed):
+                state, projection, metrics = process_day(
+                    state,
+                    projection,
+                    current,
+                    text,
+                    edited,
+                    caller,
+                    examples,
+                    run_dir,
+                    history=history,
+                    included_diary_days=included_days,
+                    allow_backdated=current == day(state["as_of_date"]),
+                    read_diary=bootstrap_reader,
+                )
             with failure_stage("发布个人背景"):
                 pointer_changed = (
                     pointer.exists() or pointer.is_symlink()

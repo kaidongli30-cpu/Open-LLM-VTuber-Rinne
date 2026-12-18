@@ -23,13 +23,22 @@ from src.open_llm_vtuber.memory.memory_llm_fallback import (
     may_send_request,
     resolve_memory_llm,
 )
+from src.open_llm_vtuber.prompt_locale import (
+    localized_text,
+    MEMORY_DATE_PATTERN,
+    MONTH_NAMES,
+    parse_memory_date,
+)
 from src.open_llm_vtuber.data_paths import character_history_root
 from src.open_llm_vtuber.reply_language import (
-    localize_messages,
     prose_character_limit,
+    prose_validation_limit,
     reply_language_from_conf,
 )
 from src.open_llm_vtuber.memory.diary_review import diary_approval_status
+from src.open_llm_vtuber.memory.japanese_output import (
+    introduced_characters, japanese_feedback, retained_japanese_characters, source_characters,
+)
 from src.open_llm_vtuber.memory.openai_compatible_stream import (
     request_chat_completion_text,
 )
@@ -46,9 +55,18 @@ from src.open_llm_vtuber.memory.periodic_summary_quality import (
 )
 from src.open_llm_vtuber.memory.periodic_theme_pipeline import (
     MONTHLY_CARD_LIMITS,
-    NO_CONTINUOUS_MONTH_BODY,
     ThemeCard,
     build_candidate_prompt,
+    periodic_document_header,
+    periodic_prompt,
+    periodic_range_label,
+    periodic_source_heading,
+    KEY_DATE_LABEL,
+    MEMORY_DATE,
+    iter_theme_dates,
+    periodic_empty_body,
+    periodic_month_label,
+    render_theme_heading,
     build_continuity_auditor_prompt,
     build_reviewer_prompt,
     choose_reviewed_theme_cards,
@@ -70,23 +88,24 @@ DIARY_DIR = HISTORY_ROOT / "diaries"
 MONTHLY_DIR = HISTORY_ROOT / "monthly"
 WEEKLY_DIR = HISTORY_ROOT / "weekly"
 
+_SOURCE_DATE = rf"(?:\d{{4}}-\d{{2}}-\d{{2}}|{MEMORY_DATE_PATTERN})"
 _DAILY_SOURCE_BLOCK = re.compile(
-    r"【(?P<day>\d{4}-\d{2}-\d{2})的日记】\n"
+    rf"【(?:Diary for )?(?P<day>{_SOURCE_DATE})(?:的日记|の日記)?】\n"
     r"(?P<body>.*?)"
-    r"(?=\n\n【\d{4}-\d{2}-\d{2}的日记】\n|\Z)",
+    rf"(?=\n\n【(?:Diary for )?{_SOURCE_DATE}(?:的日记|の日記)?】\n|\Z)",
     re.DOTALL,
 )
 _WEEKLY_FILENAME = re.compile(
     r"weekly_(?P<start>\d{4}-\d{2}-\d{2})_to_(?P<end>\d{4}-\d{2}-\d{2})\.txt$"
 )
-_WEEKLY_THEME_HEADING = re.compile(r"^【.+?｜关键日期：.+?】$", re.MULTILINE)
+_WEEKLY_THEME_HEADING = re.compile(rf"^【(?P<title>.+?)[｜|]{KEY_DATE_LABEL}(?P<dates>.+?)】$", re.MULTILINE)
 _PROSE_HEADING = re.compile(r"^[ \t]*【([^】\n]+)】[ \t]*$", re.MULTILINE)
 _NO_CROSS_WEEK_GROUPS = re.compile(
     r"<no_cross_week_groups>\s*true\s*</no_cross_week_groups>",
     re.I,
 )
 _PERIOD_YEAR_MONTH = re.compile(r"(?P<year>\d{4})年(?P<month>\d{1,2})月")
-_THEME_DATE_PART = re.compile(r"(?:(\d{1,2})月)?(\d{1,2})日")
+_EN_PERIOD_YEAR_MONTH = re.compile(rf"({'|'.join(MONTH_NAMES)}) (\d{{4}})")
 _MONTH_END_DIARIES_HEADING = (
     "【月底最后七天的日记（只用来写准每条主题截至月底的状态和月底的转折；"
     "不能据此新增只在这七天里出现、没有跨两个自然周的主题）】"
@@ -229,6 +248,34 @@ MONTHLY_REVIEWER_PROMPT += "\n\n" + MONTHLY_CROSS_WEEK_RULES
 MONTHLY_CONTINUITY_AUDITOR_PROMPT += "\n\n" + MONTHLY_CROSS_WEEK_RULES
 
 
+def _text(zh: str, en: str, ja: str) -> str:
+    return localized_text(reply_language_from_conf(), zh, en, ja)
+
+
+def _system_prompt(name: str, chinese: str) -> str:
+    language = reply_language_from_conf()
+    if language == "zh":
+        return chinese
+    exception = periodic_prompt("monthly_exception", _MONTH_END_EXCEPTION, language).rstrip()
+    scope = (
+        _text("", "cover at least two dates in the month and usually span weeks",
+              "月内の異なる二日以上にわたり、通常は週をまたぎ")
+        if name == "periodic_candidate"
+        else _text("", "on at least two dates and explain a substantial change across the month (usually across weeks)",
+                   "少なくとも異なる二日以上に現れ、月の長めの変化を説明でき（通常は週をまたぐ）")
+    )
+    prompt = periodic_prompt(
+        name, chinese, language, kind=_text("", "monthly memory", "月の記録"),
+        scope=scope, interval=_text("", "this month", "今月"), end=_text("", "end of the month", "月末"),
+    )
+    if name in {"monthly_linker", "monthly_repair"}:
+        return prompt.rstrip() + "\n\n" + exception
+    if name in {"periodic_candidate", "periodic_reviewer", "periodic_continuity"}:
+        rules = periodic_prompt("monthly_cross_week", MONTHLY_CROSS_WEEK_RULES, language, exception=exception)
+        return prompt.rstrip() + "\n\n" + rules
+    return prompt
+
+
 @dataclass(frozen=True)
 class MonthlyGenerationResult:
     status: str
@@ -316,7 +363,7 @@ def _request_monthly_text(messages: list[dict[str, str]], temperature: float) ->
     remember_key(settings.api_key)
     payload = {
         "model": settings.model,
-        "messages": localize_messages(messages, reply_language_from_conf()),
+        "messages": messages,
         "max_tokens": memory_config.MONTHLY_MAX_TOKENS,
         "temperature": temperature,
         "stream": True,
@@ -343,7 +390,10 @@ def _parse_formatted_daily_sources(source_text: str) -> list[tuple[date, str]]:
     for match in _DAILY_SOURCE_BLOCK.finditer(source_text.strip()):
         body = match.group("body").strip()
         if body:
-            sources.append((date.fromisoformat(match.group("day")), body))
+            text = match.group("day")
+            day = date.fromisoformat(text) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text) else parse_memory_date(text)
+            if day is not None:
+                sources.append((day, body))
     return sources
 
 
@@ -373,10 +423,16 @@ def _weekly_theme_index(period_start: date, period_end: date) -> str:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeError):
             continue
-        headings = _WEEKLY_THEME_HEADING.findall(text)
+        language = reply_language_from_conf()
+        headings = [
+            match.group() if language == "zh" else render_theme_heading(match["title"], match["dates"], language)
+            for match in _WEEKLY_THEME_HEADING.finditer(text)
+        ]
         if headings:
             entries.append(
-                f"【周记索引 {week_start.isoformat()} 至 {week_end.isoformat()}】\n"
+                _text(f"【周记索引 {week_start.isoformat()} 至 {week_end.isoformat()}】\n",
+                      f"【Weekly memory index {periodic_range_label(week_start, week_end, 'en')}】\n",
+                      f"【週の記録の索引 {periodic_range_label(week_start, week_end, 'ja')}】\n")
                 + "\n".join(headings)
             )
     return "\n\n".join(entries)
@@ -390,18 +446,22 @@ def _extract_monthly_clues(
     for group in _group_sources_by_natural_week(sources):
         group_start = group[0][0]
         group_end = group[-1][0]
-        group_label = f"{group_start.isoformat()}至{group_end.isoformat()}"
+        group_label = periodic_range_label(group_start, group_end, reply_language_from_conf())
         group_text = _format_sources(group)
         clue = request_step(
             "weekly_clue",
             _request_monthly_text,
             [
-                {"role": "system", "content": MONTHLY_CLUE_PROMPT},
+                {"role": "system", "content": _system_prompt("monthly_clue", MONTHLY_CLUE_PROMPT)},
                 {
                     "role": "user",
                     "content": (
-                        f"请提取{period_label}中{group_label}这一段的月度线索。"
-                        f"以下是这一段实际存在的每日记：\n\n{group_text}"
+                        _text(
+                            f"请提取{period_label}中{group_label}这一段的月度线索。"
+                        f"以下是这一段实际存在的每日记：\n\n{group_text}",
+                            f'Extract monthly clues for {group_label} in {period_label}. Here are the available daily diaries for this segment:\n\n{group_text}',
+                            f'{period_label}のうち{group_label}の月の記録の手がかりを抽出してください。この期間に実際にある日記です。\n\n{group_text}',
+                        )
                     ),
                 },
             ],
@@ -418,14 +478,18 @@ def _extract_monthly_clues(
                 "weekly_clue",
                 _request_monthly_text,
                 [
-                    {"role": "system", "content": MONTHLY_CLUE_PROMPT},
+                    {"role": "system", "content": _system_prompt("monthly_clue", MONTHLY_CLUE_PROMPT)},
                     {
                         "role": "user",
                         "content": (
-                            f"请重新提取{period_label}中{group_label}的月度线索。"
+                            _text(
+                                f"请重新提取{period_label}中{group_label}的月度线索。"
                             "上一轮没有留下完整正文；每个对象只保留日期、"
                             "状态变化、未完成状态和直接相关感情，不复述日记。"
-                            f"以下是这一段实际存在的每日记：\n\n{group_text}"
+                            f"以下是这一段实际存在的每日记：\n\n{group_text}",
+                                f'Extract the monthly clues for {group_label} in {period_label} again. The previous attempt left no complete body. For each subject, keep only dates, changes of state, unfinished status, and directly related feelings. Do not retell the diaries. Here are the available daily diaries for this segment:\n\n{group_text}',
+                                f'{period_label}のうち{group_label}の月の記録の手がかりを再抽出してください。前回は完全な本文がありませんでした。各対象は日付、状態変化、未完了の状態、直接関係する感情だけを残し、日記を再述しません。この期間に実際にある日記です。\n\n{group_text}',
+                            )
                         ),
                     },
                 ],
@@ -437,7 +501,7 @@ def _extract_monthly_clues(
             print(f"  [错误] 月记逐周线索 {group_label} 两次不完整，停止生成")
             return ""
         record_step("weekly_clue", clue, group=group_label)
-        clue_groups.append(f"【逐周线索 {group_label}】\n{clue.strip()}")
+        clue_groups.append(_text(f"【逐周线索 {group_label}】", f"【Weekly clues {group_label}】", f"【週ごとの手がかり {group_label}】") + f"\n{clue.strip()}")
     return "\n\n".join(clue_groups)
 
 
@@ -446,10 +510,12 @@ def _link_monthly_clues(
     weekly_index: str,
     period_label: str,
 ) -> str:
-    link_source = f"【逐周日记线索】\n{clues}"
+    link_source = _text("【逐周日记线索】", "【Diary clues by calendar week】", "【週ごとの日記の手がかり】") + f"\n{clues}"
     if weekly_index:
         link_source += (
-            "\n\n【已验证周记主题索引（只用于提醒检查，不是事实来源）】\n"
+            _text("\n\n【已验证周记主题索引（只用于提醒检查，不是事实来源）】\n",
+                  "\n\n【Verified weekly topic index (a reminder of what to check, not a source of facts)】\n",
+                  "\n\n【検証済みの週の記録のテーマ索引（確認の手がかりのみ。事実の根拠にはしない）】\n")
             + weekly_index
         )
     feedback = ""
@@ -458,11 +524,15 @@ def _link_monthly_clues(
             "cross_week_link",
             _request_monthly_text,
             [
-                {"role": "system", "content": MONTHLY_LINKER_PROMPT},
+                {"role": "system", "content": _system_prompt("monthly_linker", MONTHLY_LINKER_PROMPT)},
                 {
                     "role": "user",
                     "content": (
-                        f"请链接{period_label}的跨周线索。{feedback}\n\n{link_source}"
+                        _text(
+                            f"请链接{period_label}的跨周线索。{feedback}\n\n{link_source}",
+                            f'Link the clues across weeks for {period_label}. {feedback}\n\n{link_source}',
+                            f'{period_label}の週をまたぐ手がかりをつないでください。{feedback}\n\n{link_source}',
+                        )
                     ),
                 },
             ],
@@ -474,7 +544,9 @@ def _link_monthly_clues(
         record_step("cross_week_link", linked, "no_response")
         if attempt == 0:
             print("  [重试] 月记跨周链接层没有返回完整正文，改用紧凑格式重试一次")
-            feedback = "上一轮没有留下完整正文；每组只写对象、自然周和日期状态证据。"
+            feedback = _text("上一轮没有留下完整正文；每组只写对象、自然周和日期状态证据。",
+                "The previous attempt left no complete body. For each group write only the subject, calendar weeks, and dated evidence of state change.",
+                "前回は完全な本文がありませんでした。各組は対象、暦週、日付付きの状態変化の証拠だけを書きます。")
     print("  [错误] 月记跨周链接层两次不完整，停止生成")
     return ""
 
@@ -485,28 +557,27 @@ def _theme_dates(
     year: int,
     default_month: int,
 ) -> set[date]:
-    current_month = default_month
-    result: set[date] = set()
-    for match in _THEME_DATE_PART.finditer(card.dates):
-        if match.group(1):
-            current_month = int(match.group(1))
-        try:
-            day = date(year, current_month, int(match.group(2)))
-        except ValueError:
-            continue
-        result.add(day)
-    return result
+    return {day for _, day in iter_theme_dates(card.dates, year=year, default_month=default_month)}
+
+
+def _period_year_month(period_label: str) -> tuple[int, int] | None:
+    cjk = _PERIOD_YEAR_MONTH.search(period_label)
+    if cjk is not None:
+        return int(cjk["year"]), int(cjk["month"])
+    en = _EN_PERIOD_YEAR_MONTH.search(period_label)
+    if en is not None:
+        return int(en[2]), MONTH_NAMES.index(en[1]) + 1
+    return None
 
 
 def _require_cross_week_cards(
     cards: tuple[ThemeCard, ...],
     period_label: str,
 ) -> None:
-    period = _PERIOD_YEAR_MONTH.search(period_label)
+    period = _period_year_month(period_label)
     if period is None:
         return
-    year = int(period.group("year"))
-    month = int(period.group("month"))
+    year, month = period
     _, month_end = _month_bounds(year, month)
     final_week_start = month_end - timedelta(days=6)
     invalid_week: list[str] = []
@@ -522,11 +593,11 @@ def _require_cross_week_cards(
             invalid_span.append(card.title)
     errors: list[str] = []
     if invalid_week:
-        errors.append("只落在一个自然周：" + "、".join(invalid_week))
+        errors.append(_text("只落在一个自然周：", "Only one calendar week: ", "一つの暦週のみ：") + _text("、", ", ", "、").join(invalid_week))
     if invalid_span:
-        errors.append("首末证据不足七天：" + "、".join(invalid_span))
+        errors.append(_text("首末证据不足七天：", "First and last evidence are less than seven days apart: ", "最初と最後の証拠が七日未満：") + _text("、", ", ", "、").join(invalid_span))
     if errors:
-        raise ValueError("以下主题不能进入月记；" + "；".join(errors))
+        raise ValueError(_text("以下主题不能进入月记；", "These topics cannot enter the monthly memory. ", "次のテーマは月の記録に入れられません。") + _text("；", "\n", "。").join(errors))
 
 
 def _require_monthly_theme_cohesion(cards: tuple[ThemeCard, ...]) -> None:
@@ -537,20 +608,20 @@ def _require_monthly_theme_cohesion(cards: tuple[ThemeCard, ...]) -> None:
         if "本地模型" in title and any(
             marker in body for marker in ("nvme", "固态", "g盘", "备份代码", "备份乐园")
         ):
-            errors.append(f"{card.title}混入了固态或代码备份旁支")
+            errors.append(_text(f"{card.title}混入了固态或代码备份旁支", f"{card.title} includes unrelated SSD or code backup work", f"{card.title}にSSDやコードのバックアップという無関係な枝が入っています"))
         if "记忆系统" in title and any(
             marker in body for marker in ("v4语音", "语音模型", "语音文件训练")
         ):
-            errors.append(f"{card.title}混入了语音模型旁支")
+            errors.append(_text(f"{card.title}混入了语音模型旁支", f"{card.title} includes unrelated voice model work", f"{card.title}に音声モデルという無関係な枝が入っています"))
         scope_text = title + card.latest_state.casefold()
         if re.search(
             r"派出流程.{0,8}(?:全部办结|办结|全部完成|完成|走完|结束)",
             scope_text,
         ):
             if "校内环节" not in scope_text:
-                errors.append(f"{card.title}把校内手续夸大成整个派出流程办结")
+                errors.append(_text(f"{card.title}把校内手续夸大成整个派出流程办结", f"{card.title} overstates an internal university step as completion of the entire placement process", f"{card.title}は学内の手続きを派遣手続き全体の完了と誇張しています"))
     if errors:
-        raise ValueError("月记主题混入无关分支或夸大范围：" + "；".join(errors))
+        raise ValueError(_text("月记主题混入无关分支或夸大范围：", "Monthly topics include unrelated branches or overstate their scope: ", "月の記録のテーマに無関係な枝や範囲の誇張があります：") + _text("；", "\n", "。").join(errors))
 
 
 def _require_unique_monthly_evidence(
@@ -559,11 +630,10 @@ def _require_unique_monthly_evidence(
 ) -> None:
     """Reject the same dated fact repeated under near-synonymous themes."""
 
-    period = _PERIOD_YEAR_MONTH.search(period_label)
+    period = _period_year_month(period_label)
     if period is None:
         return
-    year = int(period.group("year"))
-    month = int(period.group("month"))
+    year, month = period
     duplicates: list[str] = []
     for index, left in enumerate(cards):
         left_dates = _theme_dates(left, year=year, default_month=month)
@@ -575,27 +645,41 @@ def _require_unique_monthly_evidence(
                 duplicates.append(f"{left.title} / {right.title}")
     if duplicates:
         raise ValueError(
-            "月记不同主题重复使用了同一日期的同一事实；请合并近义主题或删除重复证据："
-            + "；".join(duplicates)
+            _text(
+                "月记不同主题重复使用了同一日期的同一事实；请合并近义主题或删除重复证据：",
+                "Different monthly topics repeat the same facts on the same dates. Merge near-duplicate topics or remove repeated evidence: ",
+                "月の記録で、複数のテーマに同じ日の同じ事実が重複しています。類似テーマをまとめるか、重複する証拠を削除してください：",
+            ) + _text("；", "\n", "。").join(duplicates)
         )
 
 
 def _require_monthly_card_lengths(cards: tuple[ThemeCard, ...]) -> None:
     errors: list[str] = []
     language = reply_language_from_conf()
-    summary_limit, state_limit = (prose_character_limit(limit, language) for limit in MONTHLY_CARD_LIMITS)
+    summary_base_limit, state_base_limit = MONTHLY_CARD_LIMITS
+    summary_limit = prose_character_limit(summary_base_limit, language)
+    state_limit = prose_character_limit(state_base_limit, language)
+    summary_validation_limit = prose_validation_limit(summary_base_limit, language)
+    state_validation_limit = prose_validation_limit(state_base_limit, language)
     for card in cards:
-        if len(card.summary) > summary_limit:
+        if len(card.summary) > summary_validation_limit:
             errors.append(
-                f"{card.title}的summary有{len(card.summary)}字，超过{summary_limit}字"
+                _text(f"{card.title}的summary有{len(card.summary)}字，超过{summary_limit}字",
+                      f"{card.title}: summary has {len(card.summary)} characters, above {summary_limit}",
+                      f"{card.title}のsummaryは{len(card.summary)}文字あり、上限{summary_limit}文字を超えています")
             )
-        if len(card.latest_state) > state_limit:
+        if len(card.latest_state) > state_validation_limit:
             errors.append(
-                f"{card.title}的latest_state有{len(card.latest_state)}字，超过{state_limit}字"
+                _text(f"{card.title}的latest_state有{len(card.latest_state)}字，超过{state_limit}字",
+                      f"{card.title}: latest_state has {len(card.latest_state)} characters, above {state_limit}",
+                      f"{card.title}のlatest_stateは{len(card.latest_state)}文字あり、上限{state_limit}文字を超えています")
             )
     if errors:
         raise ValueError(
-            "月记主题仍是逐日流水账，必须压缩后再排版：" + "；".join(errors)
+            _text("月记主题仍是逐日流水账，必须压缩后再排版：",
+                  "The monthly topics still read as a daily log. Compress them before formatting: ",
+                  "月の記録のテーマがまだ日ごとの羅列なので、整形の前に圧縮してください：")
+            + _text("；", "\n", "。").join(errors)
         )
 
 
@@ -619,7 +703,7 @@ def _build_monthly_draft(source_text: str, period_label: str) -> _MonthlyDraft:
         return _MonthlyDraft()
     parsed_sources = _parse_formatted_daily_sources(source_text)
     candidate_source = source_text
-    candidate_source_label = "以下是实际存在的每日记"
+    candidate_source_label = _text("以下是实际存在的每日记", "Here are the available daily diaries", "実際にある日記は次のとおりです")
     if len(parsed_sources) > 7:
         clues = _extract_monthly_clues(parsed_sources, period_label)
         if not clues:
@@ -633,14 +717,14 @@ def _build_monthly_draft(source_text: str, period_label: str) -> _MonthlyDraft:
             return _MonthlyDraft()
         if _NO_CROSS_WEEK_GROUPS.search(linked):
             record_step(
-                "no_cross_week_fallback", NO_CONTINUOUS_MONTH_BODY, origin="program"
+                "no_cross_week_fallback", periodic_empty_body(False, reply_language_from_conf()), origin="program"
             )
-            return _MonthlyDraft(NO_CONTINUOUS_MONTH_BODY)
+            return _MonthlyDraft(periodic_empty_body(False, reply_language_from_conf()))
         candidate_source = linked
-        candidate_source_label = "以下是已经链接成功的跨周证据组"
-        period = _PERIOD_YEAR_MONTH.search(period_label)
+        candidate_source_label = _text("以下是已经链接成功的跨周证据组", "Here are the linked groups of evidence across weeks", "連結できた週をまたぐ証拠の組は次のとおりです")
+        period = _period_year_month(period_label)
         if period:
-            _, month_end = _month_bounds(int(period["year"]), int(period["month"]))
+            _, month_end = _month_bounds(*period)
             final_week = [
                 (day, diary)
                 for day, diary in parsed_sources
@@ -648,18 +732,26 @@ def _build_monthly_draft(source_text: str, period_label: str) -> _MonthlyDraft:
             ]
             if final_week:
                 candidate_source += (
-                    f"\n\n{_MONTH_END_DIARIES_HEADING}\n{_format_sources(final_week)}"
+                    "\n\n" + _text(
+                        _MONTH_END_DIARIES_HEADING,
+                        "【Diaries from the last seven days of the month (only to establish each topic's month-end status and turning points; do not add topics appearing only in these seven days without spanning two calendar weeks)】",
+                        "【月末最後の七日間の日記（各テーマの月末の状態と転機を正確に書くためのみ。七日間だけで二つの暦週にまたがらない新しいテーマは加えない）】",
+                    ) + f"\n{_format_sources(final_week)}"
                 )
     candidate = request_step(
         "candidate",
         _request_monthly_text,
         [
-            {"role": "system", "content": MONTHLY_CANDIDATE_PROMPT},
+            {"role": "system", "content": _system_prompt("periodic_candidate", MONTHLY_CANDIDATE_PROMPT)},
             {
                 "role": "user",
                 "content": (
-                    f"请提取{period_label}的候选主题。"
-                    f"{candidate_source_label}：\n\n{candidate_source}"
+                    _text(
+                        f"请提取{period_label}的候选主题。"
+                    f"{candidate_source_label}：\n\n{candidate_source}",
+                        f'Extract the candidate topics for {period_label}. {candidate_source_label}:\n\n{candidate_source}',
+                        f'{period_label}の候補テーマを抽出してください。{candidate_source_label}：\n\n{candidate_source}',
+                    )
                 ),
             },
         ],
@@ -672,14 +764,18 @@ def _build_monthly_draft(source_text: str, period_label: str) -> _MonthlyDraft:
             "candidate",
             _request_monthly_text,
             [
-                {"role": "system", "content": MONTHLY_CANDIDATE_PROMPT},
+                {"role": "system", "content": _system_prompt("periodic_candidate", MONTHLY_CANDIDATE_PROMPT)},
                 {
                     "role": "user",
                     "content": (
-                        f"请重新提取{period_label}的候选主题。"
+                        _text(
+                            f"请重新提取{period_label}的候选主题。"
                         "上一轮没有留下完整正文；这次仍要找全真实候选，但每个字段"
                         "只写判断所需的最小证据链，不复述日记，不输出内部索引或说明。"
-                        f"{candidate_source_label}：\n\n{candidate_source}"
+                        f"{candidate_source_label}：\n\n{candidate_source}",
+                            f'Extract the candidate topics for {period_label} again. The previous attempt left no complete body. Still find all genuine candidates, but keep each field to the minimal evidence needed to judge it. Do not retell diaries or output internal indexes or explanations. {candidate_source_label}:\n\n{candidate_source}',
+                            f'{period_label}の候補テーマを抽出し直してください。前回は完全な本文がありませんでした。実際の候補をすべて拾い、各欄は判断に必要な最小限の証拠だけを書いてください。日記の再述、内部索引、説明は不要です。{candidate_source_label}：\n\n{candidate_source}',
+                        )
                     ),
                 },
             ],
@@ -695,14 +791,18 @@ def _build_monthly_draft(source_text: str, period_label: str) -> _MonthlyDraft:
             "candidate",
             _request_monthly_text,
             [
-                {"role": "system", "content": MONTHLY_CANDIDATE_PROMPT},
+                {"role": "system", "content": _system_prompt("periodic_candidate", MONTHLY_CANDIDATE_PROMPT)},
                 {
                     "role": "user",
                     "content": (
-                        f"请重新审查{period_label}。上一轮判断没有连续主题。"
+                        _text(
+                            f"请重新审查{period_label}。上一轮判断没有连续主题。"
                         "请先按日记日期建立重复对象索引，特别检查项目、学习进度、"
                         "文章、行程、持续问题和身体状态，再提取候选。"
-                        f"{candidate_source_label}：\n\n{candidate_source}"
+                        f"{candidate_source_label}：\n\n{candidate_source}",
+                            f'Recheck {period_label}. The previous attempt found no continuous topic. First index recurring subjects by diary date, especially projects, learning progress, articles, itineraries, ongoing problems, and physical conditions. Then extract candidates. {candidate_source_label}:\n\n{candidate_source}',
+                            f'{period_label}を再確認してください。前回は連続するテーマなしと判断されました。日記の日付ごとに繰り返し現れる対象の索引を作り、特にプロジェクト、学習の進み具合、記事、日程、継続する問題、身体状態を確認してから候補を抽出してください。{candidate_source_label}：\n\n{candidate_source}',
+                        )
                     ),
                 },
             ],
@@ -719,12 +819,16 @@ def _build_monthly_draft(source_text: str, period_label: str) -> _MonthlyDraft:
             "continuity",
             _request_monthly_text,
             [
-                {"role": "system", "content": MONTHLY_CONTINUITY_AUDITOR_PROMPT},
+                {"role": "system", "content": _system_prompt("periodic_continuity", MONTHLY_CONTINUITY_AUDITOR_PROMPT)},
                 {
                     "role": "user",
                     "content": (
-                        f"请逐条判断{period_label}的候选主题。{audit_feedback}\n\n"
-                        f"【候选主题】\n{candidate}"
+                        _text(
+                            f"请逐条判断{period_label}的候选主题。{audit_feedback}\n\n"
+                        f"【候选主题】\n{candidate}",
+                            f'Judge each candidate topic for {period_label}. {audit_feedback}\n\n【Candidate topics】\n{candidate}',
+                            f'{period_label}の候補テーマを一件ずつ判断してください。{audit_feedback}\n\n【候補テーマ】\n{candidate}',
+                        )
                     ),
                 },
             ],
@@ -743,14 +847,16 @@ def _build_monthly_draft(source_text: str, period_label: str) -> _MonthlyDraft:
             if attempt == 0:
                 print(f"  [重试] 月记连续性裁判格式错误：{exc}")
                 audit_feedback = (
-                    f"上一版判断格式错误：{exc}。请重新逐条判断，不能漏掉任何候选。"
+                    _text(f"上一版判断格式错误：{exc}。请重新逐条判断，不能漏掉任何候选。",
+                          f"The previous decisions had a format error: {exc}. Judge the candidates again one by one without missing any.",
+                          f"前回の判断に形式エラーがありました：{exc}。候補を漏らさず、一件ずつ判定し直してください。")
                 )
                 continue
             print(f"  [错误] 月记连续性裁判两次无法解析：{exc}")
             return _MonthlyDraft()
     if is_explicit_no_theme_response(candidate):
-        record_step("no_themes_fallback", NO_CONTINUOUS_MONTH_BODY, origin="program")
-        return _MonthlyDraft(NO_CONTINUOUS_MONTH_BODY)
+        record_step("no_themes_fallback", periodic_empty_body(False, reply_language_from_conf()), origin="program")
+        return _MonthlyDraft(periodic_empty_body(False, reply_language_from_conf()))
     reviewer_feedback = ""
     reviewed = candidate
     final_error = ""
@@ -759,12 +865,16 @@ def _build_monthly_draft(source_text: str, period_label: str) -> _MonthlyDraft:
             "review",
             _request_monthly_text,
             [
-                {"role": "system", "content": MONTHLY_REVIEWER_PROMPT},
+                {"role": "system", "content": _system_prompt("periodic_reviewer", MONTHLY_REVIEWER_PROMPT)},
                 {
                     "role": "user",
                     "content": (
-                        f"请审稿{period_label}的候选主题。{reviewer_feedback}\n\n"
-                        f"【候选主题】\n{candidate}"
+                        _text(
+                            f"请审稿{period_label}的候选主题。{reviewer_feedback}\n\n"
+                        f"【候选主题】\n{candidate}",
+                            f'Review the candidate topics for {period_label}. {reviewer_feedback}\n\n【Candidate topics】\n{candidate}',
+                            f'{period_label}の候補テーマを審査してください。{reviewer_feedback}\n\n【候補テーマ】\n{candidate}',
+                        )
                     ),
                 },
             ],
@@ -791,7 +901,9 @@ def _build_monthly_draft(source_text: str, period_label: str) -> _MonthlyDraft:
             if attempt == 0:
                 print(f"  [重试] 月记审稿结果格式错误：{exc}")
                 reviewer_feedback = (
-                    f"上一版审稿结果格式错误：{exc}。请重新审稿并严格输出完整标签。"
+                    _text(f"上一版审稿结果格式错误：{exc}。请重新审稿并严格输出完整标签。",
+                          f"The previous review had a format error: {exc}. Review again and output the complete tags exactly.",
+                          f"前回の審査結果に形式エラーがありました：{exc}。審査し直し、完全なタグを厳密に出力してください。")
                 )
                 continue
             print(f"  [警告] 月记审稿结果两次无法解析：{exc}")
@@ -810,13 +922,17 @@ def _build_monthly_draft(source_text: str, period_label: str) -> _MonthlyDraft:
             "final_repair",
             _request_monthly_text,
             [
-                {"role": "system", "content": MONTHLY_FINAL_REPAIR_PROMPT},
+                {"role": "system", "content": _system_prompt("monthly_repair", MONTHLY_FINAL_REPAIR_PROMPT)},
                 {
                     "role": "user",
                     "content": (
-                        f"请修复{period_label}月记的最终结构。\n"
+                        _text(
+                            f"请修复{period_label}月记的最终结构。\n"
                         f"程序拒绝原因：{repair_error}\n\n"
-                        f"【待修复主题】\n{repair_source}"
+                        f"【待修复主题】\n{repair_source}",
+                            f'Repair the final structure of the monthly memory for {period_label}.\nReason the program rejected it: {repair_error}\n\n【Topics to repair】\n{repair_source}',
+                            f'{period_label}の月の記録の最終構造を修正してください。\nプログラムが拒否した理由：{repair_error}\n\n【修正するテーマ】\n{repair_source}',
+                        )
                     ),
                 },
             ],
@@ -889,13 +1005,17 @@ def call_monthly_revision(
         "revision",
         _request_monthly_text,
         [
-            {"role": "system", "content": MONTHLY_REVISION_PROMPT},
+            {"role": "system", "content": _system_prompt("monthly_revision", MONTHLY_REVISION_PROMPT)},
             {
                 "role": "user",
                 "content": (
-                    f"请重写{period_label}的月记草稿。\n"
+                    _text(
+                        f"请重写{period_label}的月记草稿。\n"
                     f"未通过验收的原因：{revision_feedback}\n\n"
-                    f"【待编辑草稿】\n{draft}"
+                    f"【待编辑草稿】\n{draft}",
+                        f'Rewrite the monthly memory draft for {period_label}.\nReason it failed review: {revision_feedback}\n\n【Draft to edit】\n{draft}',
+                        f'{period_label}の月の記録の草稿を書き直してください。\n審査に通らなかった理由：{revision_feedback}\n\n【編集する草稿】\n{draft}',
+                    )
                 ),
             },
         ],
@@ -910,7 +1030,7 @@ def _monthly_prose_sections(body: str) -> list[ThemeCard]:
         parts = re.split(r"[｜|]", heading.group(1), maxsplit=1)
         title = parts[0].strip()
         dates = parts[1].strip() if len(parts) == 2 else ""
-        dates = re.sub(r"^关键日期[：:]\s*", "", dates)
+        dates = re.sub(rf"^{KEY_DATE_LABEL}\s*", "", dates)
         end = headings[index + 1].start() if index + 1 < len(headings) else len(body)
         sections.append(
             ThemeCard(title, dates, 4, body[heading.end() : end].strip(), "")
@@ -923,14 +1043,14 @@ def _recover_monthly_revision(
 ) -> str:
     proposed = _monthly_prose_sections(revised)
     if not any(
-        _THEME_DATE_PART.search(card.dates) and card.summary for card in proposed
+        MEMORY_DATE.search(card.dates) and card.summary for card in proposed
     ):
         return ""
 
     approved = {
         card.title.casefold(): card for card in _monthly_prose_sections(draft.body)
     }
-    period_label = period_start.strftime("%Y年%m月")
+    period_label = periodic_month_label(period_start, reply_language_from_conf())
 
     def dates_for(card: ThemeCard) -> set[date]:
         return _theme_dates(
@@ -992,7 +1112,7 @@ def _recover_monthly_revision(
             if len(kept) == len(cards):
                 overview = periodic_overview([card.title for card in kept], False, reply_language_from_conf())
                 sections = [
-                    f"【{card.title}｜关键日期：{card.dates}】\n\n{card.summary}"
+                    f"{render_theme_heading(card.title, card.dates, reply_language_from_conf())}\n\n{card.summary}"
                     for card in kept
                 ]
                 return "\n\n".join([overview, *sections])
@@ -1018,8 +1138,9 @@ def _recover_monthly_revision(
 
 
 def _format_sources(sources: list[tuple[date, str]]) -> str:
+    language = reply_language_from_conf()
     return "\n\n".join(
-        f"【{day.isoformat()}的日记】\n{content}" for day, content in sources
+        f"{periodic_source_heading(day, language)}\n{content}" for day, content in sources
     )
 
 
@@ -1030,6 +1151,14 @@ def _build_document(
     missing_dates: tuple[date, ...],
     body: str,
 ) -> str:
+    language = reply_language_from_conf()
+    if language != "zh":
+        header = periodic_document_header(
+            period_start, period_end, len(sources), missing_dates,
+            datetime.now().astimezone().isoformat(timespec="seconds"),
+            weekly=False, language=language,
+        )
+        return "\n".join(header) + "\n\n" + body.strip() + "\n"
     missing_label = (
         "、".join(day.isoformat() for day in missing_dates) if missing_dates else "无"
     )
@@ -1119,7 +1248,7 @@ def _generate_month(
         f"缺失{len(missing_dates)}篇……"
     )
     source_text = _format_sources(sources)
-    period_label = period_start.strftime("%Y年%m月")
+    period_label = periodic_month_label(period_start, reply_language_from_conf())
     builtin = llm_caller is call_monthly_llm
     draft = (
         _build_monthly_draft(source_text, period_label)
@@ -1145,11 +1274,20 @@ def _generate_month(
         source_count=len(sources),
         enforce_length=not draft.rendered_cards,
     )
+    language = reply_language_from_conf()
+    allowed = source_characters(HISTORY_ROOT, (stamp for stamp, _ in sources), language)
+    japanese_issue = introduced_characters(language, (body,), allowed=allowed)
+    original = body if review.passed else ""
+    if japanese_issue:
+        record_step("draft_validation", body, "japanese_characters:" + japanese_issue, origin="program")
     if not builtin:
         record_step("draft", draft.body, None if review.passed else "invalid_body")
     elif not review.passed:
         record_step("draft_validation", body, "invalid_body", origin="program")
-    if not review.passed:
+    if not review.passed or japanese_issue:
+        feedback = review.retry_feedback() if not review.passed else ""
+        if japanese_issue:
+            feedback = (feedback + "\n" + japanese_feedback(japanese_issue)).strip()
         print(f"  [重写] 月记结构未通过验收：{review.retry_feedback()}")
         if revision_caller is None:
             revision_caller = (
@@ -1159,7 +1297,7 @@ def _generate_month(
                     source_text, period, feedback
                 )
             )
-        raw_revision = revision_caller(body, period_label, review.retry_feedback())
+        raw_revision = revision_caller(body, period_label, feedback)
         revision = raw_revision.strip()
         body = (
             _recover_monthly_revision(draft, revision, period_start, len(sources))
@@ -1178,6 +1316,11 @@ def _generate_month(
             record_step("revision_recovery", body, reason, origin="program")
         else:
             record_step("revision", raw_revision, reason)
+        if not review.passed and original:
+            body = original
+            review = review_periodic_summary(
+                body, memory_kind="月记", source_count=len(sources), enforce_length=not draft.rendered_cards
+            )
     if not review.passed:
         return MonthlyGenerationResult(
             "failed",
@@ -1189,6 +1332,10 @@ def _generate_month(
             error=f"模型两次输出均未通过结构验收：{review.retry_feedback()}",
         )
 
+    remaining_japanese = introduced_characters(language, (body,), allowed=allowed)
+    if remaining_japanese:
+        retained_japanese_characters("monthly", remaining_japanese)
+        record_step("japanese_characters_retained", body, remaining_japanese, origin="program")
     document = _build_document(period_start, period_end, sources, missing_dates, body)
     try:
         created = _save_without_overwrite(output_path, document)

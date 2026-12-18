@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import json
 import re
 
-from ..memory.message_time_context import format_message_time_label
+from ..memory.message_time_context import is_message_time_label
 from .clean_view import (
     BACKGROUND_PLACEHOLDER,
     HISTORY_NOTICE,
@@ -77,15 +77,7 @@ def _fixed(line):
         HISTORY_PENDING,
     ) or fixed_protected_line(line):
         return True
-    match = re.fullmatch(
-        r"【消息时间：([^｜]+)｜记忆日：\d{4}-\d{2}-\d{2}（(\d{2}):00分界）】", line
-    )
-    if not match:
-        return False
-    try:
-        return format_message_time_label(match[1], boundary_hour=int(match[2])) == line
-    except ValueError:
-        return False
+    return is_message_time_label(line)
 
 
 class RequestGate:

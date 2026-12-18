@@ -1,0 +1,7 @@
+Check whether a new statement loses or reverses anything from the old ledger statement. Do not rewrite. Each item has the old statement, new statement, and any verbatim diary evidence of today's change.
+Check each one for:
+- Each original prohibition, condition, stopping rule, negation and exception.
+- Who did what to whom, how they address one another, and whose feelings they were.
+- Additions found in neither the old wording nor today's source.
+An explicit change in the original text, such as a prior prohibition now being lifted, counts as a change and not a loss.
+Answer each index once with consistent and a short reason identifying exactly what was lost, reversed, or added.

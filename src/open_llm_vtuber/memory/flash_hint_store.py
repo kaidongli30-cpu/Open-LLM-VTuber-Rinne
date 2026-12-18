@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..reply_language import normalize_reply_language, prose_character_limit
+from ..reply_language import normalize_reply_language, prose_validation_limit
 
 HINT_FILE = "提起说法.json"
 HINT_VERSION = 1
@@ -59,10 +59,10 @@ def read_day_hints(day_path: Path, *, language="zh") -> dict[str, FlashHint]:
             and "\\" not in filename
             and isinstance(digest, str)
             and _SHA256.fullmatch(digest)
-            and (summary is None or short_line(summary, prose_character_limit(SUMMARY_MAX_CHARS, row_language)))
+            and (summary is None or short_line(summary, prose_validation_limit(SUMMARY_MAX_CHARS, row_language)))
             and isinstance(mentions, list)
             and 3 <= len(mentions) <= 6
-            and all(short_line(mention, prose_character_limit(24, row_language)) for mention in mentions)
+            and all(short_line(mention, prose_validation_limit(24, row_language)) for mention in mentions)
             and len(set(mentions)) == len(mentions)
         ):
             entries[filename] = FlashHint(digest, summary, tuple(mentions), row_language)

@@ -19,6 +19,8 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Iterator
 
+from ..prompt_locale import format_memory_date, localized_text
+from ..reply_language import current_reply_language
 from .today_history_loader import TodayHistoryLoader
 
 
@@ -840,6 +842,51 @@ class SceneStateStore:
         participants = snapshot.get("participants") or {}
         user = participants.get("user") or {}
         rinne = participants.get("rinne") or {}
+
+        language = current_reply_language()
+        if language != "zh":
+            missing = localized_text(language, "", "unconfirmed", "未確認")
+            values = {key: _text(snapshot.get(key)) or missing for key in (
+                "world", "together", "activity", "reason", "destination", "pending_request",
+                "movement_status", "plan_time", "next_step",
+            )}
+            try:
+                day = format_memory_date(date.fromisoformat(snapshot.get("memory_day") or ""), language, with_year=True)
+            except ValueError:
+                day = missing
+            user_location, user_activity, user_next = (_text(user.get(k)) or missing for k in (
+                "location", "activity", "next_step",
+            ))
+            rinne_location, rinne_activity, rinne_next = (_text(rinne.get(k)) or missing for k in (
+                "location", "activity", "next_step",
+            ))
+            return localized_text(
+                language, "",
+                "【Current scene memory | Check before answering】\n"
+                "Memory day: {day}\n"
+                "The user: Location={user_location}; Activity={user_activity}; Next step={user_next}\n"
+                "Rinne: Location={rinne_location}; Activity={rinne_activity}; Next step={rinne_next}\n"
+                "Shared space={world}; Together={together}; Current shared activity={activity}\n"
+                "Reason or purpose={reason}; User's destination={destination}; Pending request={pending_request}\n"
+                "Movement status={movement_status}; Planned time={plan_time}; Shared next step={next_step}\n"
+                "Treat only confirmed details here as current facts. New statements from the user on this turn take "
+                "precedence over this snapshot. Keep location, destination, reason, time, and action distinct. "
+                "Planning to go somewhere does not mean they are already on their way. Do not guess locations, "
+                "purposes, or actions without evidence.",
+                "【現在の場面記憶｜返信の前に確認】\n"
+                "記憶日：{day}\n"
+                "ユーザー：場所={user_location}；行動={user_activity}；次の行動={user_next}\n"
+                "凜祢：場所={rinne_location}；行動={rinne_activity}；次の行動={rinne_next}\n"
+                "共有空間={world}；一緒にいるか={together}；今一緒にしていること={activity}\n"
+                "ここにいる理由／目的={reason}；ユーザーの行き先={destination}；未対応の依頼={pending_request}\n"
+                "移動の状態={movement_status}；予定の時刻={plan_time}；二人の次の行動={next_step}\n"
+                "ここで確認済みの場面だけを現在の事実として扱い、今回ユーザーが新たに述べたことをこの記録より優先してください。"
+                "場所、行き先、理由、時刻、行動は分けて考え、行く予定があるだけで移動中とはみなさないでください。"
+                "根拠のない場所、目的、行動は推測しないでください。",
+            ).format(
+                day=day, user_location=user_location, user_activity=user_activity, user_next=user_next,
+                rinne_location=rinne_location, rinne_activity=rinne_activity, rinne_next=rinne_next, **values,
+            )
 
         def label(value: Any, fallback: str = "未确认") -> str:
             return _text(value) or fallback

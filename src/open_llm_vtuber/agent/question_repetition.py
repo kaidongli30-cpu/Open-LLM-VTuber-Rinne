@@ -153,6 +153,21 @@ def find_repeated_questions(
     draft: str, history: list[dict[str, Any]]
 ) -> list[RepeatedQuestion]:
     """Compare every information question with the whole active chat history."""
+    from ..prompt_locale import localized_text
+    from ..reply_language import current_reply_language
+
+    language = current_reply_language()
+    speaker = localized_text(language, "用户：", "User: ", "ユーザー：")
+    missing_reply = localized_text(
+        language, "未记录到随后回答，不能断言已经回答。",
+        "No later answer was recorded. Do not assume the user already answered.",
+        "その後の回答は記録されていません。すでに答えがあったと断定しないでください。",
+    )
+    same_draft = localized_text(
+        language, "同一份待发送回复中已经出现过该问题。",
+        "The same question already appears earlier in this draft reply.",
+        "同じ質問がこの下書きの前の部分に出ています。",
+    )
     earlier: list[tuple[QuestionSpan, str]] = []
     for index, message in enumerate(history):
         content = message.get("content")
@@ -161,9 +176,9 @@ def find_repeated_questions(
         following = []
         for later in history[index + 1 : index + 5]:
             if later.get("role") == "user" and isinstance(later.get("content"), str):
-                following.append("用户：" + later["content"][:500])
+                following.append(speaker + later["content"][:500])
                 break
-        followup = "\n".join(following) or "未记录到随后回答，不能断言已经回答。"
+        followup = "\n".join(following) or missing_reply
         earlier.extend((question, followup) for question in question_spans(content))
     repeats = []
     for current in question_spans(draft):
@@ -171,7 +186,7 @@ def find_repeated_questions(
             if _same_question(previous.normalized, current.normalized):
                 repeats.append(RepeatedQuestion(previous.text, current, followup))
                 break
-        earlier.append((current, "同一份待发送回复中已经出现过该问题。"))
+        earlier.append((current, same_draft))
     return repeats
 
 

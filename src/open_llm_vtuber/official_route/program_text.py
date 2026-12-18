@@ -2,16 +2,20 @@
 
 import ast
 import json
-from datetime import date, datetime
+from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 import re
 
 from ..conversations.attention_slot import CURRENT_TURN_FOCUS_INSTRUCTION
 from ..memory.message_time_context import (
-    format_message_time_label,
+    is_localized_current_time_context,
+    is_message_time_label,
+    format_recent_memory_day_context,
     memory_day_for_timestamp,
+    recent_memory_day_from_context,
 )
+from ..prompt_locale import conversation_prompt
 
 PROGRAM_TEXT_VERSION = "official-program-templates-v6"
 
@@ -51,8 +55,14 @@ _NAMES = {
 }
 _HEADINGS = {
     "【Layer 2当前背景与场景状态】",
+    "【Layer 2 current background and scene state】",
+    "【Layer 2の現在の背景と場面の状態】",
     "【历史系统信号】",
+    "【Earlier system signals】",
+    "【過去のシステム通知】",
     "【当前场景记忆｜本轮必须先核对】",
+    "【Current scene memory | Check before answering】",
+    "【現在の場面記憶｜返信の前に確認】",
     "<current_user_background>",
     "</current_user_background>",
     "【近三日已验收日记压缩版】",
@@ -164,6 +174,12 @@ def fixed_literals():
         Path(__file__).with_name("clean_view.py"),
     ]
     values = set(_HEADINGS) | _memory_tool_literals(root)
+    for language in ("en", "ja"):
+        for name in ("temporal_source", "factual_priority", "screen_text_reading"):
+            values.add(conversation_prompt(name, language, ""))
+        values.add(conversation_prompt("scene_response", language, "").format(
+            open="<rinne_scene>", close="</rinne_scene>",
+        ))
     bindings = {
         "SCENE_ENVELOPE_OPEN": "<rinne_scene>",
         "SCENE_ENVELOPE_CLOSE": "</rinne_scene>",
@@ -175,7 +191,15 @@ def fixed_literals():
             names = [
                 target.id for target in node.targets if isinstance(target, ast.Name)
             ]
-            if not any(name in _NAMES for name in names):
+            if not any(
+                name in _NAMES
+                or (
+                    path == root / "watch_together/prompts.py"
+                    and name.endswith(("_EN", "_JA"))
+                    and name[:-3] in _NAMES
+                )
+                for name in names
+            ):
                 continue
             value = node.value
             if isinstance(value, ast.Constant) and isinstance(value.value, str):
@@ -210,23 +234,10 @@ def fixed_literals():
 def fixed_time_line(text):
     if fixed_current_time_line(text):
         return True
-    match = re.fullmatch(r"当前记忆日：([0-9]{4}-[0-9]{2}-[0-9]{2})（本地03:00分界）。", text)
-    if match:
-        try:
-            return date.fromisoformat(match[1]).isoformat() == match[1]
-        except ValueError:
-            return False
-    match = re.fullmatch(
-        r"【消息时间：([^｜]+)｜记忆日：\d{4}-\d{2}-\d{2}（(\d{2}):00分界）】", text
-    )
-    if match:
-        try:
-            return (
-                format_message_time_label(match[1], boundary_hour=int(match[2])) == text
-            )
-        except ValueError:
-            return False
-    return False
+    day = recent_memory_day_from_context(text)
+    if day is not None and any(format_recent_memory_day_context(day, language) == text for language in ("zh", "en", "ja")):
+        return True
+    return is_message_time_label(text)
 
 
 def fixed_current_time_line(text):
@@ -235,6 +246,8 @@ def fixed_current_time_line(text):
     These variables contain only a valid date/time, weekday and derived memory
     day. No arbitrary text or leading/trailing suffix is covered by the rule.
     """
+    if is_localized_current_time_context(text):
+        return True
     match = re.fullmatch(
         r"\[当前时间：([0-9]{4})年([0-9]{2})月([0-9]{2})日 "
         r"([0-9]{2}):([0-9]{2})，(星期[一二三四五六日])；"

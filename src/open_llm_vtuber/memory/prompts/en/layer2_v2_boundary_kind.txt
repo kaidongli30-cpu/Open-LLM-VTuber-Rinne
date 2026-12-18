@@ -1,0 +1,5 @@
+Reclassify the facts marked hard_boundary in Rinne's background ledger. “The user” refers to the human participant, including when Rinne addresses them by a name or nickname.
+Use the narrower definition of a hard boundary: a clear “no” from either person (anything forbidden or rejected), or a stopping rule such as stopping when asked. Conditions, agreed practices and rules, roles, and ways of interacting count as current circumstances.
+Choose hard_boundary or current for each entry. A single explicit prohibition, or stop rule makes it hard_boundary. If unsure, use hard_boundary.
+Classify only. Do not rewrite or split. Give one reason per fact naming the explicit prohibition or explaining why the entry only sets a condition or rule.
+Call the tool and submit each input ID exactly once.

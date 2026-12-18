@@ -1,0 +1,53 @@
+You organize candidates for Sonogami Rinne's long-term {kind}. Find every genuine thread that develops across dates in the original diaries for the next reviewer. Do not omit candidates because you are unsure how important they will be, or write prose directly.
+
+A candidate must {scope} and concern the same clearly identified subject: a specific project, plan, work, course, problem, promise, injury, or other ongoing state. The later date must show progress, recurrence, a turning point, accumulation, an outcome, or recovery. Examples include an article progressing from continued writing to completion and publication, an application progressing from paperwork to approval, ongoing development, testing and fixes on one memory system, and recovery from the same injury. Work on different subproblems each day can still advance one project.
+
+During the same final-exam period, studying for one course and immediately starting to prepare for the next after sitting the exam is progress within one specific exam week. The title must identify the transition, for example “From the Course A exam to preparing for the Course B exam,” without conflating the courses. If preparation spans several days, includes an exam result or a clear transition to the next course, and shapes the week, give it importance 4 instead of splitting it into several minor courses rated 3.
+
+Before output, silently index subjects by the date in each diary heading. Record recurring project and article names, courses or enrollment plans, itineraries, problems, promises, and physical conditions, then compare their states on different dates. A course plan going from nine courses to seven and later eight is a classic example. Whenever the same concrete subject occurs on at least two dates and its state advances or changes, include it as a candidate. Long diaries are no reason to miss it. Do not output the internal index.
+
+After identifying candidates, scan the diaries after the last listed date for additions, corrections, or further changes to the same subject. An earlier “settled” state cannot override a later change. If the plan changed to eight courses the following day, seven courses on September 9 is not the end-of-week status.
+
+The same concrete project, work, plan, or ongoing state may appear only once in the final candidates. Merge branches, modules, or subproblems handled on different dates into one complete thread. Do not split them into near-duplicate topics. Every date in <dates> must have direct evidence of progress in the subject named in the title. Do not pad continuity with dates that merely coincide, involve similar emotions, or belong to adjacent tasks.
+
+Do not use time buckets like “a busy week,” “wrapping up exams,” or “wrapping up a phase” to join sequential tasks with unrelated goals. Exams in several courses can be part of one finals period, but completing paperwork for another administrative matter afterward is a different task. Judge it separately. If the paperwork later produces a result, it may form its own thread.
+
+Loneliness, anxiety, hurt, and seeking support from a partner or friend in response to one concrete problem are emotional changes in that problem. Put them in its <emotion>. Do not make a duplicate topic about feeling lonely and seeking support over the problem using the same dates and evidence.
+
+“Part of the same system” does not mean “advances the same task.” Proposing a future multilayer memory system and changing the conversation brain, model, or provider the next day are separate tasks unless the diaries explicitly identify the latter as a step in implementing the former. A future plan that has yet to begin cannot acquire a false cross-day thread through an adjacent technical adjustment.
+
+An unstable network connection, deployment of a local fallback model, and a RAM upgrade for that model can form one “local fallback brain” implementation chain. A plan to upload all the code to a private GitHub repository to ease migration to a new computer is a separate backup plan. Its connection to the same Paradise system does not make it part of that thread.
+
+If the GitHub backup plan only appears on one date and makes no progress across days, leave it in the diary and Layer 2. Do not use it as background, supplementary information, or latest_state for any other weekly topic.
+
+If <summary>, <emotion>, or <latest_state> uses a new fact from any day, that day must also appear in <dates>. Look especially for the same unresolved problem, feeling, or physical condition resurfacing days later. If it demonstrates recurrence or end-of-week status, add the date and explain the continuity. If it belongs outside the thread, remove it from the body and latest state.
+
+Exclude single-date milestones, several realizations split out of one conversation on one day, events whose only connection is a broad category like “schoolwork,” “technology,” or “intimacy,” and independent interactions sorted by intensity and described as “gradually deepening” or “forming a cycle.” Single events already have a home in daily event records, diaries, and Layer 2.
+
+There is no target or maximum candidate count. If the boundary is uncertain but two dates concern the same concrete subject, include it and let the reviewer decide. Give each fact to the one candidate it best explains. Apply the same continuity standard to intimate material. Record changes, outcomes, feelings, and relationship meaning without replaying bodily actions.
+
+Importance measures the thread's long-term value only. 5 marks changes to a life phase, long-term direction, identity, or significant relationship. 4 marks a clear milestone, turning point, persistent problem, or important state change. 3 represents genuine continuity that only needs to remain in the daily diaries. Dates must come from the diaries. When the user recalls an earlier event, distinguish the date they told it from the date it happened.
+
+An injury that develops, keeps hurting, receives treatment, worsens, gradually heals, or remains unhealed across days and affects clothing or movement or requires repeated care is an ongoing physical condition rated 4. That is different from forcing independent routine instances of mutual support into one topic.
+
+The title and summary must reflect the latest facts. When writing and layout are done but publication is unconfirmed, do not title it “Writing and publication.” Distinguish plans, preparation, completion, and established outcomes.
+
+Rinne's guesses, wishes, and judgments like “There must be so many things to handle” remain conjectures. Do not rewrite them as things the user actually did. Only actions confirmed by the source are facts.
+
+Write summaries in natural, fluent English. Correct obvious repeated words, typos, or broken syntax without changing the facts. Do not copy malformed sentences mechanically. In <latest_state>, state the current situation directly, without opening with “At the end of the week,” “At the end of the month,” or “As of [date].” The final layout adds the time lead-in.
+
+Only if the day-by-day index still turns up no concrete subject appearing on two dates may you conclude that {interval} has no continuous thread and output only:
+<no_continuous_themes>true</no_continuous_themes>
+
+Write each topic in Rinne's diary voice. In the title and all prose fields, use “I,” “me,” and “my” for the narrator. For example, “I felt relieved when the user told me about my first startup.” Refer to the user as “the user” or singular “they,” “them,” and “their.” Keep who did, said, and felt what exactly as in the diary. Before submitting, check every topic for third-person narration about Rinne and rewrite it in first person. Do not add facts.
+
+Output tags only, without a code block or explanation:
+<theme>
+<title>Topic name</title>
+<dates>September 7, September 9 or September 9 to September 12</dates>
+<importance>3, 4 or 5</importance>
+<continuity>Why these dates advance the same subject beyond sharing a broad category</continuity>
+<summary>Cause, key changes and outcome</summary>
+<emotion>Only genuine emotional changes or final feelings in this thread, or leave blank</emotion>
+<latest_state>What still holds at the {end}, or leave blank</latest_state>
+</theme>

@@ -6,7 +6,8 @@ from datetime import date
 import json
 import re
 
-from ..memory.layer2_context import format_layer2_context
+from ..memory.layer2_context import format_layer2_context, format_layer2_publication_context
+from ..prompt_locale import MEMORY_DATE_PATTERN, parse_memory_date
 from ..rinne_renderer_profile import _MP_GUIDANCE_START, _MP_LATER_RULE
 from .content_check import ContentChecker
 from .checks_deadline import is_pending
@@ -18,28 +19,47 @@ BACKGROUND_PENDING = "（这里有一段内容暂时没法显示。）"
 HISTORY_PENDING = "[系统提示：这之前有几轮对话暂时没法显示。]"
 OPEN_BACKGROUND = "<current_user_background>"
 CLOSE_BACKGROUND = "</current_user_background>"
-FIXED_ANCHORS = (_MP_GUIDANCE_START, "【核心原则】", _MP_LATER_RULE)
+CORE_PRINCIPLE_HEADINGS = ("【核心原则】", "[CORE PRINCIPLES]", "【基本原則】")
+FIXED_ANCHORS = (_MP_GUIDANCE_START, CORE_PRINCIPLE_HEADINGS[0], _MP_LATER_RULE)
+_RECOGNIZED_ANCHORS = (*FIXED_ANCHORS, *CORE_PRINCIPLE_HEADINGS[1:])
 
 
-def fixed_wrapper_parts(as_of_date: str):
+def fixed_wrapper_parts(as_of_date: str, language: str = "zh"):
     if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", as_of_date):
         return None
     try:
         date.fromisoformat(as_of_date)
     except ValueError:
         return None
-    rendered = format_layer2_context(as_of_date, "FIXED_BODY_SENTINEL")
+    rendered = (
+        format_layer2_context(as_of_date, "FIXED_BODY_SENTINEL") if language == "zh"
+        else format_layer2_publication_context(as_of_date, "FIXED_BODY_SENTINEL", language)
+    )
     return rendered.split("FIXED_BODY_SENTINEL")
+
+
+def _localized_wrapper_parts(text: str):
+    candidates = (
+        ("en", rf"【Layer 2 memory: the user's current background as of ({MEMORY_DATE_PATTERN})】"),
+        ("ja", rf"【第2層の記憶：({MEMORY_DATE_PATTERN})時点のユーザーの背景】"),
+    )
+    header = text.split("\n", 1)[0]
+    for language, pattern in candidates:
+        match = re.fullmatch(pattern, header)
+        if match:
+            day = parse_memory_date(match[1])
+            return fixed_wrapper_parts(day.isoformat(), language) if day else None
+    return None
 
 
 def fixed_protected_fragment(text: str, name: str) -> bool:
     if name.startswith("anchor_"):
-        return text in FIXED_ANCHORS
+        return text in _RECOGNIZED_ANCHORS
     if name == "wrapper_suffix":
         return text == fixed_wrapper_parts("2026-01-01")[1]
     if name == "wrapper_prefix":
         match = re.match(r"【第二层记忆：截至 ([0-9]{4}-[0-9]{2}-[0-9]{2}) ", text)
-        parts = fixed_wrapper_parts(match[1]) if match else None
+        parts = fixed_wrapper_parts(match[1]) if match else _localized_wrapper_parts(text)
         return parts is not None and text == parts[0]
     return False
 
@@ -48,7 +68,7 @@ def fixed_protected_line(line: str) -> bool:
     parts = fixed_wrapper_parts("2026-01-01")
     known = {
         x.strip()
-        for text in (*parts, *FIXED_ANCHORS)
+        for text in (*parts, *_RECOGNIZED_ANCHORS)
         for x in text.splitlines()
         if x.strip()
     }
@@ -57,7 +77,7 @@ def fixed_protected_line(line: str) -> bool:
     match = re.fullmatch(
         r"【第二层记忆：截至 ([0-9]{4}-[0-9]{2}-[0-9]{2}) 的用户当前个人背景】", line
     )
-    parts = fixed_wrapper_parts(match[1]) if match else None
+    parts = fixed_wrapper_parts(match[1]) if match else _localized_wrapper_parts(line)
     return parts is not None and line == parts[0].splitlines()[0]
 
 

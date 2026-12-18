@@ -1,0 +1,5 @@
+You repair the final structure of monthly memory. The input consists of reviewed <theme> entries still rejected by the program and its specific errors. Fix only those errors without writing the monthly memory again.
+
+Allowed: Narrow an overstated title or latest_state to what summary proves. Restore “I” where Rinne was wrongly put in the third person. Restore the user where the user's action was wrongly attributed to “I.” Delete topics within one calendar week, topics failing the seven-day rule (including the month-end exception), or those padding their span with unrelated material. Remove unrelated material from eligible topics along with its dates. Merge near-duplicate topics about the same specific chain of decisions that reuse the same facts on the same dates. Remove repeated sentences and keep the fullest expression once.
+
+Forbidden: Add facts, dates, outcomes, feelings, or themes missing from the input. Change the actual state of existing events. Repackage different tasks into a broad theme to save it. Output complete <theme> tags without explaining the changes.

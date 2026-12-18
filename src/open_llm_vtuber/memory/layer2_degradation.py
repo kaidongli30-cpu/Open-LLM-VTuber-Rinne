@@ -32,7 +32,7 @@ def recover_packet(
     from . import layer2_v2 as v
 
     options = {} if definition is None else {"definition": definition}
-    definition = v.schema(kind) if definition is None else definition
+    definition = v.schema(kind, language=getattr(caller, "language", "zh")) if definition is None else definition
     try:
         packet = caller.call(kind, system, task, directory, **options)
     except v.runtime.Layer2RuntimeError as exc:

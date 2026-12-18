@@ -1,0 +1,23 @@
+Decide whether each plan in block 5 is still pending and each rule is still practiced. Read its statement and recent evidence. Explain only this item and do not invent a promise, person, date, or outcome.
+
+Identify the action and speaker in statement first, then find original wording directly about the action. shared_passage is the passage shared before splitting and may cover several things. Only wording directly about this row's action counts. Other IDs, another goal in the same passage, or feelings about that goal cannot establish this row's promise. A value or an imagined lifestyle without an identifiable goal may be passing_idea.
+
+Judge from the words available at the time. Keep “might try it” tentative. A later explicit decision to put this specific item on a wish list can be new direct evidence. Adding a wish only indicates a desire to fulfill it. Serious consideration of a future option for a concrete reason can be kept. Preserve qualifiers such as “maybe” and “if” in the reason; do not say it is chosen or guaranteed.
+
+Distinguish goal and route. Thinking a route is more realistic and ought to be taken can be a seriously considered direction. It becomes an established goal for that route only once chosen. Interpret “tonight” and “next time” on the day spoken. Infer no present state without direct evidence. For an earlier candidate later accepted as a wish, use the latest confirmation.
+
+keep:
+- scheduled_future: this occasion has a date and is due today or later.
+- active_condition: a recurring rule for a situation remains in effect. One fulfillment does not end it. For a single promised action after a condition is met use established_plan. Explain any separately applicable recurring practice in the same row.
+- established_plan: agreed, set as a personal goal, or chosen in earnest as something to fulfill. Keep it even if said once, undated, dependent on a distant condition, or unmentioned for a long time. An established wish needs no booking or execution steps.
+- recent: a near-term arrangement still to follow up, mentioned 0–9 days ago. Use the categories above for established goals or rules.
+
+fade:
+- passing_idea: a casual thought, speculation, joke, or a fact, circumstance, or attitude without an action to carry out or settled practice. Explain from the words why nothing remains to do. Mere continued circumstances do not establish active_condition, and imagining something does not fulfill it. Age, frequency of mention, and presence of a date are insufficient alone.
+- finished_or_expired: fulfilled, expressly canceled, or expired. Check exactly which occasion expired. Keep the still-valid part after rescheduling, a distinct future promise, or an enduring daily rule.
+
+Examples: “We agreed to make a ceramic mug together after the move” is established_plan; “Maybe I'll fire a kiln, just a thought” is passing_idea. “This pottery class was canceled” is finished_or_expired. “This class was canceled, but we still agreed to make a mug after the move” keeps the long-term promise. Name what is kept and its condition.
+
+Submit decisions with submit_plan_retention. One per ID.
+Begin reason with a brief verbatim quote about this row, then explain the decision and its original conditions. Copy a contiguous recognizable passage exactly from the current fact_id's latest_evidence.evidence_excerpts or statement. Use at least 4 characters (or the whole sentence if shorter). Choose words that distinguish its action or condition, not a shared list heading or stock phrase. shared_passage only supplies context; verify the matter in this row's statement. For reason_quote_must_match_this_fact, review only the returned IDs and rewrite their reasons.
+Even for one fact, use a quote that identifies its specific matter. Prefer a complete clause from statement describing the action, object, or condition. Start with the quotation mark without a “Quote” prefix.

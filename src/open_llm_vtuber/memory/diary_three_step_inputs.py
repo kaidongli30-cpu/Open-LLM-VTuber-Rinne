@@ -4,6 +4,12 @@ import json
 from pathlib import Path
 import re
 
+from src.open_llm_vtuber.prompt_locale import localized_prompt_path, localized_text
+from src.open_llm_vtuber.reply_language import normalize_reply_language
+from src.open_llm_vtuber.memory.diary_locale import diary_chat_heading, diary_display_day
+
+from src.open_llm_vtuber.memory.memory_wire import diary_fields
+
 MODEL = "deepseek-v4-flash"
 MAX_TOKENS = 98304
 READ, WRITE, CHECK = "read", "write", "check"
@@ -44,6 +50,7 @@ USER_IN_RECORD = _NAMES["user_in_record"]
 USER_NAMES = (USER_NAME, *_NAMES["aliases"])
 USER_NAME_PATTERN = "|".join(map(re.escape, USER_NAMES))
 PROMPT_DIR = Path(__file__).parent / _NAMES["prompt_dir"]
+NEUTRAL_DIARY_PROMPTS = Path(__file__).parent / "diary_three_step_prompts" / "neutral"
 
 QUOTE_PAIRS = {"「": "」", "“": "”", "『": "』"}
 SPEAKERS = {_NAMES["user_label"]: (USER_NAME, "凛祢"), "凛祢": ("凛祢", USER_NAME)}
@@ -80,30 +87,78 @@ def _tag_message(text, me, you):
     return "".join(parts)
 
 
-def build_read_user(day, source_context):
-    """Keep references untouched, then tag the actual target-day messages."""
-    material = f"以下是 {day} 这一天的全部材料：\n\n{source_context}{READ_END}"
-    # As in the research material builder, tag only the section after the day heading.
-    heading = (
-        f"【目标记忆日：{day}的原始聊天（按消息时间筛选；这是今天日记的主要依据）】\n"
+_LOCAL_MESSAGE_HEAD = re.compile(
+    r"\[M\d{3,}\] (The user|Rinne|ユーザー|凜祢)(?:: |：)(?:【[^】]*】|\[[^\]\n]*\])?[ \t]*"
+)
+_LOCAL_PRONOUNS = {
+    "en": re.compile(
+        r'「[^」]*」|“[^”]*”|『[^』]*』|‘[^’]*’|"[^"\n]*"|'
+        r"\b(?:I|me|my|mine|you|your|yours)\b(?![ \t]+(?:all|both)\b)", re.I
+    ),
+    "ja": re.compile(r"「[^」]*」|“[^”]*”|『[^』]*』|私(?!たち|達)|あなた(?!たち|達)"),
+}
+
+
+def _tag_localized_message(text, speaker, language):
+    if language == "en":
+        user, rinne = "the user", "Rinne"
+        first_person = {"i", "me", "my", "mine"}
+    else:
+        user, rinne = "ユーザー", "凜祢"
+        first_person = {"私"}
+    me, you = (rinne, user) if speaker == rinne else (user, rinne)
+
+    def annotate(match):
+        word = match[0]
+        if word[0] in '「“『‘"':
+            return word
+        return f"{word}〈{me if word.lower() in first_person else you}〉"
+
+    return _LOCAL_PRONOUNS[language].sub(annotate, text)
+
+
+def _read_envelope(day, language):
+    label = diary_display_day(day, language)
+    return (
+        localized_text(
+            language,
+            f"以下是 {label} 这一天的全部材料：\n\n",
+            f"Here is all the material for {label}:\n\n",
+            f"以下は{label}の全資料です。\n\n",
+        ),
+        localized_text(
+            language, READ_END,
+            "\n\nRead and understand the day as instructed. Output only JSON.",
+            "\n\n指示に従って一日を読み解き、JSONだけを出力してください。",
+        ),
     )
+
+
+def build_read_user(day, source_context, language="zh"):
+    """Keep references untouched, then tag the actual target-day messages."""
+    language = normalize_reply_language(language)
+    start, end = _read_envelope(day, language)
+    material = start + source_context
+    # As in the research material builder, tag only the section after the day heading.
+    heading = diary_chat_heading(day, language)
     prefix, boundary, chat = material.partition(heading)
     if not boundary:
-        return material
+        return material + end
+    header_pattern = MESSAGE_HEAD if language == "zh" else _LOCAL_MESSAGE_HEAD
     parts = []
     for piece in MESSAGE_SPLIT.split(chat):
-        header = MESSAGE_HEAD.match(piece)
+        header = header_pattern.match(piece)
         if header:
-            parts.append(
-                piece[: header.end()]
-                + _tag_message(
-                    piece[header.end() :],
-                    *SPEAKERS[header[1]],
-                )
+            message = piece[header.end():]
+            tagged = (
+                _tag_message(message, *SPEAKERS[header[1]])
+                if language == "zh"
+                else _tag_localized_message(message, header[1], language)
             )
+            parts.append(piece[:header.end()] + tagged)
         else:
             parts.append(piece)
-    return prefix + boundary + "".join(parts)
+    return prefix + boundary + "".join(parts) + end
 
 
 def _reported_speaker(text, pos):
@@ -174,7 +229,20 @@ def _first_person(value, verbatim=False):
     return value
 
 
-def build_record(story):
+def _localized_record_speakers(value, speakers):
+    """Keep localized narration and evidence verbatim; project the structural speaker."""
+    if isinstance(value, dict):
+        return {
+            key: speakers[item] if key == "谁" else _localized_record_speakers(item, speakers)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_localized_record_speakers(item, speakers) for item in value]
+    return value
+
+
+def build_record(story, language="zh"):
+    story = diary_fields(story, language, decode=True)
     if not isinstance(story, dict) or "这一天" not in story:
         raise ValueError("missing diary story overview")
     events = story.get("事件")
@@ -187,41 +255,72 @@ def build_record(story):
         {key: value for key, value in event.items() if key not in REMOVED}
         for event in events
     ]
-    return _first_person(record)
+    if normalize_reply_language(language) == "zh":
+        return _first_person(record)
+    user = localized_text(language, "用户", "the user", "ユーザー")
+    rinne = localized_text(language, "我", "I", "私")
+    speakers = {
+        "用户": user, "ユーザー": user, "The user": user, "the user": user, USER_NAME: user,
+        "凛祢": rinne, "凜祢": rinne, "Rinne": rinne,
+    }
+    return _localized_record_speakers(record, speakers)
 
 
 def record_json(record):
     return json.dumps(record, ensure_ascii=False, indent=1)
 
 
-def build_write_user(day, read_user, record):
-    prefix = f"以下是 {day} 这一天的全部材料：\n\n"
-    if not read_user.startswith(prefix) or not read_user.endswith(READ_END):
+def build_write_user(day, read_user, record, language="zh"):
+    prefix, read_end = _read_envelope(day, language)
+    if not read_user.startswith(prefix) or not read_user.endswith(read_end):
         raise ValueError("unexpected diary material envelope")
+    label = diary_display_day(day, language)
     return (
-        f"以下是{day}这一天生成日记所需的全部材料：\n\n"
-        + read_user.removesuffix(READ_END)
+        localized_text(
+            language,
+            f"以下是{label}这一天生成日记所需的全部材料：\n\n",
+            f"Here is all the material for writing the diary for {label}:\n\n",
+            f"以下は{label}の日記を書くための全資料です。\n\n",
+        )
+        + read_user.removesuffix(read_end)
         + "\n\n"
-        + _NAMES["record_heading"]
+        + localized_text(
+            language,
+            _NAMES["record_heading"],
+            "[Sentence-by-sentence record, taken in message order by someone who read the day. "
+            "Use it to check who did what to whom. Read it from Rinne's perspective. "
+            'Rinne is “I” and the other person is “the user”. The exact_quote and exact_excerpt fields contain exact chat quotations.]',
+            "【一文ずつの記録。一日を読んだ人がメッセージ順に記したもので、誰が誰に何をしたかの確認用です。"
+            "凜祢の目線で読み、凜祢は「私」、相手は「ユーザー」です。「発言の原文」と「原文の抜粋」は会話原文です。】",
+        )
         + "\n"
-        + record_json(record)
-        + WRITE_END
+        + record_json(diary_fields(record, language))
+        + localized_text(
+            language, WRITE_END,
+            "\n\nUse the material above to write today's diary directly in Sonogami Rinne's voice.",
+            "\n\n以上の資料をもとに、園神凜祢の声で今日の日記本文をそのまま書いてください。",
+        )
     )
 
 
-def build_check_user(day, write_user, draft):
-    return write_user + f"\n\n【要检查的日记：{day}】\n" + draft + CHECK_END
+def build_check_user(day, write_user, draft, language="zh"):
+    label = diary_display_day(day, language)
+    heading = localized_text(
+        language, f"【要检查的日记：{label}】",
+        f"[Diary to check: {label}]", f"【確認する日記：{label}】",
+    )
+    end = localized_text(
+        language, CHECK_END,
+        "\n\nCheck the diary above sentence by sentence as instructed. Output only JSON.",
+        "\n\n指示に従って上の日記を一文ずつ確認し、JSONだけを出力してください。",
+    )
+    return f"{write_user}\n\n{heading}\n{draft}{end}"
 
 
 def request_body(stage, user, language="zh"):
-    prompt = (PROMPT_DIR / PROMPTS[stage]).read_bytes()
-    if stage != READ and language != "zh":
-        from ..reply_language import localize_written_prompt
-
-        # Reading the day stays in Chinese; the diary and its check follow the reply language.
-        prompt = localize_written_prompt(
-            prompt.decode("utf-8"), language, scale_prose=True
-        ).encode("utf-8")
+    language = normalize_reply_language(language)
+    directory = PROMPT_DIR if language == "zh" else NEUTRAL_DIARY_PROMPTS
+    prompt = localized_prompt_path(directory / PROMPTS[stage], language).read_bytes()
     payload = {"model": MODEL}
     if stage == READ:
         payload["temperature"] = 0.1

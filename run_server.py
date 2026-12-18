@@ -53,6 +53,9 @@ from src.open_llm_vtuber.config_merge import (
     replace_default_angry_reference,
 )
 from src.open_llm_vtuber.memory import memory_status_report as memory_report
+from src.open_llm_vtuber.memory.memory_notification_locale import with_memory_notification_locales
+from src.open_llm_vtuber.prompt_locale import format_memory_date, localized_text
+from src.open_llm_vtuber.reply_language import normalize_reply_language, reply_language_from_conf
 from src.open_llm_vtuber.memory.periodic_memory_worker import (
     launch_periodic_memory_worker,
 )
@@ -106,7 +109,8 @@ def _diary_missing_notification(
 ) -> dict[str, object]:
     """A sticky home-page notice: the last complete day ended without a diary."""
 
-    return {
+    result = {"error": "diary_missing"}
+    notification = {
         "type": "memory-notification",
         "level": "error",
         "code": "diary_missing",
@@ -117,9 +121,54 @@ def _diary_missing_notification(
             f"昨日日记尚未产生，凛祢此时无{memory_day.month}月{memory_day.day}日的记忆"
         ),
         "description": memory_report.report_failure(
-            report, "write_diary", {"error": "diary_missing"}, exception=exception
+            report, "write_diary", result, exception=exception
         ),
     }
+    def message(language):
+        label = format_memory_date(memory_day, language)
+        return localized_text(
+            language, "",
+            f"Yesterday's diary is still missing. Rinne does not have memories for {label} yet",
+            f"昨日の日記がまだ作成されていないため、凜祢には{label}の記憶がまだありません",
+        )
+
+    return with_memory_notification_locales(
+        notification, message=message,
+        description=lambda language: memory_report.translate_failure(
+            "write_diary", result, exception, language=language,
+        ).description(language),
+    )
+
+
+def _startup_memory_error(report, kind, code, zh, en, ja):
+    result = {"error": code}
+    return with_memory_notification_locales(
+        {
+            "type": "memory-notification",
+            "level": "error",
+            "message": zh,
+            "description": memory_report.report_failure(report, kind, result),
+        },
+        message=lambda language: localized_text(language, zh, en, ja),
+        description=lambda language: memory_report.translate_failure(
+            kind, result, language=language,
+        ).description(language),
+    )
+
+
+def _memory_startup_stage(stage, language, *, memory_day=None, report=None):
+    payload = {"memory_day": memory_day.isoformat()} if memory_day is not None else {}
+    language = normalize_reply_language(language)
+    if language != "zh":
+        if memory_day is None:
+            message = localized_text(language, "", "Preparing memories", "記憶を整理しています")
+        else:
+            day = format_memory_date(memory_day, language)
+            message = localized_text(language, "", f"Checking the diary for {day}", f"{day}の日記を確認しています")
+        payload["message"] = message
+        if report is not None:
+            payload["memory_status"] = report.ui_payload(language)
+    client_stage(stage, **payload)
 
 
 def prepare_rinne_memories_on_startup(
@@ -135,6 +184,7 @@ def prepare_rinne_memories_on_startup(
     """Approve the startup diary and launch its background memory jobs."""
 
     config_path = default_config_path() if config_path is None else config_path
+    language = reply_language_from_conf(config_path)
 
     import diary_generator
     from src.open_llm_vtuber.memory.long_term_archive import (
@@ -195,7 +245,7 @@ def prepare_rinne_memories_on_startup(
             continue
         pending_path = history_root / "diaries" / f"diary_{pending_day}.txt"
         logger.info(f"[记忆生成] 补查旧聊天日记：{pending_day}")
-        client_stage("diary", memory_day=pending_day.isoformat())
+        _memory_startup_stage("diary", language, memory_day=pending_day, report=report)
         try:
             diary_generator.generate_for_date(
                 datetime.combine(pending_day, datetime.min.time())
@@ -243,7 +293,7 @@ def prepare_rinne_memories_on_startup(
         first_memory_day is not None and last_complete_day.date() < first_memory_day
     )
     if not skip_before_first_start:
-        client_stage("diary", memory_day=last_complete_day.date().isoformat())
+        _memory_startup_stage("diary", language, memory_day=last_complete_day.date(), report=report)
     try:
         if skip_before_first_start:
             raise _SkipDayBeforeFirstStart
@@ -304,14 +354,11 @@ def prepare_rinne_memories_on_startup(
                         type(exc).__name__,
                     )
                     outcome.notifications.append(
-                        {
-                            "type": "memory-notification",
-                            "level": "error",
-                            "message": "近期日记整理启动失败",
-                            "description": failed(
-                                report, "diary", {"error": "worker_launch_failed"}
-                            ),
-                        }
+                        _startup_memory_error(
+                            report, "diary", "worker_launch_failed",
+                            "近期日记整理启动失败", "Could not start recent diary processing",
+                            "最近の日記の整理を開始できませんでした",
+                        )
                     )
             if approval.get("status") == "changed_after_approval":
                 logger.warning(
@@ -410,14 +457,11 @@ def prepare_rinne_memories_on_startup(
                         f"[每日子事件] 后台任务启动失败；不影响后端继续启动：{exc}"
                     )
                     outcome.notifications.append(
-                        {
-                            "type": "memory-notification",
-                            "level": "error",
-                            "message": "昨日事件整理失败",
-                            "description": failed(
-                                report, "events", {"error": "worker_launch_failed"}
-                            ),
-                        }
+                        _startup_memory_error(
+                            report, "events", "worker_launch_failed",
+                            "昨日事件整理失败", "Could not process yesterday's events",
+                            "昨日のイベントを整理できませんでした",
+                        )
                     )
             if layer2_generation_settings is None:
                 logger.info("[第二层记忆] 未提供运行配置，本次不启动个人背景更新。")
@@ -449,16 +493,11 @@ def prepare_rinne_memories_on_startup(
                         "未启动更新，原始文件未被覆盖。"
                     )
                     outcome.notifications.append(
-                        {
-                            "type": "memory-notification",
-                            "level": "error",
-                            "message": "个人背景状态异常",
-                            "description": failed(
-                                report,
-                                "layer2",
-                                {"error": "current_layer2_publication_invalid"},
-                            ),
-                        }
+                        _startup_memory_error(
+                            report, "layer2", "current_layer2_publication_invalid",
+                            "个人背景状态异常", "The personal background is invalid",
+                            "個人背景に問題があります",
+                        )
                     )
                 else:
                     try:
@@ -494,14 +533,11 @@ def prepare_rinne_memories_on_startup(
                             f"继续使用上一份有效背景：{exc}"
                         )
                         outcome.notifications.append(
-                            {
-                                "type": "memory-notification",
-                                "level": "error",
-                                "message": "个人背景更新启动失败",
-                                "description": failed(
-                                    report, "layer2", {"error": "worker_launch_failed"}
-                                ),
-                            }
+                            _startup_memory_error(
+                                report, "layer2", "worker_launch_failed",
+                                "个人背景更新启动失败", "Could not start the personal background update",
+                                "個人背景の更新を開始できませんでした",
+                            )
                         )
             try:
                 outcome.periodic_memory_worker = launch_periodic_memory_worker(
@@ -970,7 +1006,11 @@ def run(console_log_level: str):
         if headless_private_bridge:
             logger.info("[QQ桥接] 使用本实例既有记忆，跳过重复的日记与记忆生成任务")
         else:
-            client_stage("memories")
+            language = getattr(config.character_config, "reply_language", "zh")
+            if language == "zh":
+                client_stage("memories")
+            else:
+                _memory_startup_stage("memories", language)
             agent = (
                 config.character_config.agent_config.agent_settings.basic_memory_agent
             )
@@ -1008,12 +1048,17 @@ def run(console_log_level: str):
         logger.info("Proxy mode enabled - /proxy-ws endpoint will be available")
 
     # Initialize the WebSocket server (synchronous part)
-    client_stage("models")
+    status_report = getattr(memory_startup, "status_report", None)
+    language = getattr(config.character_config, "reply_language", "zh")
+    if status_report is None or language == "zh":
+        client_stage("models")
+    else:
+        client_stage("models", memory_status=status_report.ui_payload(language))
     server = WebSocketServer(
         config=config,
         rinne_outfit_controller=rinne_outfit_controller,
     )
-    server._memory_status_report = getattr(memory_startup, "status_report", None)
+    server._memory_status_report = status_report
     if getattr(memory_startup, "periodic_memory_worker", None) is not None:
         server._periodic_memory_worker = memory_startup.periodic_memory_worker
     if memory_startup.child_event_worker is not None:

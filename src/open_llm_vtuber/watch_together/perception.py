@@ -25,6 +25,8 @@ from urllib.parse import quote
 import httpx
 from loguru import logger
 
+from ..prompt_locale import localized_text
+from ..reply_language import normalize_reply_language, prose_character_limit
 from ..video_analysis import (
     _MODEL_PATTERN,
     VideoAnalysisError,
@@ -45,6 +47,36 @@ PROMPT = """你在帮一位陪人看剧的伙伴，按时间记下视频里发�
 请只根据画面、字幕和声音，只输出一个 JSON 对象，不要别的文字：
 {{"clip_summary": "不超过60字", "moments": [{{"t": 片段内第几秒（整数）, "what": "不超过40字：谁做了什么、说了什么要点", "mood": "搞笑/紧张/感人/温馨/吓人/尴尬/悬疑/平淡 选一个", "react": 0到3的整数，普通观众此刻有多想出声}}], "new_cast": [{{"name": "字幕或台词里的叫法", "desc": "不超过15字的外貌或身份"}}], "dialogue_gist": "不超过80字：台词要点"}}
 最多 6 个时刻。认不出名字就用外貌描述；看不清或听不清就写“不确定”，不要编。"""
+_PROMPT_EN = """You are helping a companion watch a show with someone. Record what happens in the video in chronological order. This clip is from “{title}”, lasts about {dur} seconds, and begins at {start} in the full video.
+Known characters: {cast}
+Previously (the last few clips): {story}
+Use only what you can see in the video and subtitles or hear in the audio. Output one JSON object in English with no extra text:
+{{"clip_summary": "up to 180 characters", "moments": [{{"t": seconds from the start of this clip (integer), "what": "up to 120 characters: who did what and the key things they said", "mood": "choose one: funny/tense/moving/heartwarming/scary/awkward/suspenseful/uneventful", "react": an integer from 0 to 3 for how much a typical viewer would want to react aloud at this moment}}], "new_cast": [{{"name": "the name used in subtitles or dialogue", "desc": "up to 45 characters describing appearance or identity"}}], "dialogue_gist": "up to 240 characters: key points of the dialogue"}}
+Include at most 6 moments. Use a description of the person's appearance if you cannot identify their name. If you cannot see or hear something clearly, write “uncertain” without inventing details."""
+
+_PROMPT_JA = """一緒に作品を見る相手を手伝うため、動画で起きたことを時系列で記録してください。この区間は『{title}』の映像で、長さは約{dur}秒、全編の{start}から始まります。
+分かっている登場人物：{cast}
+これまでのあらすじ（直近の数区間）：{story}
+映像、字幕、音声だけを根拠に、日本語でJSONオブジェクトを一つだけ出力してください。ほかの文章は付けないでください：
+{{"clip_summary": "60字以内", "moments": [{{"t": この区間の先頭からの秒数（整数）, "what": "40字以内。誰が何をしたか、何を言ったかの要点", "mood": "おかしい／緊迫／感動的／心温まる／怖い／気まずい／先が気になる／穏やか から一つ選ぶ", "react": 普通の視聴者がこの瞬間にどれほど声を出したくなるかを示す0〜3の整数}}], "new_cast": [{{"name": "字幕や台詞での呼び名", "desc": "外見や素性を15字以内で説明"}}], "dialogue_gist": "80字以内。台詞の要点"}}
+場面は最大6件です。名前が分からなければ外見で説明してください。見えにくい、または聞き取れない内容は「不確か」と書き、作り足さないでください。"""
+
+# Keep the record's mood values compatible with existing cache and reflex consumers.
+_MOOD_LABELS = {
+    "搞笑": ("funny", "おかしい"),
+    "紧张": ("tense", "緊迫"),
+    "感人": ("moving", "感動的"),
+    "温馨": ("heartwarming", "心温まる"),
+    "吓人": ("scary", "怖い"),
+    "尴尬": ("awkward", "気まずい"),
+    "悬疑": ("suspenseful", "先が気になる"),
+    "平淡": ("uneventful", "穏やか"),
+}
+_MOOD_CODES = {
+    label: code for code, labels in _MOOD_LABELS.items() for label in labels
+}
+
+
 PROMPT_VERSION = "watch-perception-v1"
 RECORD_VERSION = 1
 
@@ -129,16 +161,16 @@ def slice_bounds(index: int, duration_s: float, slice_seconds: float = 45.0):
 
 
 class PerceptionCache:
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, language: object = "zh") -> None:
         self.root = Path(root)
+        self.language = normalize_reply_language(language)
 
     def path(self, video: VideoFile, index: int, model: str) -> Path:
         safe_model = re.sub(r"[^A-Za-z0-9._-]+", "_", model)
-        return (
-            self.root
-            / video.fingerprint
-            / f"{index:05d}_{PROMPT_VERSION}_{safe_model}.json"
-        )
+        directory = self.root / video.fingerprint
+        if self.language != "zh":
+            directory /= self.language
+        return directory / f"{index:05d}_{PROMPT_VERSION}_{safe_model}.json"
 
     def load(self, video: VideoFile, index: int, model: str) -> dict | None:
         path = self.path(video, index, model)
@@ -276,7 +308,9 @@ class GeminiClient:
         )
 
 
-def parse_slice_reply(text: str, start: float, duration: float) -> dict | None:
+def parse_slice_reply(
+    text: str, start: float, duration: float, *, language: object = "zh"
+) -> dict | None:
     match = re.search(r"\{.*\}", text or "", re.S)
     if not match:
         return None
@@ -286,6 +320,7 @@ def parse_slice_reply(text: str, start: float, duration: float) -> dict | None:
         return None
     if not isinstance(data, dict):
         return None
+    language = normalize_reply_language(language)
     moments = []
     for item in data.get("moments") or []:
         if not isinstance(item, dict):
@@ -298,21 +333,28 @@ def parse_slice_reply(text: str, start: float, duration: float) -> dict | None:
             react = int(item.get("react") or 0)
         except (TypeError, ValueError):
             react = 0
+        mood = str(item.get("mood") or "").strip()
+        if language != "zh":
+            mood = _MOOD_CODES.get(mood.casefold(), mood)
         moments.append(
             dict(
                 t=round(start + offset, 1),
                 what=str(item.get("what") or "").strip(),
-                mood=str(item.get("mood") or "").strip(),
+                mood=mood,
                 react=max(0, min(3, react)),
             )
         )
     cast = []
+    desc_limit = prose_character_limit(15, language)
+    unknown_names = (
+        {UNCERTAIN} if language == "zh" else {UNCERTAIN, "uncertain", "不確か"}
+    )
     for item in data.get("new_cast") or []:
         if not isinstance(item, dict):
             continue
         name = str(item.get("name") or "").strip()
-        if name and name != UNCERTAIN:
-            cast.append(dict(name=name, desc=str(item.get("desc") or "")[:15]))
+        if name and name.casefold() not in unknown_names:
+            cast.append(dict(name=name, desc=str(item.get("desc") or "")[:desc_limit]))
     return dict(
         clip_summary=str(data.get("clip_summary") or "").strip(),
         moments=sorted(moments, key=lambda m: m["t"]),
@@ -440,7 +482,12 @@ class Perceiver:
 
     def cast_text(self, index: int) -> str:
         cast = list(self.cast_before(index).items())[:MAX_CAST]
-        return "；".join(f"{name}（{desc}）" for name, desc in cast) or NO_CAST
+        language = self.cache.language
+        separator = localized_text(language, "；", "; ", "、")
+        return separator.join(
+            localized_text(language, f"{name}（{desc}）", f"{name} ({desc})", f"{name}（{desc}）")
+            for name, desc in cast
+        ) or localized_text(language, NO_CAST, "None yet", "まだ分かっていません")
 
     def story_text(self, index: int) -> str:
         earlier = [k for k in sorted(self.records) if k < index and self.ok(k)]
@@ -450,12 +497,17 @@ class Perceiver:
             if self.records[k].get("clip_summary")
         ]
         if index > 0 and not self.ok(index - 1):
-            story.append(SKIPPED_STORY)
-        return " / ".join(story) or OPENING_STORY
+            story.append(localized_text(
+                self.cache.language, SKIPPED_STORY,
+                "(Part of the video was skipped earlier.)", "（この前の区間は飛ばしました。）",
+            ))
+        return " / ".join(story) or localized_text(
+            self.cache.language, OPENING_STORY, "This is the opening.", "ここから始まります。"
+        )
 
     def prompt(self, index: int) -> str:
         start, duration = slice_bounds(index, self.video.duration_s, self.slice_seconds)
-        return PROMPT.format(
+        return localized_text(self.cache.language, PROMPT, _PROMPT_EN, _PROMPT_JA).format(
             title=self.video.title,
             dur=int(round(duration)),
             start=mmss(start),
@@ -607,7 +659,9 @@ class Perceiver:
                     )
                 else:
                     rmb, estimated = gemini_worst_rmb(model), True
-                parsed = parse_slice_reply(reply.text, start, duration)
+                parsed = parse_slice_reply(
+                    reply.text, start, duration, language=self.cache.language
+                )
                 self._charge(
                     model,
                     rmb,

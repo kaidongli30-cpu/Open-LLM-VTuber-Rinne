@@ -39,6 +39,7 @@ from open_llm_vtuber.config_manager.daily_child_event import (  # noqa: E402
     DailyChildEventGenerationConfig,
 )
 from open_llm_vtuber.config_manager.utils import read_yaml  # noqa: E402
+from open_llm_vtuber.prompt_locale import localized_text  # noqa: E402
 from open_llm_vtuber.memory import (  # noqa: E402
     daily_child_event_providers as provider_adapter,
 )
@@ -227,6 +228,7 @@ def _cloud_request(
     settings: DailyChildEventGenerationConfig,
     schema: dict[str, Any],
     deepseek_reasoning_effort: str = "high",
+    language: str = "zh",
 ) -> tuple[dict[str, Any], str, str]:
     messages = [
         {"role": "system", "content": system_prompt},
@@ -246,7 +248,11 @@ def _cloud_request(
                     "type": "function",
                     "function": {
                         "name": "submit_layer2_delta",
-                        "description": "提交完整的当日第二层用户背景差量。",
+                        "description": localized_text(
+                            language, "提交完整的当日第二层用户背景差量。",
+                            "Submit the complete Layer 2 user background changes for the current memory day.",
+                            "当日のユーザーの第2層背景の更新差分を完全な形で提出する。",
+                        ),
                         "strict": True,
                         "parameters": _deepseek_strict_schema(schema),
                     },
@@ -269,7 +275,11 @@ def _cloud_request(
                 "type": "function",
                 "function": {
                     "name": "submit_layer2_delta",
-                    "description": "提交当日第二层用户背景差量。",
+                    "description": localized_text(
+                        language, "提交当日第二层用户背景差量。",
+                        "Submit the Layer 2 user background changes for the current memory day.",
+                        "当日のユーザーの第2層背景の更新差分を提出する。",
+                    ),
                     "parameters": {
                         "type": "object",
                         "additionalProperties": False,
@@ -277,8 +287,10 @@ def _cloud_request(
                         "properties": {
                             "delta_json": {
                                 "type": "string",
-                                "description": (
-                                    "严格符合任务中output_json_schema的完整JSON对象文本"
+                                "description": localized_text(
+                                    language, "严格符合任务中output_json_schema的完整JSON对象文本",
+                                    "Text of one complete JSON object that strictly satisfies the task's output_json_schema.",
+                                    "タスクのoutput_json_schemaを厳密に満たす完全なJSONオブジェクトのテキスト",
                                 ),
                             }
                         },
@@ -696,7 +708,7 @@ def _schema_errors(value: dict[str, Any], schema: dict[str, Any]) -> list[str]:
     return errors
 
 
-def _claude_delta_limit_instructions(schema: dict[str, Any]) -> str:
+def _claude_delta_limit_instructions(schema: dict[str, Any], language: str = "zh") -> str:
     properties = schema.get("properties", {})
     definitions = schema.get("$defs", {})
     fact_change = definitions.get("fact_change", {}).get("properties", {})
@@ -705,40 +717,58 @@ def _claude_delta_limit_instructions(schema: dict[str, Any]) -> str:
     for field in ("added_facts", "updated_facts", "removed_facts"):
         limit = properties.get(field, {}).get("maxItems")
         if isinstance(limit, int):
-            limits.append(f"{field} 最多 {limit} 条")
+            limits.append(localized_text(language, f"{field} 最多 {limit} 条",
+                                         f"{field}: up to {limit} items", f"{field} は最大 {limit} 件"))
     summary_limit = properties.get("summary", {}).get("maxLength")
     if isinstance(summary_limit, int):
-        limits.append(
-            f"summary 最多 {summary_limit} 字符，建议控制在 {summary_limit // 2} 字符内"
-        )
+        limits.append(localized_text(
+            language, f"summary 最多 {summary_limit} 字符，建议控制在 {summary_limit // 2} 字符内",
+            f"summary: up to {summary_limit} characters; aim for {summary_limit // 2} or fewer",
+            f"summary は最大 {summary_limit} 文字。なるべく {summary_limit // 2} 文字以内",
+        ))
     for field in ("statement", "notes"):
         limit = fact_change.get(field, {}).get("maxLength")
         if isinstance(limit, int):
-            limits.append(
+            limits.append(localized_text(
+                language,
                 f"added_facts/updated_facts 每条 {field} 最多 {limit} 字符，"
-                f"建议控制在 {limit // 2} 字符内"
-            )
+                f"建议控制在 {limit // 2} 字符内",
+                f"In each added_facts or updated_facts item, {field}: up to {limit} characters; aim for {limit // 2} or fewer",
+                f"added_facts と updated_facts の各 {field} は最大 {limit} 文字。なるべく {limit // 2} 文字以内",
+            ))
     reason_limit = fact_removal.get("reason", {}).get("maxLength")
     if isinstance(reason_limit, int):
-        limits.append(
+        limits.append(localized_text(
+            language,
             f"removed_facts 每条 reason 最多 {reason_limit} 字符，"
-            f"建议控制在 {reason_limit // 2} 字符内"
-        )
+            f"建议控制在 {reason_limit // 2} 字符内",
+            f"In each removed_facts item, reason: up to {reason_limit} characters; aim for {reason_limit // 2} or fewer",
+            f"removed_facts の各 reason は最大 {reason_limit} 文字。なるべく {reason_limit // 2} 文字以内",
+        ))
     excerpt_schema = fact_change.get("evidence_excerpts", {})
     excerpt_count = excerpt_schema.get("maxItems")
     excerpt_length = excerpt_schema.get("items", {}).get("maxLength")
     if isinstance(excerpt_count, int) and isinstance(excerpt_length, int):
-        limits.append(
+        limits.append(localized_text(
+            language,
             f"每条事实的 evidence_excerpts 最多 {excerpt_count} 条、每条最多 "
-            f"{excerpt_length} 字符"
-        )
+            f"{excerpt_length} 字符",
+            f"For each fact, up to {excerpt_count} evidence_excerpts, with at most {excerpt_length} characters per excerpt",
+            f"各事実の evidence_excerpts は最大 {excerpt_count} 件、各抜粋は最大 {excerpt_length} 文字",
+        ))
     if not limits:
         return ""
-    return (
+    return localized_text(
+        language,
         "\n输出前逐字段检查字符数和条目数。不要把一条事实写成完整日记或"
         "事件流水；statement 只保留可供后续对话使用的当前事实，历史演变放入"
-        "必要的简短 notes 或由既有时间线保存。硬性上限如下：\n- " + "\n- ".join(limits)
-    )
+        "必要的简短 notes 或由既有时间线保存。硬性上限如下：\n- ",
+        "\nCheck character and item counts field by field before outputting. Do not turn a fact into a full diary or event log. "
+        "Keep only current facts useful in later dialogue in statement. Put historical developments in brief notes when needed "
+        "or leave them to the existing timeline. The hard limits are:\n- ",
+        "\n出力前にフィールドごとに文字数と件数を確認する。一つの事実を日記全体や出来事の羅列にしない。"
+        "statement には今後の会話に使える現在の事実だけを残し、変遷は必要な短い notes か既存の時系列に残す。厳守する上限：\n- ",
+    ) + "\n- ".join(limits)
 
 
 def _normalize_evidence_text(value: str) -> str:
@@ -1004,6 +1034,7 @@ def _generate_cloud_delta_once(
     settings: DailyChildEventGenerationConfig,
     schema: dict[str, Any],
     deepseek_reasoning_effort: str = "high",
+    language: str = "zh",
 ) -> str:
     payload, request_url, transport = _cloud_request(
         system_prompt=system_prompt,
@@ -1011,6 +1042,7 @@ def _generate_cloud_delta_once(
         settings=settings,
         schema=schema,
         deepseek_reasoning_effort=deepseek_reasoning_effort,
+        **({"language": language} if language != "zh" else {}),
     )
     legacy._write_json_new(
         attempt_dir / "request_metadata.json",
@@ -1072,6 +1104,7 @@ def _call_with_retries(
     settings: DailyChildEventGenerationConfig,
     schema: dict[str, Any],
     deepseek_reasoning_effort: str = "high",
+    language: str = "zh",
 ) -> tuple[str, Path, int, float]:
     errors: list[dict[str, Any]] = []
     started = time.monotonic()
@@ -1097,12 +1130,22 @@ def _call_with_retries(
             request_settings = settings
             if claude_enabled:
                 if repair_base is not None:
-                    request_system_prompt = (
+                    request_system_prompt = localized_text(
+                        language,
                         "你是结构化数据局部纠错器。只修复输入指定的顶层字段，"
                         "并且只返回这些字段组成的 YAML 对象。不得返回完整台账或"
                         "其他字段；不得新增事实、证据或推断。除了 violations 指出的"
                         "结构问题外，不要改变原意；优先删除多余证据或压缩冗长表述。"
-                        "输出会由程序替换回原台账并重新执行完整校验。"
+                        "输出会由程序替换回原台账并重新执行完整校验。",
+                        "Correct the specified parts of structured data. Repair only the top-level fields specified in the input, "
+                        "and return only a YAML object made up of those fields. Do not return the full ledger or any other fields. "
+                        "Do not add facts, evidence, or inferences. Preserve the original meaning except for the structural problems "
+                        "listed in violations. Prefer removing excess evidence or shortening verbose wording. The program will merge "
+                        "your output into the original ledger and run all validation again.",
+                        "構造化データの一部を修正する。入力が指定したトップレベルのフィールドだけを直し、それらだけからなる"
+                        "YAMLオブジェクトを返す。台帳の全体や別のフィールドを返さず、事実、証拠、推測を増やさない。"
+                        "violations にある構造上の問題を除いて意味を変えず、まず余分な証拠の削除や長い表現の短縮を試みる。"
+                        "出力はプログラムが元の台帳に戻し、全体を再検証する。",
                     )
                     request_task_prompt = (
                         "<schema_repair>\n"
@@ -1129,12 +1172,19 @@ def _call_with_retries(
                         }
                     )
                 else:
-                    request_system_prompt += _claude_delta_limit_instructions(schema)
+                    request_system_prompt += _claude_delta_limit_instructions(schema, language)
                     if full_retry_violations:
-                        request_system_prompt += (
+                        request_system_prompt += localized_text(
+                            language,
                             "\n上次完整对象存在根级结构错误。请重新输出完整对象，"
                             "所有 schema 键名必须逐字使用 ASCII 原名；不得使用"
-                            "形似 Unicode 字符，不得遗漏或增加顶层键。"
+                            "形似 Unicode 字符，不得遗漏或增加顶层键。",
+                            "\nThe previous complete object had a root-level structural error. Output the complete object again, "
+                            "using the exact original ASCII names for all schema keys. Do not use lookalike Unicode characters "
+                            "or omit or add top-level keys.",
+                            "\n前回の完全なオブジェクトにルートレベルの構造エラーがあった。完全なオブジェクトを出し直し、"
+                            "出力スキーマのキーすべてに元のASCII名を逐字使う。見た目の似たUnicode文字を使わず、"
+                            "トップレベルのキーを省略したり追加したりしない。",
                         )
                         request_task_prompt += (
                             "\n\n<root_schema_retry>\n"
@@ -1156,6 +1206,7 @@ def _call_with_retries(
                 settings=request_settings,
                 schema=schema,
                 deepseek_reasoning_effort=deepseek_reasoning_effort,
+                **({"language": language} if language != "zh" else {}),
             )
             if claude_enabled:
                 try:

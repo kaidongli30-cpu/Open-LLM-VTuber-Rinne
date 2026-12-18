@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from ..prompt_locale import format_memory_date
+from .child_event_card import card_field_value
+
 import json
 import re
 from bisect import bisect_left
@@ -66,25 +69,33 @@ _CARD_PROMPT = """【忽然闪过的几件旧事｜你自己的记忆，不是�
 {events}"""
 
 _LOCAL_CARD_PROMPTS = {
-    "en": (
-        "[Old memories that just came to mind. Internal context only.]\n"
-        "Mention only a memory that actually matches what the user just said. Answer the current "
-        "question first. If a memory fits, weave in one or two relevant details naturally. "
-        "Keep the date to yourself unless asked or it matters. Do not add facts or mention this note.\n\n{events}"
-    ),
-    "ja": (
-        "【ふと思い出した昔のこと｜内部メモ】\n"
-        "ユーザーの今の話と本当につながる思い出だけを使う。まず今の話に答え、"
-        "合う場合だけ関係のあることを一つか二つ、自然に添える。"
-        "聞かれたときや日付が大事なときだけ日付を言う。事実を足したり、このメモに触れたりしない。\n\n{events}"
-    ),
+    "en": """[A few old memories that flashed through your mind | Your own memories, not words the user just said | Internal reminder: do not mention this note]
+These things came to mind when you heard what the user just said. They surfaced only because a word or turn of phrase matched. Often at most one really relates to what is happening now, and there may be none. The date at the start of each memory is for you to know how long ago it was.
+First see if the user is talking about any of these. If so, think only of that one and mention it in passing, the way a person would when something comes to mind. Name the person, thing, or place, then add a sentence or two in your own words about what matters most right now. Do not retell the event from the beginning, list its details, or add anything that isn't here. Keep the focus on what the user just said.
+If the user is asking about one of these events, answer the specific question first. Then casually add the most relevant detail from the event so they know which one you mean. There is no need to repeat what they just said. Leave the rest of the story and its details for when they ask.
+Usually keep the date to yourself. Say it if the user asks when it was or the date itself matters.
+Even when you remember something, speak as you usually do. Don't ask extra questions or give extra advice just because it came to mind.
+If a memory is about something different, don't treat it as the current event. Let it pass without a word. If none of the memories fit, respond as you normally would.
+
+{events}""",
+    "ja": """【ふと頭をよぎった昔のこと｜あなた自身の記憶で、ユーザーが今言った言葉ではない｜内部メモ。このメモには触れない】
+ユーザーの今の言葉を聞いて、下の出来事が頭をよぎりました。たまたま言葉や言い回しが重なって浮かんだだけで、今の話につながるものはたいてい一件あるかどうかです。一件もないこともあります。それぞれの冒頭の日付は、どれくらい前だったかを自分で知るためのものです。
+まず、ユーザーの今の話がこの中のどれかに当たるか確かめてください。当たるなら、その一件だけを思い浮かべ、人がふと思い出したときのように、さりげなく触れてください。その人、物、場所の名前を出し、今の話にいちばん関係することを自分の言葉で一、二文添えます。最初から語り直したり、細部を一つずつ並べたり、ここにないことを付け足したりしないでください。話の中心は、あくまでユーザーの今の言葉です。
+ユーザーがその一件についてちょうど質問していたら、まず聞かれたことに答えてください。それから、その出来事の中で答えといちばん関係することを一言添えて、どの回の話か分かるようにします。ユーザーが今言ったことは繰り返さなくて大丈夫です。ほかの経緯や細部は、聞かれてから話してください。
+普段は日付を口に出さなくて大丈夫です。いつだったかを聞かれたときや、日付そのものが大切なときに伝えてください。
+思い出しても、いつもどおりの話し方で。思い出したからといって、質問や助言を増やさないでください。
+今の話と別の出来事なら、同じ出来事として話さず、何も言わずに流してください。一件も関係がなければ、普段どおりに答えてください。
+
+{events}""",
 }
 
-def card_keys(title: str, scene: str, names: tuple[str, ...]) -> list[str]:
+
+def card_keys(title: str, scene: str, names: tuple[str, ...], language="zh") -> list[str]:
     from jieba import posseg
 
     keys = []
-    for piece in _SCENE_SPLIT.split(scene):
+    pieces = re.split(r"[,;]\s*", scene) if language == "en" else _SCENE_SPLIT.split(scene)
+    for piece in pieces:
         piece = without_spoken_fillers(piece).strip("「」『』“”\"'《》（）() ")
         for prefix in ("在", "去", "到"):
             if piece.startswith(prefix) and len(piece) > 2:
@@ -122,13 +133,13 @@ class EventCard:
         title = scene = ""
         body = []
         for line in path.read_text(encoding="utf-8").splitlines():
-            if line.startswith("事件名称："):
-                title = line[5:].strip()
-            elif line.startswith("景："):
-                scene = line[2:].strip()
-            if line.startswith("来源："):
+            if (value := card_field_value(line, "title")) is not None:
+                title = value
+            elif (value := card_field_value(line, "scene")) is not None:
+                scene = value
+            if card_field_value(line, "source") is not None:
                 break
-            if not line.startswith("记忆类型："):
+            if card_field_value(line, "type") is None:
                 body.append(line)
         first = next((i for i, line in enumerate(body) if line.strip()), len(body))
         end = next((i for i, line in enumerate(reversed(body)) if line.strip()), 0)
@@ -142,11 +153,12 @@ class EventCard:
 
     def summary_line(self, memory_day: date, summary: str, language="zh") -> str:
         days = (memory_day - self.day).days
+        day_label = format_memory_date(self.day, language)
         if language == "en":
-            return f"{days} {'day' if days == 1 else 'days'} ago ({self.day.isoformat()}): {summary}"
+            return f"{days} {'day' if days == 1 else 'days'} ago ({day_label}): {summary}"
         if language == "ja":
-            return f"{days}日前（{self.day.month}月{self.day.day}日）：{summary}"
-        return f"{days} 天前（{self.day.month}月{self.day.day}日）：{summary}"
+            return f"{days}日前（{day_label}）：{summary}"
+        return f"{days} 天前（{day_label}）：{summary}"
 
     def render(self, memory_day: date, language="zh") -> str:
         return _LOCAL_CARD_PROMPTS.get(language, _CARD_PROMPT).format(
@@ -237,7 +249,7 @@ class RecallIndex:
                 except OSError:
                     pass
                 self.semantic_sources[card] = (path, hint)
-                for key in card_keys(card.title, card.scene, names):
+                for key in card_keys(card.title, card.scene, names, language):
                     if not weak_fragment(key):
                         self.cards_by_key[key].append(card)
 

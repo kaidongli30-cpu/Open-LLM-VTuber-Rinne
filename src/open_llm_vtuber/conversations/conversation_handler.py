@@ -11,6 +11,7 @@ from loguru import logger
 from ..chat_group import ChatGroupManager
 from ..chat_history_manager import store_message
 from ..file_library import normalize_attachment, save_data_url
+from ..prompt_locale import localized_text
 from ..service_context import ServiceContext
 from .group_conversation import process_group_conversation
 from .image_payload_diagnostics import inspect_image_payload
@@ -113,6 +114,7 @@ async def handle_conversation_trigger(
     request_received_perf = time.perf_counter()
     request_received_at = datetime.now().astimezone().isoformat()
     metadata = None
+    language = getattr(getattr(context, "character_config", None), "reply_language", "zh")
 
     if msg_type == "ai-speak-signal" and watch_hooks.watching(client_uid):
         # MON-98: while watching, only the watch mode decides when she speaks.
@@ -120,18 +122,21 @@ async def handle_conversation_trigger(
         return
 
     if msg_type == "ai-speak-signal":
+        default_prompt = localized_text(
+            language, "Please say something.", "Please say something.", "何かひと言、話してください。"
+        )
         try:
             # Get proactive speak prompt from config
             prompt_name = "proactive_speak_prompt"
             prompt_file = context.system_config.tool_prompts.get(prompt_name)
             if prompt_file:
-                user_input = prompt_loader.load_util(prompt_file)
+                user_input = prompt_loader.load_util(prompt_file, language)
             else:
                 logger.warning("Proactive speak prompt not configured, using default")
-                user_input = "Please say something."
+                user_input = default_prompt
         except Exception as e:
             logger.error(f"Error loading proactive speak prompt: {e}")
-            user_input = "Please say something."
+            user_input = default_prompt
 
         # Add metadata to indicate this is a proactive speak request
         # that should be skipped in both memory and history
@@ -145,7 +150,12 @@ async def handle_conversation_trigger(
             json.dumps(
                 {
                     "type": "full-text",
-                    "text": "AI wants to speak something...",
+                    "text": localized_text(
+                        language,
+                        "AI wants to speak something...",
+                        "AI wants to say something...",
+                        "AIが何か話そうとしています……",
+                    ),
                 }
             )
         )
@@ -196,6 +206,7 @@ async def handle_conversation_trigger(
     proactive_screen_instruction = get_proactive_screen_observation_instruction(
         images,
         proactive_speak=bool(metadata and metadata.get("proactive_speak")),
+        language=language,
     )
     if proactive_screen_instruction:
         metadata["proactive_screen_observation_instruction"] = (

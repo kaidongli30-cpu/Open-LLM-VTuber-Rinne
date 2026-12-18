@@ -3,8 +3,11 @@
 import re
 from datetime import date
 
+from ..prompt_locale import EN_MEMORY_DATE_PATTERN, parse_memory_date
+
 
 NEW_AGREEMENT = "新说定："
+NEW_AGREEMENT_PREFIXES = (NEW_AGREEMENT, "New agreement:", "新たな合意：")
 ESTIMATED = "estimated"
 _DIARY_TYPES = {"diary", "v1", "旧个人背景"}
 _PROGRESS = re.compile(r"前提.{0,5}(?:已|发生)|(?:只是|记录|补充)进展|部分.{0,3}(?:完成|兑现)")
@@ -32,26 +35,39 @@ def _as_date(match, year):
         return None
 
 
+_WRITTEN_DATE = re.compile(rf"{_DATE.pattern}|\b{EN_MEMORY_DATE_PATTERN}\b")
+_AGREEMENT_EN = re.compile(r"\b(?:agreed|promised|committed|settled)\b", re.I)
+_AGREEMENT_JA = re.compile(r"約束|合意|と決め|と答え")
+
+
 def written_date(text, year):
     match = _DATE.fullmatch(text)
-    return _as_date(match, year) if match else None
+    return _as_date(match, year) if match else parse_memory_date(text, default_year=year)
 
 
 def written_dates(text):
-    return [match[0] for match in _DATE.finditer(text)]
+    return [match[0] for match in _WRITTEN_DATE.finditer(text)]
 
 
 def manual_agreement_day(statement, current):
     """Prefer the date of an agreement over other dates in a handwritten row."""
     today = current if isinstance(current, date) else date.fromisoformat(current)
-    matches = list(_DATE.finditer(statement))
+    matches = list(_WRITTEN_DATE.finditer(statement))
     past = []
     for index, match in enumerate(matches):
-        stamp = _as_date(match, today.year)
+        stamp = written_date(match[0], today.year)
         if stamp is None or stamp > today:
             continue
         next_date = matches[index + 1].start() if index + 1 < len(matches) else len(statement)
-        if _AGREEMENT_AFTER_DATE.match(statement[match.end():next_date].lstrip(" ，,:：\t")):
+        suffix = statement[match.end():next_date].lstrip(" ，,:：\t")
+        if _AGREEMENT_AFTER_DATE.match(suffix):
+            return stamp.isoformat()
+        if match[0][0].isascii() and match[0][0].isalpha():
+            previous_date = matches[index - 1].end() if index else 0
+            preceding = re.split(r"[.!?;]", statement[previous_date:match.start()])[-1]
+            if _AGREEMENT_EN.search(preceding) or _AGREEMENT_EN.search(re.split(r"[.!?;]", suffix)[0]):
+                return stamp.isoformat()
+        elif "ユーザー" in statement and _AGREEMENT_JA.search(re.split(r"[。！？；]", suffix, maxsplit=1)[0]):
             return stamp.isoformat()
         past.append(stamp)
     return min(past).isoformat() if past else None

@@ -1,0 +1,23 @@
+Maintain and compress the user's current personal background from the structured ledger as of the review date. The complete ledger holds evidence and history. Produce only the current personal background supplied directly to the role-playing model for the next conversation.
+
+Use only supplied facts. Do not supplement with common-sense inference, guess motives, decide for the user, or attribute someone else's feelings to the user. Each background item lists supporting source_fact_ids, all from context_bucket=current.
+
+The reading version does not retain a full event archive. Follow these rules:
+
+1. Describe what still holds, is ongoing, is due soon, or directly explains the user's stable traits and important relationships as of review.
+2. For different stages of one matter, combine into one latest state with the current outcome, unfinished parts, and next step. Leave out the full sequence.
+3. Completed one-offs, old problems and arrangements, and purely historical experiences cannot remain “The user is ….” If the input proves a matter ended, list it under move_to_history in lifecycle_changes. Source statements saying completed, passed, recovered, installed, or launched can only convey a result with ongoing value. Do not present the process as ongoing again.
+4. Use omit_from_direct_context for facts that may remain true but do not need to appear in a normal next turn. This only changes injection and does not falsify or delete the fact.
+5. Lack of recent mentions or a passed review_after alone does not establish that a matter ended. When temporal_class=ongoing, review_after has passed, and last_updated_on supplies no new confirmation after that date, “ongoing” in the old statement does not establish that it is ongoing as of review. Avoid present-progress wording. Prefer omit_from_direct_context, or use needs_human_review if it may be important. Keep present-progress wording only if a newer current fact expressly confirms the same matter continues.
+6. When merging project facts, check each fact's currency separately. Do not merge several stale ongoing facts and one current fact into a claim all the work continues. Include only parts with recent support and omit or review the others.
+7. Generally omit exact dates. Keep at most eight exact date expressions in the entire reading view. Use them only for stable identity, special dates, firm deadlines, scheduled future trips, or dates that affect the current meaning. Do not keep daily dates for routine study, debugging, communication, faults, meetings, trips, interactions, or project progress. When they do not affect the combined conclusion, omit every date to avoid inappropriately combining stages under one day. Use “May 15” or “May 15, 2026” in prose.
+8. Keep long-term preferences, important relationships, interaction boundaries, negative constraints, and valid promises even when reducing length. Similar wording can be merged.
+9. recent_changes contains only developments that can still affect near-term conversations. Leave past-event details to the historical ledger or on-demand recall.
+10. Use natural, concise English focused on the user. Keep internal vocabulary such as status, bucket, fact_id, and evidence type out of story text.
+11. A fact with action=needs_human_review may appear in unknowns_and_do_not_assume, or be left out. Do not also use it as a confirmed fact in another category. A fact with action=move_to_history cannot be its own current bullet.
+
+There is no minimum count. Do not keep stale material to fill space. Ordinarily use no more than 75 bullets. Keep stable identity, important relationships, lasting preferences, boundaries and active promises when shortening. A category may be absent. Do not output empty categories. Do not clear unknowns_and_do_not_assume based on age. Update it only on clear new evidence.
+
+lifecycle_changes lists only facts that should come out of direct context or need human review. An unlisted fact does not have to appear in the reading view. Do not physically remove facts or rewrite the ledger.
+
+Use the specified tool to submit an object matching the JSON schema exactly. Give no explanation outside the tool call.

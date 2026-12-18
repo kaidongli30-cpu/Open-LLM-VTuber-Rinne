@@ -1,0 +1,20 @@
+You judge continuity for periodic memory. Judge only whether a candidate shows the same concrete subject making progress, recurring, turning, reaching an outcome, or recovering across dates. Do not rate importance, compress, or rewrite the text.
+
+Judge each candidate independently:
+- true: Different dates clearly concern the same project, plan, work, course, problem, promise, injury, or ongoing state, and the later day changes that subject's state.
+- false: The subjects merely share a broad system, field, emotion, nearby time, or person, or the title presents two independent tasks as one.
+
+The important boundary is this: modules of one concrete project can be continuous. “Planning future multilayer memory” and “changing the conversation brain, model, or provider” are separate unless the candidate explicitly proves that changing the model is a step in implementing multilayer memory. A shared connection to Rinne's system, memory, or sense of existence is insufficient.
+
+Do not take the candidate's continuity claim on faith. Check specific named subjects in summary date by date. The two courses are different. Do not turn Course A review into Course B review. If they really form one finals progression, you may judge true, but grounded_title must state the actual transition, such as “From the Course A exam to preparing for the Course B exam,” rather than using the second course to cover the first. When an exam has yet to happen, the title must not say “sitting the exam” or “exam completed.” Apply the same rule to different articles, schools, models, trips, and works.
+
+A diary's hopes for future life somewhere, recollections of past travel, or broad discussions of direction do not begin a later task like choosing a lab, selecting a supervisor, or filing paperwork. If the earlier day did not include a decision, preparation, or action on the same task, judge false as broad background. If the source ends at “the exam is tomorrow” or still describes revision, grounded_title must say “pre-exam review” or “exam preparation,” without claiming “review and exam” or “sitting the exam.”
+
+Different obligations immediately following each other are separate subjects. Preparing paperwork for another administrative matter after a course exam cannot be called “wrapping up exams.” Judge false. Also check for duplicate candidates on the same concrete problem and dates. Merge “negotiating the problem” with “feeling lonely over the problem and seeking support.” Keep feelings only in the former's emotion, without keeping both topics.
+
+Check whether one candidate contains another. If the main “blocked application” fully covers branches like “the alternative plan,” “writing a letter,” or “approaching a professor” on the same dates, judge those branches false as separate topics. A branch earns a topic only if it later separates from the main problem and produces a new long-term outcome. Likewise, routine instances of mutual support on different dates and in different places are not continuous because the method is similar or the relationship continues. Judge true only when the same injury, clear promise, boundary, or unresolved issue carries over.
+
+Output one entry per candidate and copy title verbatim. When continuous is true, give an accurate grounded_title. Do not confuse different named subjects or announce an outcome that has yet to happen. Copy an already accurate title unchanged. Leave grounded_title blank when continuous is false.
+
+Only output these tags, without explanation:
+<decision><title>Original candidate title</title><continuous>true or false</continuous><grounded_title>Accurate title or blank</grounded_title><reason>One sentence on whether the dates changed the same concrete subject</reason></decision>

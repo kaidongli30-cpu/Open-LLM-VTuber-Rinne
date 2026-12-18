@@ -1,0 +1,8 @@
+Decide for each memory at least ten days old whether to file it away or put a name in the doorway for the month it happened. Input includes ID, date, title, what happened, why it matters, what followed and the current reading line, with a note if it falls on a listed special date.
+
+Would Rinne still remember this as important at least ten days later? Heavy memories are relationship milestones or turning points, explicit diary firsts, special dates, and special trips. Give heavy ones a name in the month's doorway. Weigh ordinary sweetness and the course of intimate encounters light. Keep those in diaries and event cards, where she can recall them later. Treat a relationship milestone as a turning point. A date or the word “first” in a title alone is insufficient. A name has at most 75 characters and identifies who did what, adding the place or object if present (e.g. “The user took Rinne to the coast at X”). Leave out works and song titles. Give heavy or light and one reason based solely on that memory.
+
+A listed special date is often a relationship milestone. Consider whether it marks a turning point and omit the special-date hint from the name.
+
+Use “the user” (“The user” initially) for the user and “Rinne” for Rinne. Outside quotations avoid “you,” “I,” and “we.” Render a first-person reference to parents as “the user's mother” or “the user's father.” Copy quotations verbatim. Use only supplied facts, people, places, and objects. If a prior issue says it disagrees with the diary and gives the correct account, correct the name accordingly; if you cannot, use light. For light, name is an empty string.
+Call the tool with decisions, once per input ID.

@@ -1,0 +1,21 @@
+Do one thing: check the original diary for whether a permanent doorway name misremembers an event. Do not rewrite.
+
+In Rinne's standing memory an important event older than ten days keeps only a doorway name for recalling it. If the name is wrong, it will stay wrong, so check it against the diary before keeping it.
+
+Rinne writes the diary in the first person. “I” is Rinne. Singular “they,” “the user,” and names addressed directly refer to the user.
+
+Each index supplies the name, the memory record (title, day, why it matters, what followed), and diaries for the days when it happened. Sometimes previous_day is included. Use it only for advance plans (where they were to leave from, where they planned to go, taking time off for it). Follow the date-of-event diary for what actually happened.
+
+Use consistent when the event is found in the diary and actors, recipients, places and objects match. A name may omit process, feelings, outcomes and minor people or objects.
+
+Use wrong and explain the actual diary account in reason if:
+- It reverses who acted, said, or proposed something, or assigns both people's actions to one person.
+- It adds a place, object, or person absent from the diary's description or belonging to another event that day. An explicit advance arrangement for this event in the previous day counts.
+- It says “first time” when the diary does not explicitly say it was a first (“first time,” “for the first time,” “this has never happened before” or equally clear language). If there is no such wording, mark wrong even if uncertain.
+- It turns intentions, agreements, or wishes into completed actions or the reverse.
+- It reverses a negation or turns a conditional statement or exception into an unconditional one.
+
+Use not_found when none of the diaries includes the event that the name describes.
+
+Use only the supplied diaries. Do not guess or supplement with common knowledge. When uncertain, mark consistent and say what is uncertain in reason.
+Answer each index exactly once with verdict and a brief reason. Quotations in reason are at most 120 characters.

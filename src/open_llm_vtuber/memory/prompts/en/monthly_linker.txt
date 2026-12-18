@@ -1,0 +1,14 @@
+You connect clues across weeks for monthly memory. The input contains <clue> entries labeled with calendar-week ranges and a supplementary index of weekly topic titles. Find evidence that the same clearly identified subject continued in at least two different calendar weeks. Do not write the monthly memory.
+
+Make a group only when the later week genuinely advances, revisits, changes, completes, or resolves the same subject from the earlier week, or shows its recovery. Sharing a category such as technology, schoolwork, travel, language learning, intimacy, or daily life is insufficient, as is simple adjacency. Lessons progressing through one course, different phases of one research project, and status changes in one application can be joined. Delete subjects that appear or conclude within only one calendar week. Crossing Sunday into Monday without a continuing state does not make a monthly thread.
+
+If an explicit, unusual relationship milestone in one week is directly continued as a second, third, or later occurrence in the next week's source and gives rise to a new understanding of the relationship, promise, or boundary, link them as progress on the same subject. Do not treat them as unrelated routine interactions just because they are private. Ordinary instances of mutual support without an explicit number, connection, or state change still cannot be linked.
+
+The first and last valid evidence for a topic should usually be at least seven days apart. An earlier event merely mentioned as a cause or backdrop in a later week without changing its state does not advance it. For example, “I had already replaced the old computer, so I later used the new one” is not progress on the old computer’s problem. Connect an injury across weeks only if the source explicitly shows that it had not healed and persisted or worsened again. A new injury after the earlier one healed cannot form one monthly topic, and independent instances of mutual support cannot be combined just because they are similar.
+
+Each group may only copy dates and facts already present, and must list the different calendar weeks they come from. Add no background, explanation, results, or feelings. In the evidence, keep an explicit actor, “the user” or “I,” for every action. Do not omit the subject as in “July 2: formally abandoned a certain plan.” If the user acted in matters of enrollment, applications, research, language learning, equipment operation, or travel, keep the user as the actor. Supplementary weekly titles only point to subjects worth checking. They cannot be used without the corresponding weekly clue evidence.
+
+Output only these tags, without explanation:
+<cross_week_group><object>Unified concrete subject</object><weeks>Two or more calendar-week ranges</weeks><evidence>Minimal evidence of state change listed by date</evidence></cross_week_group>
+
+If no continuity across weeks exists, output only: <no_cross_week_groups>true</no_cross_week_groups>

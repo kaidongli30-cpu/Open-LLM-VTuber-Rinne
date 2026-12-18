@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 import re
 
+from .memory_wire import wire_values
+
 from jsonschema import Draft202012Validator
 
 from . import layer2_degradation as degradation
@@ -43,6 +45,12 @@ rewrite 和 plan_done 必须从该约定的 existing_evidence 或 diary 逐字�
 例子（编的）：原约定「等图书馆开门后，用户去还书，再借一本地图册」。
 4 月 9 日日记「今天图书馆开门营业了，用户还没有去还书。」只能改为
 「4月9日已经开门，用户还要去图书馆还书，再借一本地图册」，不能判完成。"""
+
+def _localized_migration_prompt(language):
+    from .layer2_v2 import prompt
+
+    return prompt("promise_migration", language=language)
+
 
 _TEXT = {"type": "string"}
 _DEFINITION = {
@@ -317,7 +325,10 @@ def _validated_decision(decision, candidate, today):
 def _call_migration(caller, candidates, directory):
     try:
         return caller.call(
-            _KIND, _PROMPT, json.dumps(candidates, ensure_ascii=False), directory,
+            _KIND,
+            _PROMPT if getattr(caller, "language", "zh") == "zh"
+            else _localized_migration_prompt(caller.language),
+            json.dumps(wire_values(candidates, getattr(caller, "language", "zh")), ensure_ascii=False), directory,
             definition=_DEFINITION, tool_name=_KIND, max_attempts=1,
         )
     except Exception as exc:

@@ -9,6 +9,9 @@ from collections import Counter
 from datetime import timedelta
 from pathlib import Path
 
+from .memory_wire import wire_label, wire_values
+from ..prompt_locale import localized_text
+
 KINDS = ("底线", "约定", "长久", "现状", "一次")
 DOOR_KINDS = ("门", "大意")
 PERIODS = {
@@ -117,8 +120,8 @@ def review_rows(kind, rows, caller, directory, *, format_failures=None):
     packet = [dict(index=i, **r) for i, r in enumerate(rows)]
     args = (
         kind,
-        v.prompt(kind),
-        json.dumps(packet, ensure_ascii=False),
+        v.prompt(kind, language=getattr(caller, "language", "zh")),
+        json.dumps(wire_values(packet, getattr(caller, "language", "zh")), ensure_ascii=False),
         Path(directory),
     )
     definition = v.schema("block_review")
@@ -393,9 +396,9 @@ def classify_once(state, current, caller, directory):
             try:
                 value = caller.call(
                     "classification",
-                    v.prompt("classification"),
+                    v.prompt("classification", language=getattr(caller, "language", "zh")),
                     task
-                    + "\n【只改这些编号和问题】\n"
+                    + localized_text(getattr(caller, "language", "zh"), "\n【只改这些编号和问题】\n", "\n【Repair only these IDs and issues】\n", "\n【該当番号と問題だけを修正】\n")
                     + json.dumps(problems, ensure_ascii=False),
                     Path(directory) / "classification" / str(offset) / str(attempt),
                 )
@@ -666,7 +669,7 @@ def reclassify_boundaries(state, caller, directory):
     for offset in range(0, len(pending), 8):
         batch = pending[offset : offset + 8]
         ids = [f["fact_id"] for f in batch]
-        system = v.prompt("boundary_kind")
+        system = v.prompt("boundary_kind", language=getattr(caller, "language", "zh"))
         task = "\n".join(
             f"{f['fact_id']}｜{f['block']}｜{f['topic']}｜{f['statement']}"
             for f in batch
@@ -674,7 +677,7 @@ def reclassify_boundaries(state, caller, directory):
         problems = {}
         for attempt in range(2):
             retry = (
-                "\n【只改这些编号和问题】\n"
+                localized_text(getattr(caller, "language", "zh"), "\n【只改这些编号和问题】\n", "\n【Repair only these IDs and issues】\n", "\n【該当番号と問題だけを修正】\n")
                 + json.dumps(problems, ensure_ascii=False, sort_keys=True)
                 if problems
                 else ""
@@ -831,13 +834,20 @@ def consolidate(
     audit["selected"] = len(candidates)
     state["consolidation_last_on"][str(block)] = str(current)
     candidate_ids = {f["fact_id"] for f in candidates}
+    language = getattr(caller, "language", "zh")
     task = (
-        f"【今天】{current}\n【这次最多收起】{quota} 条\n【够老的几条】\n"
+        localized_text(
+            getattr(caller, "language", "zh"),
+            f"【今天】{current}\n【这次最多收起】{quota} 条\n【够老的几条】\n",
+            f"【Today】{current}\n【Maximum to consolidate】{quota} facts\n【Eligible older rows】\n",
+            f"【今日】{current}\n【今回まとめる上限】{quota}件\n【対象の古い行】\n",
+        )
         + "\n".join(
-            f"{f['fact_id']}｜{f['kind']}｜{v.last_mentioned(f)}｜{f['statement']}"
+            f"{f['fact_id']}｜{wire_label('kind', f['kind'], language)}｜"
+            f"{v.last_mentioned(f)}｜{f['statement']}"
             for f in candidates
         )
-        + "\n【这一栏别的行（只读）】\n"
+        + localized_text(getattr(caller, "language", "zh"), "\n【这一栏别的行（只读）】\n", "\n【Other rows in this block (read only)】\n", "\n【この欄の他の行（参照のみ）】\n")
         + "\n".join(
             f["statement"]
             for f in state["facts"]
@@ -848,7 +858,7 @@ def consolidate(
     )
     decision33 = bool(state.get("memory_timeline_version"))
     general = "consolidation" if decision33 else "consolidation_legacy"
-    system = v.prompt(general) + "\n\n" + v.prompt("consolidation_" + str(block))
+    system = v.prompt(general, language=getattr(caller, "language", "zh")) + "\n\n" + v.prompt("consolidation_" + str(block), language=getattr(caller, "language", "zh"))
     approved, problems = {}, {}
     sources_by_id = {fact["fact_id"]: fact for fact in candidates}
     diary_errors, diary_sources = set(), {}
@@ -861,10 +871,10 @@ def consolidate(
                 "consolidation",
                 system,
                 task
-                + "\n【只改这些组和问题】\n"
+                + localized_text(getattr(caller, "language", "zh"), "\n【只改这些组和问题】\n", "\n【Repair only these groups and issues】\n", "\n【該当組と問題だけを修正】\n")
                 + json.dumps(problems, ensure_ascii=False)
                 + (
-                    "\n【退回的组所用日记】\n"
+                    localized_text(getattr(caller, "language", "zh"), "\n【退回的组所用日记】\n", "\n【Diaries for returned groups】\n", "\n【差し戻した組の日記】\n")
                     + json.dumps(
                         [
                             dict(sources=key, **row)
@@ -1004,7 +1014,10 @@ def consolidate(
                 diary_errors.add(key)
                 if attempt == 0:
                     diary_sources[key] = items[key][0]
-                problems[i] = ["这一句和日记对不上：" + record["reason"]]
+                problems[i] = [localized_text(
+                    getattr(caller, "language", "zh"), "这一句和日记对不上：",
+                    "This summary disagrees with the diary: ", "この一文は日記と一致しない：",
+                ) + record["reason"]]
                 continue
             used = {s for g in approved.values() for s in g["sources"]}
             if used.intersection(key) or len(used) + len(key) > quota:

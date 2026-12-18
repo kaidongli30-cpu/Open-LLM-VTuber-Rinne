@@ -27,12 +27,17 @@ from typing import Any, Callable, Iterator
 
 from loguru import logger
 
+from .memory_wire import wire_label
 from ..config_manager.daily_child_event import DailyChildEventGenerationConfig
 from ..data_paths import (
     config_path as default_config_path,
     resolve_character_history_root,
 )
-from ..reply_language import localize_written_prompt, memory_name_rule, reply_language_from_conf
+from ..prompt_locale import format_memory_date, localized_prompt_path, parse_memory_date
+from .child_event_card import (
+    card_field_pattern, card_field_value, card_label, card_type, parse_card_type,
+)
+from ..reply_language import reply_language_from_conf
 from .daily_child_event_providers import (
     DailyChildEventGenerationResult,
     _try_unload_ollama,
@@ -83,12 +88,10 @@ MEMORY_FIELDS = (
     *CHECK_FIELDS,
 )
 DISCARDED_FIELDS = ("detail", "decision", "target_title", "reason")
-_EDITABLE_EVENT_TYPE = re.compile(r"^记忆类型：(事件|瞬间)\s*$", re.MULTILINE)
-_EDITABLE_EVENT_NAME = re.compile(r"^事件名称：(.+?)\s*$", re.MULTILINE)
-_EDITABLE_EVENT_TIME = re.compile(
-    r"^时间：(20\d{2}年\d{1,2}月\d{1,2}日)\s*$", re.MULTILINE
-)
-_EDITABLE_EVENT_SOURCE = re.compile(r"^日记：(.+?)\s*$", re.MULTILINE)
+_EDITABLE_EVENT_TYPE = card_field_pattern("type")
+_EDITABLE_EVENT_NAME = card_field_pattern("title")
+_EDITABLE_EVENT_TIME = card_field_pattern("time")
+_EDITABLE_EVENT_SOURCE = card_field_pattern("diary")
 
 
 class ChildEventError(RuntimeError):
@@ -147,11 +150,11 @@ def _string_schema(*, enum: list[str] | None = None) -> dict[str, Any]:
 
 
 def event_json_schema(
-    memory_day: str, *, min_memories: int = 1, max_memories: int = 5
+    memory_day: str, *, min_memories: int = 1, max_memories: int = 5, language='zh'
 ) -> dict[str, Any]:
     memory_properties = {
         field: _string_schema(
-            enum=["\u4e8b\u4ef6", "\u77ac\u95f4"] if field == "type" else None
+            enum=[wire_label("type", value, language) for value in ("事件", "瞬间")] if field == "type" else None
         )
         for field in MEMORY_FIELDS
     }
@@ -230,22 +233,10 @@ def _append_log(path: Path, message: str) -> None:
 
 
 def _load_prompts(memory_day: str, diary_text: str, language="zh") -> tuple[str, str]:
-    system = SYSTEM_PROMPT_PATH.read_text(encoding="utf-8")
-    task = TASK_PROMPT_PATH.read_text(encoding="utf-8")
-    task = localize_written_prompt(task, language, add_rule=False, scale_prose=True)
+    system = localized_prompt_path(SYSTEM_PROMPT_PATH, language).read_text(encoding="utf-8")
+    task = localized_prompt_path(TASK_PROMPT_PATH, language).read_text(encoding="utf-8")
     task = task.replace("{MEMORY_DAY}", memory_day).replace("{DIARY_TEXT}", diary_text)
     return system, task
-
-
-def localize_event_prompt(system, language):
-    system = localize_written_prompt(system, language)
-    if language == "zh":
-        return system
-    return system + memory_name_rule(language) + (
-        "\n正文使用自然的目标语言，引用与依据原文照抄。"
-        "type 必须逐字写「事件」或「瞬间」，不得翻译。"
-        "decision 仍用定义中的英文枚举值。引用保留原格式的中文引号「」。\n"
-    )
 
 
 def generate_with_ollama(
@@ -285,11 +276,45 @@ def _require_nonempty_string(value: Any, label: str) -> str:
     return value.strip()
 
 
+def _v23_japanese_review(normalized, memory_day, history, language, generate, run_dir):
+    from .japanese_output import (
+        background_source, event_characters, japanese_feedback, retained_japanese_characters,
+        source_characters,
+    )
+
+    if language != "ja":
+        return normalized
+    with background_source(source_characters(history, (memory_day,), language)):
+        def marks(result):
+            return "".join(sorted(set("".join(event_characters(language, row) for row in result["memories"]))))
+
+        before = marks(normalized)
+        if not before:
+            return normalized
+        _append_log(run_dir / "run.log", f"RETRY japanese_characters:{before}")
+        try:
+            reply = generate(japanese_feedback(before), run_dir / "japanese-retry")
+            repaired = validate_model_response(
+                reply.text, memory_day, language=language, allow_json_object_echo=True,
+            )
+            if len(repaired["memories"]) == len(normalized["memories"]):
+                normalized = repaired
+            else:
+                _append_log(run_dir / "run.log", "RETRY kept original event count")
+        except (ValueError, RuntimeError) as exc:
+            _append_log(run_dir / "run.log", f"RETRY kept original: {type(exc).__name__}")
+        remaining = marks(normalized)
+        retained_japanese_characters("events/v23", remaining)
+        if remaining:
+            _append_log(run_dir / "run.log", f"RETRY japanese_characters_retained:{remaining}")
+        return normalized
+
+
 def validate_model_response(
     text: str, memory_day: str, *, min_memories: int = 1, max_memories: int = 5,
-    language="zh",
+    language="zh", allow_json_object_echo: bool = False,
 ) -> dict[str, Any]:
-    """Parse JSON without heuristic repairs and validate every published field."""
+    """Parse JSON and validate every published field."""
 
     try:
         raw = json.loads(text)
@@ -299,6 +324,9 @@ def validate_model_response(
         ) from exc
     if not isinstance(raw, dict):
         raise ValidationError("root_must_be_object")
+    if allow_json_object_echo and raw.get("type") == "json_object":
+        # The provider may echo the requested response format at the root.
+        del raw["type"]
     _require_exact_fields(
         raw,
         ("memory_day", "day_richness", "memories", "merged_or_discarded"),
@@ -324,8 +352,7 @@ def validate_model_response(
             field: _require_nonempty_string(item[field], f"memory_{index}.{field}")
             for field in MEMORY_FIELDS
         }
-        if language == "ja" and normalized["type"] == "瞬間":
-            normalized["type"] = "瞬间"
+        normalized["type"] = wire_label("type", normalized["type"], language, decode=True)
         if normalized["type"] not in {"\u4e8b\u4ef6", "\u77ac\u95f4"}:
             raise ValidationError(f"memory_{index}.type_invalid")
         normalized_memories.append(normalized)
@@ -374,7 +401,7 @@ def _safe_title(title: str) -> str:
 SCENE_LABEL = "景："
 
 
-def scene_line(item: dict[str, Any]) -> str:
+def scene_line(item: dict[str, Any], language="zh") -> str:
     """The card's scene line for one event, or "" when the event has no scene words.
 
     Only v25 events carry ``scene_places`` and ``scene_things`` (words copied from the day's
@@ -383,6 +410,15 @@ def scene_line(item: dict[str, Any]) -> str:
     ``景：<东西>``, neither gives no line at all. A place word that already starts with 在
     does not get a second one.
     """
+
+    if language != "zh":
+        parts = [
+            ", ".join(item.get(field) or []) if language == "en" else "、".join(item.get(field) or [])
+            for field in ("scene_places", "scene_things")
+            if item.get(field)
+        ]
+        separator = "; " if language == "en" else "；"
+        return card_label("scene", language) + separator.join(parts) if parts else ""
 
     places = [str(word).removeprefix("在") for word in item.get("scene_places") or []]
     places = [word for word in places if word]
@@ -399,21 +435,21 @@ def _render_event(
     memory_day: str,
     item: dict[str, Any],
     diary_path: Path,
+    language="zh",
 ) -> str:
-    label_date = date.fromisoformat(memory_day)
-    date_label = f"{label_date.year}年{label_date.month}月{label_date.day}日"
-    scene = scene_line(item)
+    date_label = format_memory_date(date.fromisoformat(memory_day), language, with_year=True)
+    scene = scene_line(item, language)
     return "\n".join(
         [
-            f"记忆类型：{item['type']}",
-            f"事件名称：{item['title']}",
-            f"时间：{date_label}",
+            card_label("type", language) + card_type(item["type"], language),
+            card_label("title", language) + item["title"],
+            card_label("time", language) + date_label,
             *([scene] if scene else []),
             "",
             item["description"],
             "",
-            "来源：",
-            f"日记：{diary_path}",
+            card_label("source", language),
+            card_label("diary", language) + str(diary_path),
             "",
         ]
     )
@@ -509,7 +545,6 @@ def _validate_manual_event_files(
         raise ValidationError(f"manual_event_unexpected_entries:{unexpected}")
     event_files = sorted(event_dir.glob("*.txt"), key=lambda item: item.name)
     label_date = date.fromisoformat(memory_day)
-    expected_time = f"{label_date.year}年{label_date.month}月{label_date.day}日"
     expected_diary = diary_path.resolve()
     seen_titles: set[str] = set()
     for path in event_files:
@@ -528,11 +563,13 @@ def _validate_manual_event_files(
             for match in (type_match, name_match, time_match, source_match)
         ):
             raise ValidationError(f"manual_event_fields_invalid:{path.name}")
+        if parse_card_type(type_match.group(1).strip()) is None:
+            raise ValidationError(f"manual_event_fields_invalid:{path.name}")
         title = name_match.group(1).strip()
         if not title or title in seen_titles:
             raise ValidationError(f"manual_event_title_invalid:{path.name}")
         seen_titles.add(title)
-        if time_match.group(1) != expected_time:
+        if parse_memory_date(time_match.group(1)) != label_date:
             raise ValidationError(f"manual_event_time_invalid:{path.name}")
         try:
             source_diary = Path(source_match.group(1).strip()).resolve()
@@ -541,15 +578,14 @@ def _validate_manual_event_files(
         if source_diary != expected_diary:
             raise ValidationError(f"manual_event_source_mismatch:{path.name}")
         paragraphs = [part.strip() for part in re.split(r"\n\s*\n", content)]
-        if len(paragraphs) < 3 or not paragraphs[1] or paragraphs[1].startswith("来源："):
+        if len(paragraphs) < 3 or not paragraphs[1] or card_field_value(paragraphs[1], "source") is not None:
             raise ValidationError(f"manual_event_summary_missing:{path.name}")
         # The scene line (v25 cards) is optional: at most one, in the header paragraph, not empty.
         scene_lines = [
-            line for line in paragraphs[0].splitlines() if line.startswith(SCENE_LABEL)
+            value for line in paragraphs[0].splitlines()
+            if (value := card_field_value(line, "scene")) is not None
         ]
-        if len(scene_lines) > 1 or any(
-            not line[len(SCENE_LABEL) :].strip() for line in scene_lines
-        ):
+        if len(scene_lines) > 1 or any(not value for value in scene_lines):
             raise ValidationError(f"manual_event_scene_invalid:{path.name}")
     return event_files
 
@@ -619,6 +655,8 @@ def _stage_publication(
     normalized: dict[str, Any],
     elapsed_seconds: float,
     generation_metadata: dict[str, Any] | None = None,
+    *,
+    language="zh",
 ) -> dict[str, Any]:
     event_dir = staging / EVENT_DIRECTORY_NAME
     event_dir.mkdir(parents=True, exist_ok=False)
@@ -632,7 +670,7 @@ def _stage_publication(
             raise ValidationError(f"event_filename_collision:{filename}")
         seen_names.add(filename)
         path = event_dir / filename
-        _write_text(path, _render_event(memory_day, item, diary_path))
+        _write_text(path, _render_event(memory_day, item, diary_path, language))
         event_files.append({"name": filename, "sha256": sha256_file(path)})
         child_ids.append(f"{memory_day}_{index}")
     review_path = staging / f"审阅_{memory_day}.md"
@@ -667,8 +705,12 @@ def _stage_publication(
         "temperature": metadata.get("temperature"),
         "max_output_tokens": metadata.get("max_output_tokens"),
         "prompt_version": PROMPT_VERSION,
-        "system_prompt_sha256": sha256_file(SYSTEM_PROMPT_PATH),
-        "task_prompt_sha256": sha256_file(TASK_PROMPT_PATH),
+        "system_prompt_sha256": sha256_file(
+            localized_prompt_path(SYSTEM_PROMPT_PATH, language)
+        ),
+        "task_prompt_sha256": sha256_file(
+            localized_prompt_path(TASK_PROMPT_PATH, language)
+        ),
         "diary_sha256": sha256_file(diary_path),
         "event_count": len(event_files),
         "child_ids": child_ids,
@@ -1009,10 +1051,7 @@ def run_daily_child_event(
             f"memory_day={memory_day} llm_provider={settings.llm_provider} "
             f"model={settings.model}",
         )
-        diary_text = diary_path.read_text(encoding="utf-8")
         language = reply_language_from_conf(config_path)
-        system_prompt, task_prompt = _load_prompts(memory_day, diary_text, language)
-        system_prompt = localize_event_prompt(system_prompt, language)
         started = time.monotonic()
         try:
             if settings.prompt_version == "v24":
@@ -1050,6 +1089,7 @@ def run_daily_child_event(
                         writer_settings(settings, config_path),
                         generator,
                         fields_first=settings.fields_first,
+                        language=language,
                     )
                     if target.exists():
                         raise PublicationConflict("date_appeared_during_run")
@@ -1071,28 +1111,34 @@ def run_daily_child_event(
                     "target": str(target),
                     "run_dir": str(run_dir),
                 }
+            diary_text = diary_path.read_text(encoding="utf-8")
+            system_prompt, task_prompt = _load_prompts(memory_day, diary_text, language)
             if generator is None:
                 from .child_event_v24 import writer_settings
 
                 settings = writer_settings(settings, config_path)
-                generation_result = generate_with_provider(
-                    memory_day,
-                    system_prompt,
-                    task_prompt,
-                    run_dir,
-                    settings,
-                    event_json_schema(memory_day),
+
+            def generate(feedback, directory):
+                directory.mkdir(parents=True, exist_ok=True)
+                task = task_prompt + ("\n\n" + feedback if feedback else "")
+                if generator is not None:
+                    return _coerce_generation_result(generator(memory_day, system_prompt, task, directory))
+                return generate_with_provider(
+                    memory_day, system_prompt, task, directory, settings,
+                    event_json_schema(memory_day, language=language),
                     **({"think": settings.think} if settings.llm_provider != "ollama_llm" else {}),
                 )
-            else:
-                generation_result = _coerce_generation_result(
-                    generator(memory_day, system_prompt, task_prompt, run_dir)
-                )
+
+            generation_result = generate("", run_dir)
             response_text = generation_result.text
             elapsed = time.monotonic() - started
             if not (run_dir / "response.txt").exists():
                 _write_text(run_dir / "response.txt", response_text)
-            normalized = validate_model_response(response_text, memory_day, language=language)
+            normalized = validate_model_response(
+                response_text, memory_day, language=language,
+                allow_json_object_echo=language in {"en", "ja"},
+            )
+            normalized = _v23_japanese_review(normalized, memory_day, history, language, generate, run_dir)
             _write_json(run_dir / "normalized_result.json", normalized)
             staging = worker_staging_path(events_root, memory_day, publication_gate)
             staging.mkdir(parents=True, exist_ok=False)
@@ -1104,6 +1150,7 @@ def run_daily_child_event(
                     normalized,
                     elapsed,
                     generation_result.metadata,
+                    language=language,
                 )
                 events_root.mkdir(parents=True, exist_ok=True)
                 if target.exists():

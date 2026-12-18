@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import re
 import tempfile
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -23,12 +22,17 @@ from src.open_llm_vtuber.memory.memory_llm_fallback import (
     may_send_request,
     resolve_memory_llm,
 )
+from src.open_llm_vtuber.prompt_locale import (
+    localized_text,
+)
 from src.open_llm_vtuber.data_paths import character_history_root
 from src.open_llm_vtuber.reply_language import (
-    localize_messages,
     reply_language_from_conf,
 )
 from src.open_llm_vtuber.memory.diary_review import diary_approval_status
+from src.open_llm_vtuber.memory.japanese_output import (
+    introduced_characters, japanese_feedback, retained_japanese_characters, source_characters,
+)
 from src.open_llm_vtuber.memory.openai_compatible_stream import (
     request_chat_completion_text,
 )
@@ -44,6 +48,11 @@ from src.open_llm_vtuber.memory.periodic_summary_quality import (
 )
 from src.open_llm_vtuber.memory.periodic_theme_pipeline import (
     build_candidate_prompt,
+    periodic_document_header,
+    periodic_prompt,
+    periodic_range_label,
+    periodic_source_heading,
+    DATED_THEME_HEADING,
     build_continuity_auditor_prompt,
     build_reviewer_prompt,
     choose_reviewed_theme_cards,
@@ -58,9 +67,6 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 HISTORY_ROOT = (PROJECT_ROOT / character_history_root("rinne_01")).resolve()
 DIARY_DIR = HISTORY_ROOT / "diaries"
 WEEKLY_DIR = HISTORY_ROOT / "weekly"
-_DATED_PROSE_HEADING = re.compile(
-    r"^\s*【[^】\n]*[｜|][^】\n]*\d{1,2}月\d{1,2}日[^】\n]*】\s*$", re.MULTILINE
-)
 
 WEEKLY_SYSTEM_PROMPT = """你是园神凛祢（Sonogami Rinne），正在整理自己和用户共同度过的一周。
 
@@ -137,6 +143,23 @@ WEEKLY_REVIEWER_PROMPT = build_reviewer_prompt(
     period_end_label="周末",
 )
 WEEKLY_CONTINUITY_AUDITOR_PROMPT = build_continuity_auditor_prompt()
+
+
+def _text(zh: str, en: str, ja: str) -> str:
+    return localized_text(reply_language_from_conf(), zh, en, ja)
+
+
+def _system_prompt(name: str, chinese: str) -> str:
+    language = reply_language_from_conf()
+    scope = (
+        _text("", "cover at least two different dates in one week", "週内の異なる二日以上にわたり")
+        if name == "periodic_candidate"
+        else _text("", "on at least two different dates", "少なくとも異なる二日以上に現れ")
+    )
+    return periodic_prompt(
+        name, chinese, language, kind=_text("", "weekly memory", "週の記録"),
+        scope=scope, interval=_text("", "this week", "今週"), end=_text("", "end of the week", "週末"),
+    )
 
 
 @dataclass(frozen=True)
@@ -225,7 +248,7 @@ def _request_weekly_text(messages: list[dict[str, str]], temperature: float) -> 
     remember_key(settings.api_key)
     payload = {
         "model": settings.model,
-        "messages": localize_messages(messages, reply_language_from_conf()),
+        "messages": messages,
         "max_tokens": memory_config.WEEKLY_MAX_TOKENS,
         "temperature": temperature,
         "stream": True,
@@ -261,12 +284,16 @@ def call_weekly_llm(
         "candidate",
         _request_weekly_text,
         [
-            {"role": "system", "content": WEEKLY_CANDIDATE_PROMPT},
+            {"role": "system", "content": _system_prompt("periodic_candidate", WEEKLY_CANDIDATE_PROMPT)},
             {
                 "role": "user",
                 "content": (
-                    f"请提取{period_label}这一周的候选主题。"
-                    f"以下是实际存在的每日记：\n\n{source_text}"
+                    _text(
+                        f"请提取{period_label}这一周的候选主题。"
+                    f"以下是实际存在的每日记：\n\n{source_text}",
+                        f'Extract candidate topics for the week of {period_label}. Here are the available daily diaries:\n\n{source_text}',
+                        f'{period_label}の週の候補テーマを抽出してください。実際にある日記は次のとおりです。\n\n{source_text}',
+                    )
                 ),
             },
         ],
@@ -279,14 +306,18 @@ def call_weekly_llm(
             "candidate",
             _request_weekly_text,
             [
-                {"role": "system", "content": WEEKLY_CANDIDATE_PROMPT},
+                {"role": "system", "content": _system_prompt("periodic_candidate", WEEKLY_CANDIDATE_PROMPT)},
                 {
                     "role": "user",
                     "content": (
-                        f"请重新提取{period_label}这一周的候选主题。"
+                        _text(
+                            f"请重新提取{period_label}这一周的候选主题。"
                         "上一轮没有留下完整正文；这次仍要找全真实候选，但每个字段"
                         "只写判断所需的最小证据链，不复述日记，不输出内部索引或说明。"
-                        f"以下是实际存在的每日记：\n\n{source_text}"
+                        f"以下是实际存在的每日记：\n\n{source_text}",
+                            f'Extract the candidate topics for the week of {period_label} again. The previous attempt left no complete body. Still find all genuine candidates, but keep each field to the minimum evidence needed to judge it. Do not retell the diaries or output internal indexes or explanations. Here are the available daily diaries:\n\n{source_text}',
+                            f'{period_label}の週の候補テーマを抽出し直してください。前回は完全な本文がありませんでした。今回も実際の候補をすべて拾い、各欄は判断に必要な最小限の証拠だけにしてください。日記の再述、内部索引、説明は不要です。実際にある日記は次のとおりです。\n\n{source_text}',
+                        )
                     ),
                 },
             ],
@@ -302,14 +333,18 @@ def call_weekly_llm(
             "candidate",
             _request_weekly_text,
             [
-                {"role": "system", "content": WEEKLY_CANDIDATE_PROMPT},
+                {"role": "system", "content": _system_prompt("periodic_candidate", WEEKLY_CANDIDATE_PROMPT)},
                 {
                     "role": "user",
                     "content": (
-                        f"请重新审查{period_label}这一周。上一轮判断没有连续主题。"
+                        _text(
+                            f"请重新审查{period_label}这一周。上一轮判断没有连续主题。"
                         "请先按日记日期建立重复对象索引，特别检查项目、选课方案、"
                         "文章、行程、持续问题和身体状态，再提取候选。"
-                        f"以下是实际存在的每日记：\n\n{source_text}"
+                        f"以下是实际存在的每日记：\n\n{source_text}",
+                            f'Recheck the week of {period_label}. The previous attempt judged that no topics continued across days. First index recurring subjects by diary date, especially projects, course enrollment plans, articles, itineraries, ongoing problems, and physical conditions. Then extract the candidates. Here are the available daily diaries:\n\n{source_text}',
+                            f'{period_label}の週を再確認してください。前回は連続するテーマなしと判断されました。日記の日付ごとに繰り返し現れる対象の索引を作り、特にプロジェクト、履修案、記事、日程、継続する問題、身体状態を確認してから候補を抽出してください。実際にある日記は次のとおりです。\n\n{source_text}',
+                        )
                     ),
                 },
             ],
@@ -326,12 +361,16 @@ def call_weekly_llm(
             "continuity",
             _request_weekly_text,
             [
-                {"role": "system", "content": WEEKLY_CONTINUITY_AUDITOR_PROMPT},
+                {"role": "system", "content": _system_prompt("periodic_continuity", WEEKLY_CONTINUITY_AUDITOR_PROMPT)},
                 {
                     "role": "user",
                     "content": (
-                        f"请逐条判断{period_label}的候选主题。{audit_feedback}\n\n"
-                        f"【候选主题】\n{candidate}"
+                        _text(
+                            f"请逐条判断{period_label}的候选主题。{audit_feedback}\n\n"
+                        f"【候选主题】\n{candidate}",
+                            f'Judge each candidate topic for {period_label}. {audit_feedback}\n\n【Candidate topics】\n{candidate}',
+                            f'{period_label}の候補テーマを一件ずつ判断してください。{audit_feedback}\n\n【候補テーマ】\n{candidate}',
+                        )
                     ),
                 },
             ],
@@ -350,7 +389,9 @@ def call_weekly_llm(
             if attempt == 0:
                 print(f"  [重试] 周记连续性裁判格式错误：{exc}")
                 audit_feedback = (
-                    f"上一版判断格式错误：{exc}。请重新逐条判断，不能漏掉任何候选。"
+                    _text(f"上一版判断格式错误：{exc}。请重新逐条判断，不能漏掉任何候选。",
+                          f"The previous decisions had a format error: {exc}. Judge the candidates again one by one without missing any.",
+                          f"前回の判断に形式エラーがありました：{exc}。候補を漏らさず、一件ずつ判定し直してください。")
                 )
                 continue
             print(f"  [错误] 周记连续性裁判两次无法解析：{exc}")
@@ -370,12 +411,16 @@ def call_weekly_llm(
             "review",
             _request_weekly_text,
             [
-                {"role": "system", "content": WEEKLY_REVIEWER_PROMPT},
+                {"role": "system", "content": _system_prompt("periodic_reviewer", WEEKLY_REVIEWER_PROMPT)},
                 {
                     "role": "user",
                     "content": (
-                        f"请审稿{period_label}的候选主题。{reviewer_feedback}\n\n"
-                        f"【候选主题】\n{candidate}"
+                        _text(
+                            f"请审稿{period_label}的候选主题。{reviewer_feedback}\n\n"
+                        f"【候选主题】\n{candidate}",
+                            f'Review the candidate topics for {period_label}. {reviewer_feedback}\n\n【Candidate topics】\n{candidate}',
+                            f'{period_label}の候補テーマを審査してください。{reviewer_feedback}\n\n【候補テーマ】\n{candidate}',
+                        )
                     ),
                 },
             ],
@@ -394,7 +439,9 @@ def call_weekly_llm(
             if attempt == 0:
                 print(f"  [重试] 周记审稿结果格式错误：{exc}")
                 reviewer_feedback = (
-                    f"上一版审稿结果格式错误：{exc}。请重新审稿并严格输出完整标签。"
+                    _text(f"上一版审稿结果格式错误：{exc}。请重新审稿并严格输出完整标签。",
+                          f"The previous review had a format error: {exc}. Review again and output the complete tags exactly.",
+                          f"前回の審査結果に形式エラーがありました：{exc}。審査し直し、完全なタグを厳密に出力してください。")
                 )
                 continue
             print(f"  [警告] 周记审稿结果两次无法解析：{exc}")
@@ -430,7 +477,7 @@ def call_weekly_llm(
     record_step("revision", raw_repair, "invalid_body")
 
     # Recognizable prose can fail whole-body checks without providing new cards.
-    salvage_source = reviewed if _DATED_PROSE_HEADING.search(repaired) else repaired
+    salvage_source = reviewed if DATED_THEME_HEADING.search(repaired) else repaired
     salvaged = salvage_reviewed_theme_cards(
         salvage_source, candidate_text=candidate, memory_kind="周记"
     )
@@ -458,13 +505,17 @@ def call_weekly_revision(
         "revision",
         _request_weekly_text,
         [
-            {"role": "system", "content": WEEKLY_REVISION_PROMPT},
+            {"role": "system", "content": _system_prompt("weekly_revision", WEEKLY_REVISION_PROMPT)},
             {
                 "role": "user",
                 "content": (
-                    f"请重写{period_label}这一周的周记草稿。\n"
+                    _text(
+                        f"请重写{period_label}这一周的周记草稿。\n"
                     f"未通过验收的原因：{revision_feedback}\n\n"
-                    f"【待编辑草稿】\n{draft}"
+                    f"【待编辑草稿】\n{draft}",
+                        f'Rewrite the weekly memory draft for {period_label}.\nReason it failed review: {revision_feedback}\n\n【Draft to edit】\n{draft}',
+                        f'{period_label}の週の記録の草稿を書き直してください。\n審査に通らなかった理由：{revision_feedback}\n\n【編集する草稿】\n{draft}',
+                    )
                 ),
             },
         ],
@@ -473,8 +524,9 @@ def call_weekly_revision(
 
 
 def _format_sources(sources: list[tuple[date, str]]) -> str:
+    language = reply_language_from_conf()
     return "\n\n".join(
-        f"【{day.isoformat()}的日记】\n{content}" for day, content in sources
+        f"{periodic_source_heading(day, language)}\n{content}" for day, content in sources
     )
 
 
@@ -485,6 +537,14 @@ def _build_document(
     missing_dates: tuple[date, ...],
     body: str,
 ) -> str:
+    language = reply_language_from_conf()
+    if language != "zh":
+        header = periodic_document_header(
+            period_start, period_end, len(sources), missing_dates,
+            datetime.now().astimezone().isoformat(timespec="seconds"),
+            weekly=True, language=language,
+        )
+        return "\n".join(header) + "\n\n" + body.strip() + "\n"
     missing_label = (
         "、".join(day.isoformat() for day in missing_dates) if missing_dates else "无"
     )
@@ -574,7 +634,7 @@ def _generate_week(
         f"\n正在生成周记 {period_start.isoformat()} 至 {period_end.isoformat()}，"
         f"读取{len(sources)}篇日记，缺失{len(missing_dates)}篇……"
     )
-    period_label = f"{period_start.isoformat()}至{period_end.isoformat()}"
+    period_label = periodic_range_label(period_start, period_end, reply_language_from_conf())
     source_text = _format_sources(sources)
     builtin = llm_caller is call_weekly_llm
     if builtin:
@@ -606,11 +666,20 @@ def _generate_week(
         # The built-in pipeline already length-checks unstructured model prose.
         enforce_length=not builtin,
     )
+    language = reply_language_from_conf()
+    allowed = source_characters(HISTORY_ROOT, (stamp for stamp, _ in sources), language)
+    japanese_issue = introduced_characters(language, (body,), allowed=allowed)
+    original = body if review.passed else ""
+    if japanese_issue:
+        record_step("draft_validation", body, "japanese_characters:" + japanese_issue, origin="program")
     if not builtin:
         record_step("draft", raw_draft, None if review.passed else "invalid_body")
     elif not review.passed:
         record_step("draft_validation", body, "invalid_body", origin="program")
-    if not review.passed:
+    if not review.passed or japanese_issue:
+        feedback = review.retry_feedback() if not review.passed else ""
+        if japanese_issue:
+            feedback = (feedback + "\n" + japanese_feedback(japanese_issue)).strip()
         print(f"  [重写] 周记结构未通过验收：{review.retry_feedback()}")
         if revision_caller is None:
             revision_caller = (
@@ -620,7 +689,7 @@ def _generate_week(
                     source_text, period, feedback
                 )
             )
-        raw_revision = revision_caller(body, period_label, review.retry_feedback())
+        raw_revision = revision_caller(body, period_label, feedback)
         body = raw_revision.strip()
         review = review_periodic_summary(
             body,
@@ -628,6 +697,9 @@ def _generate_week(
             source_count=len(sources),
         )
         record_step("revision", raw_revision, None if review.passed else "invalid_body")
+        if not review.passed and original:
+            body = original
+            review = review_periodic_summary(body, memory_kind="周记", source_count=len(sources), enforce_length=not builtin)
     if not review.passed:
         return WeeklyGenerationResult(
             "failed",
@@ -639,6 +711,10 @@ def _generate_week(
             error=f"模型两次输出均未通过结构验收：{review.retry_feedback()}",
         )
 
+    remaining_japanese = introduced_characters(language, (body,), allowed=allowed)
+    if remaining_japanese:
+        retained_japanese_characters("weekly", remaining_japanese)
+        record_step("japanese_characters_retained", body, remaining_japanese, origin="program")
     document = _build_document(period_start, period_end, sources, missing_dates, body)
     try:
         created = _save_without_overwrite(output_path, document)

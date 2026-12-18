@@ -3,19 +3,21 @@
 import json
 import re
 
+from .memory_wire import diary_fields
+
 FENCE = re.compile(r"\A```(?:json)?[ \t]*\r?\n(.*?)\r?\n```[ \t]*\Z", re.I | re.S)
 KEYS = ("原句", "改成", "错在哪", "依据")
 MESSAGE_ID = re.compile(r"M[0-9]{3,}\Z")
 
 
-def parse_edits(body):
+def parse_edits(body, language='zh'):
     if not isinstance(body, str):
         raise ValueError("Missing text response")
     cleaned = body.strip()
     wrapper = FENCE.fullmatch(cleaned)
     if wrapper:
         cleaned = wrapper[1]
-    obj = json.loads(cleaned)
+    obj = diary_fields(json.loads(cleaned), language, decode=True)
     if not isinstance(obj, dict) or not isinstance(obj.get("问题"), list):
         raise ValueError("Missing problem array")
     return obj["问题"]

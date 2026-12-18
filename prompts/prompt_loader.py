@@ -1,6 +1,11 @@
 import os
+from pathlib import Path
+
 import chardet
 from loguru import logger
+
+from src.open_llm_vtuber.prompt_locale import localized_prompt_path
+from src.open_llm_vtuber.reply_language import apply_reply_language, normalize_reply_language
 
 current_dir = os.path.dirname(os.path.abspath(__file__))
 
@@ -64,9 +69,22 @@ def load_persona(persona_name: str) -> str:
         raise
 
 
-def load_util(util_name: str) -> str:
+def localize_persona(prompt: str, language: object) -> str:
+    """Use complete translations for the two shipped public persona texts."""
+    language = normalize_reply_language(language)
+    if language == "zh":
+        return prompt
+    for name in ("rinne_public", "rinne_public_default"):
+        source = Path(PERSONA_PROMPT_DIR) / f"{name}.txt"
+        localized = localized_prompt_path(source, language)
+        if localized != source and prompt.rstrip("\n") == _load_file_content(source).rstrip("\n"):
+            return _load_file_content(localized)
+    return apply_reply_language(prompt, language)
+
+
+def load_util(util_name: str, language: object = "zh") -> str:
     """Load the content of a specific utility prompt file."""
-    util_file_path = os.path.join(UTIL_PROMPT_DIR, f"{util_name}.txt")
+    util_file_path = localized_prompt_path(Path(UTIL_PROMPT_DIR) / f"{util_name}.txt", language)
     try:
         return _load_file_content(util_file_path)
     except Exception as e:

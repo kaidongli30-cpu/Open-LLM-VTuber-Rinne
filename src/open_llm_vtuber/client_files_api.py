@@ -32,6 +32,14 @@ from . import file_library
 from .data_paths import resolve_character_history_root
 from .memory import daily_child_events as child_events
 from .memory import recent_diary_compaction as compaction
+from .memory.child_event_card import (
+    LABELS,
+    card_field_pattern,
+    card_label,
+    card_label_prefixes,
+    card_type,
+    parse_card_type,
+)
 from .memory.layer2_context import (
     CURRENT_CONTEXT_NAME,
     LAYER2_DIRECTORY_NAME,
@@ -42,6 +50,7 @@ from .memory.mandatory_response_rules import (
     MAX_MANDATORY_RESPONSE_RULES_BYTES,
     load_mandatory_response_rules,
 )
+from .reply_language import prose_character_limit
 from .settings_api import local_refusal_reason, log_settings_refusal
 from .utils.recycle_bin import RecycleBinError, send_to_recycle_bin
 
@@ -70,7 +79,8 @@ MAX_LIBRARY_NAME_CHARS = 120
 _DAY = re.compile(r"^20\d{2}-\d{2}-\d{2}$")
 _DIARY_NAME = re.compile(r"^diary_(20\d{2}-\d{2}-\d{2})\.txt$")
 _EVENT_FIELD_LINE = re.compile(
-    r"^(记忆类型|事件名称|时间|景|日记|来源)：", re.MULTILINE
+    r"^(?:" + "|".join(re.escape(prefix) for field in LABELS for prefix in card_label_prefixes(field)) + r")",
+    re.MULTILINE,
 )
 _BAD_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 _RESERVED_NAMES = {
@@ -313,6 +323,7 @@ class EventText:
     # The "景：" line of a v25 card (the text after the label); None for a card without one.
     # The client has no edit box for it: an edit of the title, type or description keeps it.
     scene: str | None = None
+    language: str = "zh"
 
 
 def parse_event_text(text: str) -> EventText:
@@ -320,37 +331,48 @@ def parse_event_text(text: str) -> EventText:
     paragraphs = [part.strip() for part in re.split(r"\n\s*\n", content)]
     header = paragraphs[0] if paragraphs else ""
 
-    def field(name: str, source: str) -> str:
-        match = re.search(rf"^{name}：(.+?)\s*$", source, re.MULTILINE)
-        return match.group(1).strip() if match else ""
+    def field(name: str) -> str | None:
+        match = card_field_pattern(name).search(header)
+        return match.group(1).strip() if match else None
 
-    scene_match = re.search(r"^景：(.*)$", header, re.MULTILINE)
+    type_match = card_field_pattern("type").search(header)
+    language = next(
+        (
+            language for language in ("en", "ja")
+            if type_match and type_match[0].startswith(card_label_prefixes("type", language))
+        ),
+        "zh",
+    )
+    kind = field("type") or ""
 
     description: list[str] = []
     source_index = len(paragraphs)
     for index, part in enumerate(paragraphs[1:], start=1):
-        if part.startswith("来源："):
+        if card_field_pattern("source").match(part):
             source_index = index
             break
         description.append(part)
     return EventText(
-        type=field("记忆类型", header),
-        title=field("事件名称", header),
-        time=field("时间", header),
+        type=parse_card_type(kind) or kind,
+        title=field("title") or "",
+        time=field("time") or "",
         description="\n".join(description),
         source="\n\n".join(paragraphs[source_index:]),
-        scene=scene_match.group(1).strip() if scene_match else None,
+        scene=field("scene"),
+        language=language,
     )
 
 
 def render_event_text(event: EventText) -> str:
+    language = event.language
+    kind = card_type(event.type, language) if event.type in EVENT_TYPES else event.type
     return "\n".join(
         [
-            f"记忆类型：{event.type}",
-            f"事件名称：{event.title}",
-            f"时间：{event.time}",
+            card_label("type", language) + kind,
+            card_label("title", language) + event.title,
+            card_label("time", language) + event.time,
             # Only a card that has a scene gets the line, and never an empty one.
-            *([f"景：{event.scene}"] if event.scene else []),
+            *([card_label("scene", language) + event.scene] if event.scene else []),
             "",
             event.description,
             "",
@@ -642,7 +664,13 @@ class ClientFilesAPI:
         except UnicodeError:
             return {**base, "state": "invalid", "sha256": _sha256_bytes(raw)}
         lines = text.splitlines()
-        header_ok = bool(lines) and lines[0].strip() == f"【近期记忆｜{day}】"
+        header_ok = bool(lines) and compaction.is_recent_diary_summary_heading(lines[0], day)
+        if header_ok:
+            language = next((lang for lang in ("en", "ja")
+                             if lines[0].strip() == compaction.recent_diary_summary_heading(day, lang)), "zh")
+            if language != "zh":
+                base["language"] = language
+                base["limits"]["max_item_chars"] = prose_character_limit(520, language)
         items = [
             line.strip()[2:].strip() if line.strip().startswith("- ") else line.strip()
             for line in lines[1 if header_ok else 0 :]
@@ -976,7 +1004,8 @@ class ClientFilesAPI:
         cleaned = [" ".join(item.split()) for item in items]
         cleaned = [item for item in cleaned if item]
         summary = "\n".join(
-            [f"【近期记忆｜{day}】", *(f"- {item}" for item in cleaned)]
+            [compaction.recent_diary_summary_heading(day, state.get("language", "zh")),
+             *(f"- {item}" for item in cleaned)]
         )
         try:
             compaction._validate_manual_summary(
@@ -1107,6 +1136,7 @@ class ClientFilesAPI:
                 description,
                 original.source,
                 original.scene,
+                original.language,
             )
             new_name = name
             if title != original.title:

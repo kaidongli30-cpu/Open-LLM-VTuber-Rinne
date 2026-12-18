@@ -33,6 +33,7 @@ try:
         EDIT_MODEL,
         EDIT_SYSTEM_PROMPT,
         DiaryEditingError,
+        diary_edit_system_prompt,
         edit_diary,
         validate_edited_diary,
     )
@@ -65,14 +66,20 @@ from src.open_llm_vtuber.memory.diary_composition import (
     validate_consolidation_boundaries,
 )
 from src.open_llm_vtuber.memory.message_time_context import add_message_time_context
+from src.open_llm_vtuber.memory.diary_locale import (
+    NEUTRAL_DIARY_PROMPTS,
+    diary_chat_heading,
+    diary_display_day,
+    ensure_diary_title,
+)
 from src.open_llm_vtuber.memory.layer2_context import (
     load_layer2_publication_as_of,
 )
 from src.open_llm_vtuber.memory.scene_state import SceneStateStore
 from src.open_llm_vtuber.reply_language import (
-    localize_written_prompt,
     reply_language_from_conf,
 )
+from src.open_llm_vtuber.prompt_locale import localized_prompt_path, localized_text
 from src.open_llm_vtuber.memory.memory_llm_fallback import (
     MemoryLLMSettings,
     apply_memory_model_override,
@@ -136,15 +143,13 @@ def get_day_range(target_date: datetime):
     return start, end
 
 
-def load_messages_in_range(start: datetime, end: datetime) -> list:
-    """
-    读取 CHAT_HISTORY_DIR 下所有命名格式为 YYYY-MM-DD_HH-MM-SS_xxx.json
-    且开始时间戳落在 [start, end) 范围内的聊天文件，合并返回消息列表。
-    """
-    collected = []
-
-    if not CHAT_HISTORY_DIR.exists():
-        return collected
+def load_messages_in_range(
+    start: datetime, end: datetime, *, history_root: Path | None = None
+) -> list:
+    """合并当前及已归档的聊天记录，按消息时间筛选 [start, end)。"""
+    root = CHAT_HISTORY_DIR if history_root is None else history_root
+    if not root.exists():
+        return []
 
     def parse_timestamp(value):
         if not isinstance(value, str) or not value.strip():
@@ -168,7 +173,7 @@ def load_messages_in_range(start: datetime, end: datetime) -> list:
     sequence = 0
     from src.open_llm_vtuber.memory.diary_sources import history_files
 
-    for json_file in history_files(CHAT_HISTORY_DIR):
+    for json_file in history_files(root):
         try:
             data = json.loads(json_file.read_text(encoding="utf-8"))
         except (OSError, UnicodeError, json.JSONDecodeError) as exc:
@@ -188,7 +193,7 @@ def load_messages_in_range(start: datetime, end: datetime) -> list:
     return [record for _timestamp, _sequence, record in ordered]
 
 
-def format_for_llm(messages: list) -> str:
+def format_for_llm(messages: list, *, language: str = "zh") -> str:
     """将聊天记录列表格式化为 LLM 可读的纯文本。"""
     lines = []
     for msg in messages:
@@ -198,20 +203,23 @@ def format_for_llm(messages: list) -> str:
         if not content or role == "metadata":
             continue
 
-        timestamped_content = add_message_time_context(
-            content,
-            msg.get("timestamp"),
-        )
+        timestamp = msg.get("timestamp")
+        if language == "zh":
+            timestamped_content = add_message_time_context(content, timestamp)
+        else:
+            timestamped_content = add_message_time_context(content, timestamp, language=language)
 
         if role == "human":
-            lines.append(f"[M{len(lines) + 1:03d}] 用户：{timestamped_content}")
+            speaker = localized_text(language, "用户：", "The user: ", "ユーザー：")
+            lines.append(f"[M{len(lines) + 1:03d}] {speaker}{timestamped_content}")
         elif role == "ai":
-            lines.append(f"[M{len(lines) + 1:03d}] 凛祢：{timestamped_content}")
+            speaker = localized_text(language, "凛祢：", "Rinne: ", "凜祢：")
+            lines.append(f"[M{len(lines) + 1:03d}] {speaker}{timestamped_content}")
 
     return "\n".join(lines)
 
 
-def _format_scene_context(memory_day: str) -> str:
+def _format_scene_context(memory_day: str, *, language: str = "zh") -> str:
     """Format only the temporary scene changes for one target memory day."""
 
     try:
@@ -221,21 +229,31 @@ def _format_scene_context(memory_day: str) -> str:
         return ""
     if not records:
         return ""
-    lines = [f"【{memory_day}的场景变更记录（仅作当前场景证据）】"]
+    day = diary_display_day(memory_day, language)
+    lines = [localized_text(
+        language,
+        f"【{day}的场景变更记录（仅作当前场景证据）】",
+        f"[Scene changes for {day} (evidence for the current scene only)]",
+        f"【{day}の場面変化の記録（現在の場面を確認するための資料）】",
+    )]
     for record in records:
         changed = record.get("changed")
         if not isinstance(changed, dict):
             continue
         source = record.get("source") or "unknown"
         source_text = record.get("source_text") or ""
+        changes = json.dumps(changed, ensure_ascii=False)
+        labels = localized_text(language, "来源|变更|用户原话", "Source|Changes|User quote", "出典|変更|ユーザーの発言原文")
+        source_label, change_label, quote_label = labels.split("|")
+        separator = "; " if language == "en" else "；" if language == "zh" else "、"
         lines.append(
-            f"来源={source}；变更={json.dumps(changed, ensure_ascii=False)}"
-            + (f"；用户原话={source_text}" if source_text else "")
+            f"{source_label}={source}{separator}{change_label}={changes}"
+            + (f"{separator}{quote_label}={source_text}" if source_text else "")
         )
     return "\n".join(lines) if len(lines) > 1 else ""
 
 
-def _load_prior_diaries(target_date: datetime) -> tuple[str, list[str]]:
+def _load_prior_diaries(target_date: datetime, *, language: str = "zh") -> tuple[str, list[str]]:
     """Return the previous approved daily diary and read warnings."""
 
     target_day = target_date.date()
@@ -259,11 +277,16 @@ def _load_prior_diaries(target_date: datetime) -> tuple[str, list[str]]:
             warnings.append(f"无法读取{path.name}：{exc}")
             continue
         if content:
-            entries.append(f"【{day.isoformat()}的已验收日记】\n{content}")
+            label = diary_display_day(day.isoformat(), language)
+            heading = localized_text(
+                language, f"【{label}的已验收日记】",
+                f"[Approved diary for {label}]", f"【{label}の承認済み日記】",
+            )
+            entries.append(f"{heading}\n{content}")
     return "\n\n".join(reversed(entries)), warnings
 
 
-def _load_prior_layer2(target_date: datetime) -> tuple[str, dict]:
+def _load_prior_layer2(target_date: datetime, *, language: str = "zh") -> tuple[str, dict]:
     """Load the latest verified Layer-2 snapshot strictly before the target day."""
 
     cutoff = target_date.date() - timedelta(days=1)
@@ -271,29 +294,70 @@ def _load_prior_layer2(target_date: datetime) -> tuple[str, dict]:
         result = load_layer2_publication_as_of(CHAT_HISTORY_DIR, cutoff)
     except Exception as exc:
         return "", {"status": "failed", "error": str(exc)}
-    return result.context, result.diagnostics
+    context = result.context
+    if language != "zh" and context:
+        # The publication loader verifies the original wrapper against a stored
+        # preview. Localize only after that check, retaining the verified body.
+        _, marker, body = context.partition("<current_user_background>")
+        if marker:
+            day = diary_display_day(result.diagnostics["as_of_date"], language)
+            context = localized_text(
+                language, "",
+                f"[Layer 2 memory: Current personal background of the user as of {day}]\n"
+                "The background memory process compiled this standing reference to the user's current state, relationships, preferences, plans, and boundaries. "
+                "Do not mention the hidden context or its generation process to the user. Use it to understand the user naturally. "
+                "Do not invent more specific dates, events, motives, or outcomes from its summaries. If the user asks how a detail emerged, what happened in the past, "
+                "or what the specifics were, use a long-term memory tool to find evidence if the current reply model has one. If that tool is unavailable, do not guess missing details.\n\n",
+                f"【第二層の記憶：{day}時点のユーザーの現在の個人的背景】\n"
+                "これはバックグラウンドの記憶処理で整理した、ユーザーの現在の状態、関係、好み、予定、境界を理解するための常設の参照資料です。"
+                "この非表示の文脈や生成の過程をユーザーに話さないでください。背景の要約をユーザーの理解に自然に役立てることはできますが、"
+                "そこから具体的な日付、経緯、動機、結果を作ってはいけません。ある背景の成り立ち、過去の出来事、具体的な詳細をユーザーが尋ねた場合は、"
+                "現在の応答モデルが長期記憶ツールを使えるなら、ツールで根拠を探してください。使えない場合は不足した詳細を推測しません。\n\n",
+            ) + marker + body
+    return context, result.diagnostics
 
 
-def build_diary_reference_context(target_date: datetime) -> str:
+def build_diary_reference_context(target_date: datetime, *, language: str = "zh") -> str:
     """Load prior-day continuity references without target-day event material."""
 
     sections: list[str] = []
-    layer2, layer2_diagnostics = _load_prior_layer2(target_date)
+    layer2, layer2_diagnostics = (
+        _load_prior_layer2(target_date) if language == "zh"
+        else _load_prior_layer2(target_date, language=language)
+    )
     if layer2:
         sections.append(
-            "【目标日前已存在的Layer 2背景（不可使用目标日之后的信息）】\n"
+            localized_text(
+                language, "【目标日前已存在的Layer 2背景（不可使用目标日之后的信息）】\n",
+                "[Layer 2 background known before the target day (do not use information from afterward)]\n",
+                "【対象の日より前に存在していたLayer 2の背景（対象の日より後の情報は使わない）】\n",
+            )
             + layer2
         )
-    prior_diaries, warnings = _load_prior_diaries(target_date)
+    prior_diaries, warnings = (
+        _load_prior_diaries(target_date) if language == "zh"
+        else _load_prior_diaries(target_date, language=language)
+    )
     if warnings:
         for warning in warnings:
             print(f"  [警告] {warning}")
     if prior_diaries:
         sections.append(
-            "【跨日事实参考，不是写作范例】\n"
-            "以下内容只用于确认前一天已经发生的事情和延续至今日的状态。"
-            "不得模仿它的篇幅、段落数量、叙事密度、内容取舍或措辞；"
-            "今日的日记结构只能由今日实际发生的事情决定。\n\n"
+            localized_text(
+                language,
+                "【跨日事实参考，不是写作范例】\n"
+                "以下内容只用于确认前一天已经发生的事情和延续至今日的状态。"
+                "不得模仿它的篇幅、段落数量、叙事密度、内容取舍或措辞；"
+                "今日的日记结构只能由今日实际发生的事情决定。\n\n",
+                "[Cross-day factual reference, not a writing sample]\n"
+                "Use the following only to confirm what happened the day before and what continued into today. "
+                "Do not imitate its length, paragraph count, narrative density, choice of details, or wording. "
+                "Let today's actual events determine the diary's structure.\n\n",
+                "【日をまたいだ事実の確認資料。文章のお手本ではありません】\n"
+                "以下は前日に起きたことと、今日まで続いている状態を確かめるためだけに使います。"
+                "長さ、段落数、叙述の密度、内容の選び方、言い回しをまねしないでください。"
+                "今日の日記の構成は今日実際に起きたことだけで決めます。\n\n",
+            )
             + prior_diaries
         )
     if layer2_diagnostics.get("warnings"):
@@ -307,28 +371,36 @@ def build_diary_source_context(
     messages: list,
     *,
     reference_context: str | None = None,
+    language: str = "zh",
 ) -> str:
     """Assemble references first and put the target-day chat closest to writing."""
 
     date_label = target_date.strftime("%Y-%m-%d")
     sections: list[str] = []
     references = (
-        build_diary_reference_context(target_date)
+        (build_diary_reference_context(target_date) if language == "zh"
+         else build_diary_reference_context(target_date, language=language))
         if reference_context is None
         else reference_context
     )
     if references:
         sections.append(references)
-    scene = _format_scene_context(date_label)
+    scene = (
+        _format_scene_context(date_label) if language == "zh"
+        else _format_scene_context(date_label, language=language)
+    )
     if scene:
         sections.append(scene)
-    chat_text = format_for_llm(messages)
+    chat_text = format_for_llm(messages) if language == "zh" else format_for_llm(messages, language=language)
     if not sections and not chat_text.strip():
         return ""
     sections.append(
-        f"【目标记忆日：{date_label}的原始聊天（按消息时间筛选；"
-        "这是今天日记的主要依据）】\n"
-        + (chat_text or "（这一天没有可用的聊天消息。）")
+        diary_chat_heading(date_label, language)
+        + (chat_text or localized_text(
+            language, "（这一天没有可用的聊天消息。）",
+            "(There are no usable chat messages for this day.)",
+            "（この日に使える会話メッセージはありません。）",
+        ))
     )
     return "\n\n".join(sections)
 
@@ -633,9 +705,45 @@ def build_diary_user_content(
     date_label: str,
     context_text: str | None = None,
     user_content_override: str | None = None,
+    *,
+    language: str = "zh",
 ) -> str:
     if user_content_override is not None:
         return user_content_override
+    if language != "zh":
+        day = diary_display_day(date_label, language)
+        intro = localized_text(
+            language, "",
+            f"Here is all the material for writing the diary for {day}:\n\n",
+            f"以下は{day}の日記を書くための全資料です。\n\n",
+        )
+        if chat_text.strip():
+            write = localized_text(
+                language, "",
+                "Use the material above to write today's diary directly in Sonogami Rinne's voice.",
+                "以上の資料をもとに、園神凜祢の声で今日の日記本文をそのまま書いてください。",
+            )
+            return f"{intro}{context_text or chat_text}\n\n{write}"
+        if context_text and context_text.strip():
+            write = localized_text(
+                language, "",
+                "The user didn't come to talk to me today, so there is no chat record. Write a few short diary lines in Sonogami Rinne's voice. "
+                "Use the material above only to understand what I already knew before this day and what was still true today. "
+                "Do not invent anything that happened today or anything the user did or said today. "
+                "Start the diary with its date. Do not write a line such as “I'll start writing in Rinne's voice…”",
+                "今日はユーザーが私と話しに来なかったので、会話記録がありません。園神凜祢の声で短い日記を数行だけ書いてください。"
+                "前の資料は、この日より前から知っていたことと今日まで続く状態を知るためだけに使います。"
+                "今日起きたことや、今日ユーザーがしたこと、言ったことを作り足さないでください。"
+                "日記は日付から始め、「凜祢の口調で書き始めます……」などとは書かないでください。",
+            )
+            return f"{intro}{context_text}\n\n{write}"
+        return localized_text(
+            language, "",
+            f"Today ({day}) the user didn't come to talk to me. Write a few short lines in English in Rinne's voice, expressing the feeling of waiting and missing them. "
+            "Start the diary with its date. Do not write a line such as “I'll start writing in Rinne's voice…”",
+            f"今日（{day}）はユーザーが私と話しに来ませんでした。凜祢の声で、待つ気持ちと会いたい気持ちを込めた短い日記を日本語で数行書いてください。"
+            "日記は日付から始め、「凜祢の口調で書き始めます……」などとは書かないでください。",
+        )
     if chat_text.strip():
         return (
             f"以下是{date_label}这一天生成日记所需的全部材料：\n\n"
@@ -654,6 +762,16 @@ def build_diary_user_content(
     return f"今天（{date_label}）用户没有来和我说话。请以凛祢的口吻用简体中文写几句简短的日记，表达等待与思念。直接从日期开始写日记正文，不要写出“我用凛祢的语气开始写……”这样的话。"
 
 
+def _diary_system_prompt(language: str, system_prompt: str | None = None) -> str:
+    if language == "zh":
+        return system_prompt or DIARY_SYSTEM_PROMPT
+    if system_prompt:
+        return system_prompt
+    return localized_prompt_path(
+        NEUTRAL_DIARY_PROMPTS / "legacy_diary.txt", language,
+    ).read_text(encoding="utf-8")
+
+
 def call_llm_api(
     chat_text: str,
     date_label: str,
@@ -663,6 +781,7 @@ def call_llm_api(
     user_content_override: str | None = None,
     max_tokens: int | None = None,
     purpose: str = "日记",
+    language: str | None = None,
 ) -> str:
     """调用通用 LLM API，完整接收一次文本生成结果。"""
 
@@ -670,13 +789,12 @@ def call_llm_api(
     if not may_send_request(settings.api_url, settings.api_key):
         print(f"  [错误] {purpose}没有能用的钥匙，这次不写。")
         return ""
-    language = reply_language_from_conf()
-    effective_system_prompt = localize_written_prompt(
-        system_prompt or DIARY_SYSTEM_PROMPT, language, scale_prose=True
-    )
+    if language is None:
+        language = reply_language_from_conf()
+    effective_system_prompt = _diary_system_prompt(language, system_prompt)
     effective_max_tokens = max_tokens or DIARY_MAX_TOKENS
     user_content = build_diary_user_content(
-        chat_text, date_label, context_text, user_content_override
+        chat_text, date_label, context_text, user_content_override, language=language,
     )
 
     payload = {
@@ -1627,17 +1745,22 @@ def save_diary(date_str: str, diary_text: str):
 def _call_diary_writer_cached(
     chat_text: str,
     date_str: str,
+    *,
+    language: str | None = None,
     **kwargs,
 ) -> str:
     """Keep the complete original outside formal diary filename scans."""
 
     settings = effective_llm_settings()
-    language = reply_language_from_conf()
+    request_locale = {} if language is None else {"language": language}
+    if language is None:
+        language = reply_language_from_conf()
     source = json.dumps(
         {"user": build_diary_user_content(
-            chat_text, date_str, kwargs.get("context_text"), kwargs.get("user_content_override")
+            chat_text, date_str, kwargs.get("context_text"), kwargs.get("user_content_override"),
+             language=language,
          ),
-         "system": kwargs.get("system_prompt") or DIARY_SYSTEM_PROMPT,
+         "system": _diary_system_prompt(language, kwargs.get("system_prompt")),
          "api_url": settings.api_url, "max_tokens": kwargs.get("max_tokens") or DIARY_MAX_TOKENS,
          **({} if language == "zh" else {"language": language})},
         ensure_ascii=False, sort_keys=True,
@@ -1650,7 +1773,7 @@ def _call_diary_writer_cached(
         if cached["text"].strip():
             print(f"  复用已保存的日记原稿：{checkpoint.name}")
             return cached["text"]
-    draft = call_llm_api(chat_text, date_str, **kwargs)
+    draft = call_llm_api(chat_text, date_str, **kwargs, **request_locale)
     if draft:
         _save_checkpoint(checkpoint, {
             "memory_day": date_str, "model": settings.model, "text": draft,
@@ -1659,7 +1782,7 @@ def _call_diary_writer_cached(
     return draft
 
 
-def _edit_generated_diary(draft: str, date_str: str) -> str:
+def _edit_generated_diary(draft: str, date_str: str, *, language: str = "zh") -> str:
     """One edit, with durable attempt/result records and original fallback."""
 
     if edit_diary is None:
@@ -1667,7 +1790,8 @@ def _edit_generated_diary(draft: str, date_str: str) -> str:
 
     identity = json.dumps(
         {"draft": draft, "model": EDIT_MODEL, "effort": EDIT_EFFORT,
-         "max_output_tokens": EDIT_MAX_TOKENS, "prompt": EDIT_SYSTEM_PROMPT},
+         "max_output_tokens": EDIT_MAX_TOKENS,
+         "prompt": EDIT_SYSTEM_PROMPT if language == "zh" else diary_edit_system_prompt(language)},
         ensure_ascii=False, sort_keys=True,
     )
     checkpoint = _checkpoint_path(
@@ -1693,7 +1817,11 @@ def _edit_generated_diary(draft: str, date_str: str) -> str:
     # Save before POST: an interrupted process must not silently bill it again.
     _save_checkpoint(checkpoint, {"status": "started", "memory_day": date_str})
     try:
-        edited = validate_edited_diary(edit_diary(draft, date_str), date_str)
+        text = (
+            edit_diary(draft, date_str) if language == "zh"
+            else edit_diary(draft, date_str, language=language)
+        )
+        edited = validate_edited_diary(text, date_str)
     except Exception as exc:
         _save_checkpoint(checkpoint, {
             "status": "failed", "memory_day": date_str,
@@ -1727,6 +1855,8 @@ def _write_with_deepseek_stand_in(
     chat_text: str,
     date_str: str,
     context_text: str,
+    *,
+    language: str | None = None,
 ) -> tuple[str, dict[str, Any] | None]:
     """Write the same diary once more with DeepSeek after the chosen model failed."""
 
@@ -1738,12 +1868,14 @@ def _write_with_deepseek_stand_in(
         f"  [警告] {failed.model} 没有写出日记，改用 DeepSeek（{stand_in.model}）再写一次"
     )
     token = _STAND_IN_SETTINGS.set(stand_in)
+    locale_kwargs = {} if language is None else {"language": language}
     try:
         diary_text = _call_diary_writer_cached(
             chat_text,
             date_str,
             context_text=context_text,
             purpose="日记正文（DeepSeek 代写）",
+            **locale_kwargs,
         )
     finally:
         _STAND_IN_SETTINGS.reset(token)
@@ -1787,16 +1919,21 @@ def generate_for_date(target_date: datetime):
         config_path() if configured_data_root() is not None
         else Path(__file__).with_name("conf.yaml")
     )
+    language = reply_language_from_conf(diary_conf_path)
+    locale_kwargs = {} if language == "zh" else {"language": language}
+
+    def format_messages(messages):
+        return format_for_llm(messages, **locale_kwargs)
+
     if three_step_available(diary_conf_path):
         def source_context():
             start, end = get_day_range(target_date)
             messages = load_messages_in_range(start, end)
-            material = build_diary_source_context(target_date, messages)
-            if not format_for_llm(messages).strip():
-                language = reply_language_from_conf(diary_conf_path)
+            material = build_diary_source_context(target_date, messages, **locale_kwargs)
+            if not format_messages(messages).strip():
                 return BlankDiaryInput(
-                    localize_written_prompt(DIARY_SYSTEM_PROMPT, language, scale_prose=True),
-                    build_diary_user_content("", date_str, material),
+                    _diary_system_prompt(language),
+                    build_diary_user_content("", date_str, material, **locale_kwargs),
                 )
             return material
 
@@ -1807,7 +1944,7 @@ def generate_for_date(target_date: datetime):
     print(f"\n正在生成 {date_str} 的日记……")
     start, end = get_day_range(target_date)
     messages   = load_messages_in_range(start, end)
-    reference_context = build_diary_reference_context(target_date)
+    reference_context = build_diary_reference_context(target_date, **locale_kwargs)
     print(f"  找到 {len(messages)} 条消息")
     # Cache reuse is opt-in and independent from this diary's API/model.
     from src.open_llm_vtuber.memory.today_summary_diary import (
@@ -1816,15 +1953,18 @@ def generate_for_date(target_date: datetime):
     material = None
     if configured_diary_reuse(diary_conf_path):
         material = build_saved_summary_diary_input(
-            CHAT_HISTORY_DIR, date_str, messages, reference_context, format_for_llm,
+            CHAT_HISTORY_DIR, date_str, messages, reference_context,
+            format_for_llm if language == "zh" else format_messages,
+            **locale_kwargs,
         )
     diary_text = ""
     if material is not None:
         print(f"  复用今日摘要：覆盖{material['covered_messages']}条，补入尾部{material['tail_messages']}条；日记模型不变")
         diary_text = _call_diary_writer_cached(
             material["chat_text"], date_str, context_text=material["context_text"],
-            system_prompt=DIARY_SYSTEM_PROMPT + "\n\n" + material["system_suffix"],
+            system_prompt=_diary_system_prompt(language) + "\n\n" + material["system_suffix"],
             purpose="摘要复用日记",
+            **locale_kwargs,
         )
         if not diary_text:
             print("  [警告] 摘要复用未完成，回到原来的原文日记流程")
@@ -1832,21 +1972,27 @@ def generate_for_date(target_date: datetime):
     if not diary_text:
         source_context = build_diary_source_context(
             target_date, messages, reference_context=reference_context,
+            **locale_kwargs,
         )
         diary_text = _call_diary_writer_cached(
-            format_for_llm(messages), date_str, context_text=source_context,
+            format_messages(messages), date_str, context_text=source_context,
             purpose="日记正文",
+            **locale_kwargs,
         )
         if not diary_text:
             diary_text, writer_record = _write_with_deepseek_stand_in(
-                format_for_llm(messages),
+                format_messages(messages),
                 date_str,
                 source_context,
+                **locale_kwargs,
             )
 
     if diary_text:
         _save_writer_record(date_str, writer_record)
-        diary_text = _edit_generated_diary(diary_text, date_str)
+        diary_text = _edit_generated_diary(
+            ensure_diary_title(diary_text, date_str, language), date_str, **locale_kwargs,
+        )
+        diary_text = ensure_diary_title(diary_text, date_str, language)
         save_diary(date_str, diary_text)
         print(f"  日记内容预览：\n  ────────────\n  {diary_text[:120]}……")
     else:

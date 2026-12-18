@@ -9,6 +9,7 @@ from unicodedata import normalize
 import requests
 from loguru import logger
 
+from ..reply_language import EN_TO_JA_SYSTEM_PROMPT, normalize_reply_language
 from .translate_interface import TranslateInterface
 
 
@@ -40,6 +41,14 @@ REPAIR_SYSTEM_PROMPT = (
     "日语、原意、指代和语气。只输出修正后的一行日语，不解释，不复述原文。"
 )
 
+EN_TO_JA_REPAIR_SYSTEM_PROMPT = (
+    "You repair Japanese translations. The input contains the original English, the Japanese translation "
+    "to fix, and any Simplified Chinese left in it that the program detected. Rewrite the entire phrase "
+    "containing the leftover Chinese in natural Japanese, keeping the correct Japanese and preserving the "
+    "original meaning, references, and tone. Output only a single line of corrected Japanese. Do not "
+    "explain or repeat the original text."
+)
+
 GLOSSARY_TOKEN_PATTERN = re.compile(r"RINNEGLS\d{4}TOKEN")
 
 # This is the user's name, not the Japanese adjective 静か. Keep its hiragana
@@ -48,7 +57,7 @@ BUILT_IN_PRESERVED_TERMS: dict[str, str] = {}
 
 
 class OllamaLocalTranslate(TranslateInterface):
-    """Translate Chinese TTS chunks locally through Ollama."""
+    """Translate TTS chunks to Japanese locally through Ollama."""
 
     LOG_NAME = "Local Ollama translation"
 
@@ -61,12 +70,15 @@ class OllamaLocalTranslate(TranslateInterface):
         self.num_predict = int(config.get("num_predict", 192))
         self.temperature = float(config.get("temperature", 0.0))
         self.max_validation_attempts = int(config.get("max_validation_attempts", 2))
+        self.source_language = normalize_reply_language(config.get("source_lang"))
 
         self.system_prompt = config.get("system_prompt") or self._read_text_file(
             config.get("system_prompt_path")
         )
         if not self.system_prompt:
-            self.system_prompt = DEFAULT_SYSTEM_PROMPT
+            self.system_prompt = (
+                EN_TO_JA_SYSTEM_PROMPT if self.source_language == "en" else DEFAULT_SYSTEM_PROMPT
+            )
 
         configured_glossary = config.get("glossary")
         if configured_glossary is not None:
@@ -110,10 +122,18 @@ class OllamaLocalTranslate(TranslateInterface):
             raise ValueError(f"Ollama glossary must be a JSON object: {path}")
         return {str(source): str(target) for source, target in data.items()}
 
-    @staticmethod
-    def _protected_terms_instruction(protected_terms: dict[str, str]) -> str:
+    def _protected_terms_instruction(self, protected_terms: dict[str, str]) -> str:
         if not protected_terms:
             return ""
+        if self.source_language == "en":
+            tokens = ", ".join(protected_terms)
+            return (
+                "\nThe following strings in the input are protected placeholders for Japanese names or titles: "
+                f"{tokens}. When translating the sentence, include every placeholder exactly once and preserve "
+                "its letters and digits and the order of the placeholders exactly. Do not translate, remove, "
+                "split, or duplicate any placeholder. Treat the placeholders as Japanese nouns. The program "
+                "will insert their final readings."
+            )
         tokens = "，".join(protected_terms)
         return (
             "输入中的以下字符串是程序保护的日语专名或作品名占位符："
@@ -129,7 +149,13 @@ class OllamaLocalTranslate(TranslateInterface):
     ) -> str:
         prompt = self.system_prompt
         prompt += self._protected_terms_instruction(protected_terms)
-        if stricter_retry:
+        if stricter_retry and self.source_language == "en":
+            prompt += (
+                "\nThe previous result failed validation. Translate again. Return a nonempty result, do not "
+                "repeat the English source, leave no Simplified Chinese behind, and preserve every name "
+                "placeholder exactly. Write the sentences in Japanese. English proper names may remain."
+            )
+        elif stricter_retry:
             prompt += (
                 "上一次结果未通过输出检查。请重新翻译，确保非空、不要复述中文原文，"
                 "不残留任何简体中文，并严格保留全部专名占位符。"
@@ -238,22 +264,41 @@ class OllamaLocalTranslate(TranslateInterface):
     ) -> str:
         residual = self._simplified_chinese_residual(translated)
         residual_spans = self._residual_han_spans(translated)
-        prompt = REPAIR_SYSTEM_PROMPT
+        multiline = "\n" in translated or "\r" in translated
+        if self.source_language == "en":
+            prompt = EN_TO_JA_REPAIR_SYSTEM_PROMPT
+            repair_details = [
+                f"English source: {source}",
+                f"Japanese translation to fix: {translated}",
+            ]
+            if residual_spans:
+                repair_details.append(
+                    "Rewrite these entire leftover Chinese phrases: " + ", ".join(residual_spans)
+                )
+            if residual:
+                repair_details.append(
+                    "Leave none of these Simplified Chinese characters in the final translation: " + residual
+                )
+            if multiline:
+                repair_details.append(
+                    "The translation to fix spans multiple lines. Output only one line of Japanese."
+                )
+        else:
+            prompt = REPAIR_SYSTEM_PROMPT
+            repair_details = [
+                f"中文原文：{source}",
+                f"待修正译文：{translated}",
+            ]
+            if residual_spans:
+                repair_details.append(
+                    "必须整段改写的中文残留片段：" + "，".join(residual_spans)
+                )
+            if residual:
+                repair_details.append("最终译文不得残留这些简体字符：" + residual)
+            if multiline:
+                repair_details.append("待修正译文包含多行；最终只能输出一行译文。")
 
         prompt += self._protected_terms_instruction(protected_terms)
-
-        repair_details = [
-            f"中文原文：{source}",
-            f"待修正译文：{translated}",
-        ]
-        if residual_spans:
-            repair_details.append(
-                "必须整段改写的中文残留片段：" + "，".join(residual_spans)
-            )
-        if residual:
-            repair_details.append("最终译文不得残留这些简体字符：" + residual)
-        if "\n" in translated or "\r" in translated:
-            repair_details.append("待修正译文包含多行；最终只能输出一行译文。")
 
         return self._request_messages(
             [

@@ -28,7 +28,9 @@ from typing import Any, Iterator
 
 from jsonschema import Draft202012Validator
 
-from ..reply_language import localize_written_prompt, reply_language_from_conf
+from .memory_wire import v1_ledger_subjects
+from ..prompt_locale import format_memory_date, localized_prompt_path, localized_text
+from ..reply_language import reply_language_from_conf
 from ..config_manager import read_yaml, validate_config
 from ..config_manager.daily_child_event import DailyChildEventGenerationConfig
 from ..config_manager.layer2_memory import Layer2MemoryGenerationConfig
@@ -51,6 +53,7 @@ from .layer2_context import (
     CURRENT_POINTER_NAME,
     LAYER2_DIRECTORY_NAME,
     format_layer2_context,
+    format_layer2_publication_context,
     load_current_layer2_context,
     load_layer2_publication,
     sha256_file,
@@ -162,20 +165,26 @@ def _build_operation_limit_repair_prompt(
     task_prompt: str,
     rejected_patch: dict[str, Any],
     violation: str,
+    language="zh",
 ) -> str:
     """Request a full replacement while preserving the frozen evidence input."""
 
     repair_instruction = {
         "violation": violation,
-        "required_action": (
+        "required_action": localized_text(
+            language,
             "重新取舍并输出一个完整替代对象；added_facts、updated_facts、"
             "removed_facts 三个数组合计不得超过 "
-            f"{delta_runner.MAX_TOTAL_OPERATIONS} 项。"
+            f"{delta_runner.MAX_TOTAL_OPERATIONS} 项。",
+            f"Submit a complete replacement with at most {delta_runner.MAX_TOTAL_OPERATIONS} total entries across added_facts, updated_facts, and removed_facts.",
+            f"追加、更新、削除の三配列の合計を{delta_runner.MAX_TOTAL_OPERATIONS}件以内に絞り、完全な置き換えを提出する。",
         ),
         "prohibited_actions": [
-            "不得只返回被删除的一项",
-            "不得要求调用方静默截断",
-            "不得改变证据忠实性、日期或其他 schema 约束",
+            localized_text(language, "不得只返回被删除的一项", "Do not return only the discarded entry.", "除いた一件だけを返さない。"),
+            localized_text(language, "不得要求调用方静默截断", "Do not ask the caller to truncate the result.", "呼び出し側に結果の切り詰めを求めない。"),
+            localized_text(language, "不得改变证据忠实性、日期或其他 schema 约束",
+                           "Preserve evidence fidelity, dates, and every other schema constraint.",
+                           "根拠への忠実さ、日付、他のスキーマ条件を変えない。"),
         ],
         "rejected_candidate": rejected_patch,
     }
@@ -379,19 +388,32 @@ def _currently_injected_fact_ids(
 
 
 def _append_injected_context_priority(
-    task_prompt: str, injected_fact_ids: list[str]
+    task_prompt: str, injected_fact_ids: list[str], *, language="zh"
 ) -> str:
     return (
         task_prompt
         + "\n\n<currently_injected_fact_ids>\n"
         + json.dumps(injected_fact_ids, ensure_ascii=False, indent=2)
         + "\n</currently_injected_fact_ids>\n"
-        + "以上 fact_id 对应的事实目前仍直接出现在下一轮对话的个人背景中。"
-        "做时效清理时，必须先完整复核其中会误导当前状态的 ongoing、scheduled、"
-        "transient 与 recent_changes。只要清单内还有明确过时项，就不得先用"
-        "清理名额删除清单外本来就没有直接注入的旧事件。不要把该清单当作删除"
-        "授权，也不要因进入清单而删除稳定身份、长期关系、偏好、边界或仍有效承诺。"
-        "unknowns_and_do_not_assume 已从该清单排除，本轮仍不清理该栏。"
+        + localized_text(
+            language,
+            "以上 fact_id 对应的事实目前仍直接出现在下一轮对话的个人背景中。"
+            "做时效清理时，必须先完整复核其中会误导当前状态的 ongoing、scheduled、"
+            "transient 与 recent_changes。只要清单内还有明确过时项，就不得先用"
+            "清理名额删除清单外本来就没有直接注入的旧事件。不要把该清单当作删除"
+            "授权，也不要因进入清单而删除稳定身份、长期关系、偏好、边界或仍有效承诺。"
+            "unknowns_and_do_not_assume 已从该清单排除，本轮仍不清理该栏。",
+            "These facts still appear directly in the next turn's background. First review all listed "
+            "ongoing, scheduled, transient and recent_changes items that can misrepresent the current state. "
+            "Handle clearly stale listed items before clearing old unlisted, non-injected events. The list "
+            "is not permission to delete stable identities, lasting relationships or preferences, boundaries "
+            "or active promises. It excludes unknowns_and_do_not_assume, which is still exempt from cleanup.",
+            "この番号の事実は次の会話の背景に直接入る。現状を誤解させる可能性のある一覧内の"
+            " ongoing、scheduled、transient、recent_changes を先にすべて確認する。"
+            "一覧内の明らかに古いものを処理してから、注入されない一覧外の旧イベントを検討する。"
+            "一覧は削除の許可ではなく、長期の身分や関係、好み、境界、有効な約束を削除する根拠にもならない。"
+            "unknowns_and_do_not_assume は一覧に含まず、今回も時効による整理から外す。",
+        )
     )
 
 
@@ -503,22 +525,38 @@ def _build_rolling_projection_task_prompt(
     numbered_bullets: list[dict[str, Any]],
     authorized_changes: list[dict[str, Any]],
     schema: dict[str, Any],
+    language="zh",
 ) -> str:
+    pretty = format_memory_date(current_day, language, with_year=True)
     return (
-        f"处理日期：{current_day.isoformat()}。\n"
-        "前一天最后实际保存的第二层条目如下。它们是本次局部更新的正文基础：\n"
+        localized_text(
+            language, f"处理日期：{current_day.isoformat()}。\n"
+            "前一天最后实际保存的第二层条目如下。它们是本次局部更新的正文基础：\n",
+            f"Processing date: {pretty}. The final Layer 2 bullets from yesterday are the basis for this local patch.\n",
+            f"処理日：{pretty}。前日の最後に保存した第2層の行を、今回の部分更新の土台とする。\n",
+        )
+        +
         "<previous_final_layer2_bullets>\n"
         f"{json.dumps(numbered_bullets, ensure_ascii=False, indent=2)}\n"
         "</previous_final_layer2_bullets>\n\n"
-        "第一次调用依据今日日记确认的可用变化如下。只有这些 fact_id 可以授权修改：\n"
+        + localized_text(
+            language, "第一次调用依据今日日记确认的可用变化如下。只有这些 fact_id 可以授权修改：\n",
+            "Below are the changes the first call confirmed from today's diary. Only these fact_ids authorize edits.\n",
+            "以下は最初の呼び出しで今日の日記から確認した変更。編集できるのはこの fact_id だけ。\n",
+        )
+        +
         "<authorized_changes>\n"
         f"{json.dumps(authorized_changes, ensure_ascii=False, indent=2)}\n"
         "</authorized_changes>\n\n"
         "<output_json_schema>\n"
         f"{json.dumps(schema, ensure_ascii=False, indent=2)}\n"
         "</output_json_schema>\n\n"
-        f"schema_version必须为{ROLLING_PROJECTION_SCHEMA_VERSION}，"
-        f"as_of_date必须为{current_day.isoformat()}。只输出JSON对象。"
+        + localized_text(
+            language, f"schema_version必须为{ROLLING_PROJECTION_SCHEMA_VERSION}，"
+            f"as_of_date必须为{current_day.isoformat()}。只输出JSON对象。",
+            f"Set schema_version to {ROLLING_PROJECTION_SCHEMA_VERSION} and as_of_date to {current_day.isoformat()}. Output one JSON object.",
+            f"schema_version は {ROLLING_PROJECTION_SCHEMA_VERSION}、as_of_date は {current_day.isoformat()}。JSON オブジェクトのみ。",
+        )
     )
 
 
@@ -639,6 +677,7 @@ def _apply_projection_fallbacks(
     sections: list[dict[str, Any]],
     authorized_changes: list[dict[str, Any]],
     applied_source_ids: set[str],
+    language="zh",
 ) -> list[dict[str, Any]]:
     """Keep today's update moving if the wording model omits valid changes."""
 
@@ -668,6 +707,11 @@ def _apply_projection_fallbacks(
         category = change.get("after_category")
         if not isinstance(statement, str) or not statement.strip():
             continue
+        statement = statement.strip()
+        if language != "zh" and statement.startswith("用户"):
+            remainder = statement.removeprefix("用户").lstrip()
+            statement = localized_text(language, statement, "The user " + remainder,
+                                       "ユーザー" + remainder)
         if location is not None:
             _section, bullet = location
             if bullet["source_fact_ids"] == [fact_id]:
@@ -910,7 +954,6 @@ def _call_openai_projection_with_retries(
     background: dict[str, Any],
     review_date: date,
 ) -> tuple[dict[str, Any], dict[str, Any], Path, int, float]:
-    system_prompt = localize_written_prompt(system_prompt, reply_language_from_conf())
     started = time.monotonic()
     failures: list[dict[str, Any]] = []
     repair_base = None
@@ -1198,8 +1241,8 @@ def _call_rolling_patch_with_retries(
     schema: dict[str, Any],
     current_day: date,
     reasoning_effort: str,
+    language="zh",
 ) -> tuple[dict[str, Any], dict[str, Any], Path, int, float]:
-    system_prompt = localize_written_prompt(system_prompt, reply_language_from_conf())
     started = time.monotonic()
     failures: list[dict[str, Any]] = []
     for attempt in range(1, 4):
@@ -1230,7 +1273,11 @@ def _call_rolling_patch_with_retries(
                         "type": "function",
                         "function": {
                             "name": ROLLING_PROJECTION_TOOL_NAME,
-                            "description": "提交第二层模型阅读版的局部滚动修改。",
+                            "description": localized_text(
+                                language, "提交第二层模型阅读版的局部滚动修改。",
+                                "Submit local edits to the Layer 2 model background.",
+                                "第2層の閲覧版への部分更新を提出する。",
+                            ),
                             "strict": True,
                             "parameters": cloud_runner._deepseek_strict_schema(schema),
                         },
@@ -1254,7 +1301,11 @@ def _call_rolling_patch_with_retries(
                         "type": "function",
                         "function": {
                             "name": ROLLING_PROJECTION_TOOL_NAME,
-                            "description": "提交第二层模型阅读版的局部滚动修改。",
+                            "description": localized_text(
+                                language, "提交第二层模型阅读版的局部滚动修改。",
+                                "Submit local edits to the Layer 2 model background.",
+                                "第2層の閲覧版への部分更新を提出する。",
+                            ),
                             "parameters": {
                                 "type": "object",
                                 "additionalProperties": False,
@@ -1262,9 +1313,10 @@ def _call_rolling_patch_with_retries(
                                 "properties": {
                                     "patch_json": {
                                         "type": "string",
-                                        "description": (
-                                            "严格符合任务中output_json_schema的"
-                                            "完整JSON对象文本"
+                                        "description": localized_text(
+                                            language, "严格符合任务中output_json_schema的完整JSON对象文本",
+                                            "A complete JSON object matching output_json_schema.",
+                                            "output_json_schema に厳密に従う完全な JSON オブジェクト。",
                                         ),
                                     }
                                 },
@@ -1363,7 +1415,8 @@ def _run_projection(
     cloud_settings: Any,
     settings: Layer2MemoryGenerationConfig,
 ) -> tuple[dict[str, Any], str, dict[str, Any]]:
-    prompt = PROJECTION_PROMPT_PATH.read_text(encoding="utf-8")
+    language = reply_language_from_conf()
+    prompt = localized_prompt_path(PROJECTION_PROMPT_PATH, language).read_text(encoding="utf-8")
     schema_text = PROJECTION_SCHEMA_PATH.read_text(encoding="utf-8")
     schema = json.loads(schema_text)
     neutrality = projection_runner._neutrality_audit(prompt, schema_text, background)
@@ -1438,6 +1491,7 @@ def _run_rolling_projection(
     current_day: date,
     cloud_settings: Any,
     settings: Layer2MemoryGenerationConfig,
+    language="zh",
 ) -> tuple[dict[str, Any], str, dict[str, Any]]:
     """Apply a model-authored patch to the last saved overview.
 
@@ -1447,7 +1501,7 @@ def _run_rolling_projection(
     them or fails altogether.
     """
 
-    prompt = ROLLING_PROJECTION_PROMPT_PATH.read_text(encoding="utf-8")
+    prompt = localized_prompt_path(ROLLING_PROJECTION_PROMPT_PATH, language).read_text(encoding="utf-8")
     schema = _read_json(ROLLING_PROJECTION_SCHEMA_PATH)
     sections = copy.deepcopy(base_sections)
     numbered_bullets = _number_overview_bullets(sections)
@@ -1456,6 +1510,7 @@ def _run_rolling_projection(
         numbered_bullets=numbered_bullets,
         authorized_changes=authorized_changes,
         schema=schema,
+        language=language,
     )
     projection_dir = run_dir / "projection"
     attempts_dir = projection_dir / "attempts"
@@ -1473,7 +1528,11 @@ def _run_rolling_projection(
         "schema_version": ROLLING_PROJECTION_SCHEMA_VERSION,
         "as_of_date": current_day.isoformat(),
         "operations": [],
-        "summary": "第一次调用没有产生需要写入模型阅读版的变化。",
+        "summary": localized_text(
+            language, "第一次调用没有产生需要写入模型阅读版的变化。",
+            "The ledger update produced no changes for the reading view.",
+            "台帳更新で閲覧版への変更は生じなかった。",
+        ),
     }
     response: dict[str, Any] = {}
     successful_attempt: Path | None = None
@@ -1497,6 +1556,7 @@ def _run_rolling_projection(
                 schema=schema,
                 current_day=current_day,
                 reasoning_effort=settings.reasoning_effort,
+                **({"language": language} if language != "zh" else {}),
             )
         except Layer2RuntimeError as exc:
             projection_failure = str(exc)
@@ -1505,7 +1565,11 @@ def _run_rolling_projection(
                 "schema_version": ROLLING_PROJECTION_SCHEMA_VERSION,
                 "as_of_date": current_day.isoformat(),
                 "operations": [],
-                "summary": "第二次调用失败，程序改用第一次调用事实作最低限度更新。",
+                "summary": localized_text(
+                    language, "第二次调用失败，程序改用第一次调用事实作最低限度更新。",
+                    "The projection call failed. The program applied a minimal update from the ledger changes.",
+                    "閲覧版の生成に失敗したため、台帳の事実から最低限の更新を適用した。",
+                ),
             }
 
     accepted, rejected = _filter_rolling_operations(
@@ -1521,6 +1585,7 @@ def _run_rolling_projection(
         sections=sections,
         authorized_changes=authorized_changes,
         applied_source_ids=applied_source_ids,
+        language=language,
     )
     overview = _render_overview_sections(sections)
     result = _overview_projection_result(
@@ -1573,6 +1638,7 @@ def _publish(
     provider_safe: dict[str, Any],
     ledger_metrics: dict[str, Any],
     projection_metrics: dict[str, Any],
+    language="zh",
 ) -> Path:
     publications = layer2_root / "publications"
     publications.mkdir(parents=True, exist_ok=True)
@@ -1590,7 +1656,10 @@ def _publish(
             overview, encoding="utf-8", newline="\n"
         )
         (staging / "model_context_preview.md").write_text(
-            format_layer2_context(current_day.isoformat(), overview) + "\n",
+            (format_layer2_context(current_day.isoformat(), overview)
+             if language == "zh" else format_layer2_publication_context(
+                 current_day.isoformat(), overview, language
+             )) + "\n",
             encoding="utf-8",
             newline="\n",
         )
@@ -1627,9 +1696,10 @@ def _publish(
             "as_of_date": current_day.isoformat(),
             "diary_sha256": diary_hash,
             "provider": provider_safe,
+            **({"language": language} if language != "zh" else {}),
             "prompt_sha256": {
-                "ledger": sha256_file(LEDGER_PROMPT_PATH),
-                "projection": sha256_file(ROLLING_PROJECTION_PROMPT_PATH),
+                "ledger": sha256_file(localized_prompt_path(LEDGER_PROMPT_PATH, language)),
+                "projection": sha256_file(localized_prompt_path(ROLLING_PROJECTION_PROMPT_PATH, language)),
             },
             "schema_sha256": {
                 "ledger": sha256_file(LEDGER_SCHEMA_PATH),
@@ -1819,15 +1889,34 @@ def run_daily_layer2_update(
                 "credential_written": False,
             },
         )
-        ledger_prompt = LEDGER_PROMPT_PATH.read_text(encoding="utf-8")
+        language = reply_language_from_conf(config_path)
+        ledger_prompt = localized_prompt_path(LEDGER_PROMPT_PATH, language).read_text(encoding="utf-8")
         ledger_schema = _read_json(LEDGER_SCHEMA_PATH)
-        task_prompt = cloud_runner._build_task_prompt(
-            current_day=current_day,
-            previous=previous,
-            diary_text=diary_text,
-            schema=ledger_schema,
-        )
-        task_prompt = _append_injected_context_priority(task_prompt, injected_fact_ids)
+        if language == "zh":
+            task_prompt = cloud_runner._build_task_prompt(
+                current_day=current_day, previous=previous, diary_text=diary_text, schema=ledger_schema,
+            )
+        else:
+            current_label = format_memory_date(current_day, language, with_year=True)
+            compact = delta_runner._compact_previous_view(previous, review_date=current_day)
+            task_prompt = (
+                localized_text(language, "",
+                               f"Processing date: {current_label}. Submit only today's necessary changes.\n\n",
+                               f"処理日：{current_label}。今日必要な差分だけを提出する。\n\n")
+                + "<previous_user_background>\n" + json.dumps(v1_ledger_subjects(compact, language), ensure_ascii=False, indent=2)
+                + "\n</previous_user_background>\n\n<today_diary>\n" + diary_text
+                + "\n</today_diary>\n\n<output_json_schema>\n"
+                + json.dumps(ledger_schema, ensure_ascii=False, indent=2)
+                + "\n</output_json_schema>\n\n"
+                + localized_text(
+                    language, "",
+                    f"Set source_date to {current_day.isoformat()}. For additions, updates and removals supported by today's evidence, "
+                    "copy the original excerpts verbatim. For removals based on the background timeline, set evidence_excerpts to an empty array. Return one JSON object.",
+                    f"source_date を {current_day.isoformat()} とする。新規、更新、当日の根拠がある削除では原文を逐字引用する。"
+                    "背景の時系列に基づく削除は evidence_excerpts を空の配列にする。JSON オブジェクトのみを返す。",
+                )
+            )
+        task_prompt = _append_injected_context_priority(task_prompt, injected_fact_ids, language=language)
         (ledger_dir / "task_prompt.txt").write_text(
             task_prompt, encoding="utf-8", newline="\n"
         )
@@ -1841,9 +1930,10 @@ def run_daily_layer2_update(
                     settings=cloud_settings,
                     schema=ledger_schema,
                     deepseek_reasoning_effort=settings.reasoning_effort,
+                    **({"language": language} if language != "zh" else {}),
                 )
             )
-            patch = json.loads(text)
+            patch = v1_ledger_subjects(json.loads(text), language, decode=True)
             if not isinstance(patch, dict):
                 raise Layer2RuntimeError("ledger_patch_root_not_object")
             errors = _schema_errors(patch, ledger_schema)
@@ -1872,6 +1962,7 @@ def run_daily_layer2_update(
                     task_prompt=task_prompt,
                     rejected_patch=patch,
                     violation=objective_errors["$"][0],
+                    language=language,
                 )
                 (repair_dir / "task_prompt.txt").write_text(
                     repair_task_prompt,
@@ -1886,17 +1977,25 @@ def run_daily_layer2_update(
                 ) = cloud_runner._call_with_retries(
                     current_day=current_day,
                     system_prompt=(
-                        ledger_prompt + "\n\n上一份候选仅因跨字段操作总数超限而被拒绝。"
-                        "必须重新输出完整对象并主动取舍；不得要求调用方截断。"
+                        ledger_prompt + localized_text(
+                            language,
+                            "\n\n上一份候选仅因跨字段操作总数超限而被拒绝。"
+                            "必须重新输出完整对象并主动取舍；不得要求调用方截断。",
+                            "\n\nThe previous candidate exceeded only the combined operation limit. "
+                            "Choose which operations to keep and submit a complete replacement. Do not ask the caller to truncate it.",
+                            "\n\n前回の候補は操作の合計件数超過のみで却下された。"
+                            "操作を選び直して完全なオブジェクトを提出する。呼び出し側に切り詰めを求めない。",
+                        )
                     ),
                     task_prompt=repair_task_prompt,
                     attempts_dir=repair_attempts_dir,
                     settings=cloud_settings,
                     schema=ledger_schema,
                     deepseek_reasoning_effort=settings.reasoning_effort,
+                    **({"language": language} if language != "zh" else {}),
                 )
                 try:
-                    repaired_patch = json.loads(repair_text)
+                    repaired_patch = v1_ledger_subjects(json.loads(repair_text), language, decode=True)
                 except json.JSONDecodeError as exc:
                     raise Layer2RuntimeError(
                         "ledger_operation_limit_repair_not_json"
@@ -2025,6 +2124,7 @@ def run_daily_layer2_update(
                 current_day=current_day,
                 cloud_settings=cloud_settings,
                 settings=settings,
+                **({"language": language} if language != "zh" else {}),
             )
             # Recheck the diary and the published base immediately before
             # publishing so two workers for different days cannot overwrite
@@ -2048,6 +2148,7 @@ def run_daily_layer2_update(
                     provider_safe=provider_safe,
                     ledger_metrics=ledger_metrics,
                     projection_metrics=projection_metrics,
+                    **({"language": language} if language != "zh" else {}),
                 )
             pruned = _prune_retained_runtime(
                 layer2_root, current_day, settings.audit_retention_days

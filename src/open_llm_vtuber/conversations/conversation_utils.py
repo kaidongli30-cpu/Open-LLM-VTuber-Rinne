@@ -7,6 +7,8 @@ import json
 from loguru import logger
 
 from ..message_handler import message_handler
+from ..prompt_locale import localized_text
+from ..ui_messages import ui_error_message
 from .types import BroadcastContext, ConversationOutputMode, WebSocketSend
 from .tts_manager import DEFAULT_TTS_REFERENCE, TTSTaskManager
 from ..agent.output_types import SentenceOutput, AudioOutput, DisplayText
@@ -136,11 +138,10 @@ async def process_agent_output(
             logger.warning(f"Unknown output type: {type(output)}")
     except Exception as e:
         logger.error(f"Error processing agent output: {e}")
-        await websocket_send(
-            json.dumps(
-                {"type": "error", "message": f"Error processing response: {str(e)}"}
-            )
+        message = ui_error_message(
+            getattr(character_config, "reply_language", None), "response", f"Error processing response: {e}"
         )
+        await websocket_send(json.dumps({"type": "error", "message": message}))
 
     return full_response
 
@@ -253,7 +254,7 @@ async def handle_audio_output(
     return full_response
 
 
-async def send_conversation_start_signals(websocket_send: WebSocketSend) -> None:
+async def send_conversation_start_signals(websocket_send: WebSocketSend, *, language: object = "zh") -> None:
     """Send initial conversation signals"""
     await websocket_send(
         json.dumps(
@@ -263,7 +264,8 @@ async def send_conversation_start_signals(websocket_send: WebSocketSend) -> None
             }
         )
     )
-    await websocket_send(json.dumps({"type": "full-text", "text": "Thinking..."}))
+    text = localized_text(language, "Thinking...", "Thinking...", "考えています……")
+    await websocket_send(json.dumps({"type": "full-text", "text": text}))
 
 
 async def process_user_input(

@@ -1,0 +1,4 @@
+【Chat time】
+The current memory day starts at 03:00 local time. The “Message time / Memory day” label before a chat message only tells you when it was said. It does not tell you when an event described in the message happened. This is an internal label. Never repeat it, quote it, or imitate its format in a reply.
+Interpret “yesterday,” “last night,” “the day before yesterday,” “tomorrow,” and “the day after tomorrow” relative to that message’s own memory day.
+Use the current time supplied by the system only to orient yourself to the day and approximate hour. Unless the user asks for the time or wants a reminder at a specific time, do not mention the time in your reply or make a point of ignoring it.

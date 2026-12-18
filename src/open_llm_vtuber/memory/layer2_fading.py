@@ -7,6 +7,9 @@ import json
 import re
 from pathlib import Path
 
+from .memory_wire import wire_values
+
+from ..prompt_locale import localized_text
 from .layer2_degradation import note, recover_rows
 
 
@@ -14,7 +17,7 @@ def _retention_response(caller, kind, task, directory, ids, id_key):
     from . import layer2_v2 as v
 
     packet, rejected = recover_rows(
-        caller, kind, v.prompt(kind), task, directory, list_key="decisions"
+        caller, kind, v.prompt(kind, language=getattr(caller, "language", "zh")), task, directory, list_key="decisions"
     )
     if not rejected:
         v.validate_schema(kind, packet)
@@ -182,12 +185,17 @@ def decide_retention(state, current, caller, run_dir, preview_before=None):
                     "previous_reason": ""
                     if stage == "一周"
                     else m["retention"]["reason"],
-                    "anchor_hint": "落在纪念日上，通常有锚点"
+                    "anchor_hint": localized_text(
+                        getattr(caller, "language", "zh"),
+                        "落在纪念日上，通常有锚点",
+                        "This falls on a listed special date and may have a strong anchor.",
+                        "記念日の思い出なので、強い手がかりがあるかもしれない。",
+                    )
                     if v.anniversary_memory(m, state)
                     else "",
                 }
             )
-        task = json.dumps(rows, ensure_ascii=False)
+        task = json.dumps(wire_values(rows, getattr(caller, "language", "zh")), ensure_ascii=False)
         accepted, issues = {}, []
         for attempt in range(2):
             result, codes, batch_error = _retention_response(
@@ -563,7 +571,7 @@ def fact_anchor_stage(fact, current):
     return max((n for n in (30, 90, 180) if age >= n), default=0)
 
 
-def fact_retention_task(batch, current, history=None, *, read_diary=None):
+def fact_retention_task(batch, current, history=None, *, read_diary=None, language="zh"):
     """Current facts plus archival evidence and deduplicated source-day diaries."""
     from . import layer2_v2 as v
     from .layer2_aging import last_model_judgment
@@ -619,7 +627,7 @@ def fact_retention_task(batch, current, history=None, *, read_diary=None):
                 days_since_mention=(
                     v.day(current) - v.day(v.last_mentioned(fact))
                 ).days,
-                block_title=v.BLOCK_TITLES[fact["block"]],
+                block_title=v.block_title(fact["block"], language),
                 topic=fact["topic"],
                 temporal_class=fact["temporal_class"],
                 expected_end_on=fact.get("expected_end_on") or "",
@@ -633,8 +641,12 @@ def fact_retention_task(batch, current, history=None, *, read_diary=None):
         if text is not None
     ]
     return (
-        json.dumps(rows, ensure_ascii=False)
-        + "\n【来源日记（同批去重）】\n"
+        json.dumps(wire_values(rows, language), ensure_ascii=False)
+        + localized_text(
+            language, "\n【来源日记（同批去重）】\n",
+            "\n【Source diaries (deduplicated per batch)】\n",
+            "\n【出典の日記（バッチ内で重複除去）】\n",
+        )
         + json.dumps(shared, ensure_ascii=False)
     )
 
@@ -689,7 +701,10 @@ def decide_fact_retention(state, current, caller, run_dir, *, history=None, read
     pending.sort(key=lambda f: (f["last_updated_on"], f["fact_id"]))
     for offset in range(0, len(pending), 8):
         batch = pending[offset : offset + 8]
-        task = fact_retention_task(batch, current, history, read_diary=read_diary)
+        task = fact_retention_task(
+            batch, current, history, read_diary=read_diary,
+            language=getattr(caller, "language", "zh"),
+        )
         texts = {f["fact_id"]: f["topic"] + f["statement"] for f in batch}
         problems = []
         accepted = {}

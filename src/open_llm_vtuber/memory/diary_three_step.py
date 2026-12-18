@@ -17,6 +17,7 @@ from yaml import YAMLError
 
 from ..config_manager.utils import read_yaml
 from ..official_route.record_storage import process_lock, replace_text
+from .diary_locale import ensure_diary_title
 from .diary_sentence_edits import apply_edits, parse_edits
 from .diary_three_step_inputs import (
     CHECK,
@@ -30,6 +31,9 @@ from .diary_three_step_inputs import (
     build_write_user,
     record_json,
     request_body,
+)
+from .japanese_output import (
+    foreign_ideographs, introduced_characters, japanese_feedback, retained_japanese_characters,
 )
 from .memory_llm_fallback import deepseek_memory_settings, load_memory_model_override
 from ..reply_language import reply_language_from_conf
@@ -220,7 +224,7 @@ def _write_json(path, payload):
     replace_text(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
 
 
-def _evaluate(stage, reply):
+def _evaluate(stage, reply, language="zh"):
     if reply.error:
         return None, reply.error
     if reply.http_status != 200:
@@ -236,12 +240,19 @@ def _evaluate(stage, reply):
         return None, "invalid_content"
     try:
         if stage == READ:
-            return build_record(json.loads(reply.content)), None
+            return build_record(json.loads(reply.content), language), None
         if stage == CHECK:
-            return parse_edits(reply.content), None
+            return parse_edits(reply.content, language), None
     except (ValueError, TypeError, KeyError):
         return None, "invalid_stage_json"
     return reply.content, None
+
+
+def _stage_japanese_characters(stage, value, language, allowed):
+    if stage == READ or value is None:
+        return ""
+    texts = (edit["改成"] for edit in value) if stage == CHECK else (value,)
+    return introduced_characters(language, texts, allowed=allowed)
 
 
 class DayJournal:
@@ -256,18 +267,38 @@ class DayJournal:
             for path in sorted(self.attempt_root.glob("*.json"))
         ]
 
-    def stage(self, stage, body, send):
+    def stage(self, stage, body, send, language="zh", *, allowed=frozenset()):
         digest = sha256(body).hexdigest()
+        retry_chars = ""
+        usable = None
         for entry in reversed(self.entries):
             if (
                 entry["step"] == stage
                 and entry["request_sha256"] == digest
                 and not entry["failure"]
             ):
-                return entry
-        for number in (1, 2):
-            reply = send(body)
-            value, failure = _evaluate(stage, reply)
+                chars = _stage_japanese_characters(stage, entry["value"], language, allowed)
+                if not chars or entry.get("japanese_remaining"):
+                    return entry
+                retry_chars, usable = chars, entry
+                break
+            if (entry["step"] == stage and entry["request_sha256"] == digest
+                    and entry.get("japanese_retry")):
+                retry_chars, usable = entry["japanese_retry"], entry
+                break
+        for number in ((2,) if usable else (1, 2)):
+            sent = body
+            if retry_chars:
+                payload = json.loads(body)
+                payload["messages"][-1]["content"] += "\n\n" + japanese_feedback(retry_chars)
+                sent = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            reply = send(sent)
+            value, failure = _evaluate(stage, reply, language)
+            chars = _stage_japanese_characters(stage, value, language, allowed)
+            if failure and usable is not None:
+                # Keep a structurally valid result if its language repair failed.
+                value, failure = usable["value"], None
+                chars = _stage_japanese_characters(stage, value, language, allowed)
             entry = {
                 "step": stage,
                 "request_sha256": digest,
@@ -281,12 +312,20 @@ class DayJournal:
                 "value": value,
                 "raw_base64": base64.b64encode(reply.raw).decode("ascii"),
             }
+            if chars:
+                if number == 1:
+                    entry["failure"] = "japanese_characters"
+                    entry["japanese_retry"] = chars
+                    retry_chars, usable = chars, entry
+                else:
+                    entry["japanese_remaining"] = chars
+                    retained_japanese_characters(f"diary/{stage}", chars)
             _write_json(
                 self.attempt_root / f"{len(self.entries) + 1:06d}-{stage}.json", entry
             )
             self.entries.append(entry)
             self.write_usage()
-            if failure != "empty_content":
+            if entry["failure"] not in ("empty_content", "japanese_characters"):
                 return entry
         return entry
 
@@ -307,12 +346,13 @@ class DayJournal:
 def _publish_day(day, diary_path, root, source, send, language="zh"):
     journal = DayJournal(root)
     # Freeze the exact input while resuming this day's persisted steps.
-    blank_request = root / "blank_request.json"
+    suffix = "" if language == "zh" else f".{language}"
+    blank_request = root / f"blank_request{suffix}.json"
     if blank_request.is_file():
         return _publish_blank_day(
-            day, diary_path, journal, blank_request.read_bytes(), send
+            day, diary_path, journal, blank_request.read_bytes(), send, language
         )
-    material_file = root / "read_material.txt"
+    material_file = root / f"read_material{suffix}.txt"
     if material_file.exists():
         material = material_file.read_bytes().decode("utf-8")
     else:
@@ -320,10 +360,10 @@ def _publish_day(day, diary_path, root, source, send, language="zh"):
         if isinstance(source_input, BlankDiaryInput):
             body = source_input.request_body()
             replace_text(blank_request, body.decode("utf-8"))
-            return _publish_blank_day(day, diary_path, journal, body, send)
-        material = build_read_user(day, source_input)
+            return _publish_blank_day(day, diary_path, journal, body, send, language)
+        material = build_read_user(day, source_input, language)
         replace_text(material_file, material)
-    read = journal.stage(READ, request_body(READ, material), send)
+    read = journal.stage(READ, request_body(READ, material, language), send, language)
     if read["failure"]:
         _write_json(
             root / "status.json", {"failed_step": READ, "reason": read["failure"]}
@@ -339,8 +379,9 @@ def _publish_day(day, diary_path, root, source, send, language="zh"):
     )
     replace_text(root / "sentence_record.json", record_json(record))
 
-    user = build_write_user(day, material, record)
-    write = journal.stage(WRITE, request_body(WRITE, user, language), send)
+    user = build_write_user(day, material, record, language)
+    allowed = foreign_ideographs(material) if language == "ja" else frozenset()
+    write = journal.stage(WRITE, request_body(WRITE, user, language), send, language, allowed=allowed)
     if write["failure"]:
         _write_json(
             root / "status.json", {"failed_step": WRITE, "reason": write["failure"]}
@@ -353,7 +394,7 @@ def _publish_day(day, diary_path, root, source, send, language="zh"):
     replace_text(root / "draft.txt", draft)
 
     check = journal.stage(
-        CHECK, request_body(CHECK, build_check_user(day, user, draft), language), send
+        CHECK, request_body(CHECK, build_check_user(day, user, draft, language), language), send, language, allowed=allowed
     )
     if check["failure"]:
         final = draft
@@ -374,12 +415,13 @@ def _publish_day(day, diary_path, root, source, send, language="zh"):
         None if check["failure"] else {"问题": check["value"]},
     )
     _write_json(root / "edit_log.json", review)
+    final = ensure_diary_title(final, day, language)
     return _publish_final(diary_path, root, final, {"check": review["status"]})
 
 
-def _publish_blank_day(day, diary_path, journal, body, send):
+def _publish_blank_day(day, diary_path, journal, body, send, language="zh"):
     root = journal.root
-    write = journal.stage(BLANK_WRITE, body, send)
+    write = journal.stage(BLANK_WRITE, body, send, language)
     if write["failure"]:
         _write_json(
             root / "status.json",
@@ -396,8 +438,9 @@ def _publish_blank_day(day, diary_path, journal, body, send):
         root / "edit_log.json",
         {"status": "not_applicable", "reason": "blank_day", "edits": []},
     )
+    final = ensure_diary_title(draft, day, language)
     return _publish_final(
-        diary_path, root, draft, {"blank_day": True, "check": "not_applicable"}
+        diary_path, root, final, {"blank_day": True, "check": "not_applicable"}
     )
 
 

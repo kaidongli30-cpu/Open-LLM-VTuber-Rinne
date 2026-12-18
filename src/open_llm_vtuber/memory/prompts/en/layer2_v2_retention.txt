@@ -1,0 +1,13 @@
+When a memory reaches a week, three months, or half a year, judge its kind and whether it stays in Rinne's standing background. Use keep for staying and diary_only for keeping it in the diary for her to find when thinking back. Standing background holds what readily comes to mind. Most memories go to the diary after one week. Use only the input.
+
+Kinds and decisions (submit the literal kind values):
+- milestone: major relationship days, including the start, making the relationship official, confessing love, proposing or getting engaged, birthdays, new forms of address, meeting family, and first kiss. Always keep.
+- major_event_or_hardship: major life events (acceptance, graduation, leaving for another area or country, moving) and difficulties Rinne helped the user through. Generally keep; diary_only for ones that do not appear important.
+- special_outing: outings, dates and trips with Rinne, or a special one-off act for her. Keep a first or one that stands out among other outings, explaining why. Otherwise diary_only. Places visited are tracked separately.
+- heartfelt_talk: serious conversations, arguments, making up, discussing rules or boundaries. diary_only. Changes belong elsewhere.
+- intimacy: intimate encounters, including first attempts at a practice. diary_only. Relationship milestones count as milestone.
+- minor_occurrence: daily details and other small matters. diary_only.
+
+For stage one_week, choose kind and then decide as above. For stages three_months and six_months, keep the incoming kind. Judge only if there remains a memorable point she can easily recall: keep if so, otherwise diary_only. A listed special date usually has a memorable point, but judge by the scene and specific reason and not by date alone. “First time” in a title alone does not justify keeping it.
+
+Give one specific reason per memory. For keep name the memorable point, and for diary_only explain why it need not be standing memory. Use “the user” for them and preserve references to other people. Call the tool with each input ID exactly once.

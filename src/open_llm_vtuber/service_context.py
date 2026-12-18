@@ -3,6 +3,8 @@ import os
 import json
 from typing import Callable
 from loguru import logger
+from .prompt_locale import localized_text
+from .ui_messages import context_reply_language, ui_error_message
 from fastapi import WebSocket
 
 from prompts import prompt_loader
@@ -29,7 +31,6 @@ from .memory.flash_recall import warm_up as warm_up_flash_recall
 from .memory.memory_llm_fallback import is_usable_api_key
 from .reply_language import (
     EN_TO_JA_SYSTEM_PROMPT,
-    apply_reply_language,
     normalize_reply_language,
     set_current_reply_language,
     translation_needed,
@@ -225,6 +226,7 @@ class ServiceContext:
         self._effective_use_mcpp = bool(use_mcpp)
 
         if use_mcpp and enabled_servers:
+            language = context_reply_language(self)
             # 1. Initialize ServerRegistry
             self.mcp_server_registery = (
                 self.tool_adapter.server_registery
@@ -237,7 +239,10 @@ class ServiceContext:
                 logger.error(
                     "ToolAdapter not initialized before calling _init_mcp_components."
                 )
-                self.mcp_prompt = "[Error: ToolAdapter not initialized]"
+                self.mcp_prompt = localized_text(
+                    language, "[Error: ToolAdapter not initialized]", "[Error: ToolAdapter not initialized]",
+                    "[エラー：ツールアダプターを初期化できませんでした]",
+                )
                 return  # Exit if ToolAdapter is mandatory and not initialized
 
             try:
@@ -245,10 +250,10 @@ class ServiceContext:
                     await self.tool_adapter.get_server_and_tool_info(enabled_servers)
                 )
                 mcp_prompt_string = self.tool_adapter.construct_mcp_prompt_string(
-                    servers_info
+                    servers_info, language=language
                 )
                 openai_tools, claude_tools = self.tool_adapter.format_tools_for_api(
-                    raw_tools_dict
+                    raw_tools_dict, language=language
                 )
                 # Store the generated prompt string
                 self.mcp_prompt = mcp_prompt_string
@@ -274,12 +279,15 @@ class ServiceContext:
                 )
                 # Ensure dependent components are not created if construction fails
                 self.tool_manager = None
-                self.mcp_prompt = "[Error constructing MCP tools/prompt]"
+                self.mcp_prompt = localized_text(
+                    language, "[Error constructing MCP tools/prompt]", "[Error constructing MCP tools/prompt]",
+                    "[MCPツールまたは説明を作成できませんでした]",
+                )
 
             # 4. Initialize MCPClient
             if self.mcp_server_registery:
                 self.mcp_client = MCPClient(
-                    self.mcp_server_registery, self.send_text, self.client_uid
+                    self.mcp_server_registery, self.send_text, self.client_uid, language=language
                 )
                 logger.info("MCPClient initialized for this session.")
             else:
@@ -299,6 +307,7 @@ class ServiceContext:
                     media_settings=settings_from_character_config(
                         self.character_config
                     ),
+                    language=language,
                 )
                 logger.info("ToolExecutor initialized for this session.")
             else:
@@ -603,15 +612,13 @@ class ServiceContext:
             self.agent_engine is not None
             and agent_config == self.character_config.agent_config
             and persona_prompt == self.character_config.persona_prompt
-            and reply_language == current_language
+            and reply_language == getattr(self, "_agent_reply_language", current_language)
         ):
             logger.debug("Agent already initialized with the same config.")
             return
 
         set_current_reply_language(reply_language)
-        system_prompt = await self.construct_system_prompt(
-            apply_reply_language(persona_prompt, reply_language)
-        )
+        system_prompt = await self.construct_system_prompt(persona_prompt, reply_language)
 
         # Pass avatar to agent factory
         avatar = self.character_config.avatar or ""  # Get avatar from config
@@ -642,6 +649,7 @@ class ServiceContext:
             # Save the current configuration
             self.character_config.agent_config = agent_config
             self.system_prompt = system_prompt
+            self._agent_reply_language = reply_language
 
         except Exception as e:
             logger.error("Failed to initialize agent: {}", type(e).__name__)
@@ -713,7 +721,9 @@ class ServiceContext:
 
     # ==== utils
 
-    async def construct_system_prompt(self, persona_prompt: str) -> str:
+    async def construct_system_prompt(
+        self, persona_prompt: str, reply_language: str | None = None
+    ) -> str:
         """
         Append tool prompts to persona prompt.
 
@@ -723,6 +733,9 @@ class ServiceContext:
         Returns:
         - str: The system prompt with all tool prompts appended.
         """
+        if reply_language is None:
+            reply_language = getattr(self.character_config, "reply_language", "zh")
+        persona_prompt = prompt_loader.localize_persona(persona_prompt, reply_language)
         logger.debug("Constructing persona prompt: chars={}", len(persona_prompt))
 
         for prompt_name, prompt_file in self.system_config.tool_prompts.items():
@@ -732,7 +745,7 @@ class ServiceContext:
             ):
                 continue
 
-            prompt_content = prompt_loader.load_util(prompt_file)
+            prompt_content = prompt_loader.load_util(prompt_file, reply_language)
 
             if prompt_name == "live2d_expression_prompt":
                 prompt_content = prompt_content.replace(
@@ -813,7 +826,12 @@ class ServiceContext:
                     json.dumps(
                         {
                             "type": "config-switched",
-                            "message": f"Switched to config: {config_file_name}",
+                            "message": localized_text(
+                                context_reply_language(self),
+                                f"Switched to config: {config_file_name}",
+                                f"Switched to config: {config_file_name}",
+                                f"設定を切り替えました：{config_file_name}",
+                            ),
                         }
                     )
                 )
@@ -831,7 +849,9 @@ class ServiceContext:
                 json.dumps(
                     {
                         "type": "error",
-                        "message": f"Error switching configuration: {error_text(e)}",
+                        "message": ui_error_message(
+                            context_reply_language(self), "config", f"Error switching configuration: {error_text(e)}",
+                        ),
                         # The client puts its character picker back.
                         "request": "switch-config",
                     }

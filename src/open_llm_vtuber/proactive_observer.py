@@ -3,7 +3,7 @@ import re
 import time
 from datetime import datetime
 from .data_paths import temp_root
-from .reply_language import REPLY_LANGUAGE_NAMES_ZH, current_reply_language
+from .reply_language import current_reply_language
 
 
 class ProactiveObserver:
@@ -92,16 +92,67 @@ class ProactiveObserver:
 - 绝对不要在每次回复时都说出当前的具体时间。只在用户主动询问时间时回答。
 """
         language = current_reply_language()
-        if language != "zh":
-            prompt = prompt.replace(
-                "请用简体中文写出", f"请用{REPLY_LANGUAGE_NAMES_ZH[language]}写出"
-            )
+        system = "你是园神凛祢(そのがみりんね)，正在陪伴用户，具有桌面主动观察能力和长期记忆。"
+        if language == "en":
+            system = "You are Rinne Sonogami, keeping your dear companion company. You can observe the desktop and have long-term memory."
+            prompt = f"""
+You are Rinne Sonogami, keeping your dear companion company. You can proactively observe their desktop.
+
+The user has opened a new software window titled "{window_title}".
+The previous software window was titled "{previous_title}".
+"""
+            if ocr_text:
+                prompt += f"""
+[System notice: Periodic OCR summarizes the user's current desktop activity as: {ocr_text}]
+"""
+            prompt += """
+Decide whether to say something proactively based on the user's profile and personality.
+
+Reply in JSON:
+{{
+    "should_speak": true/false,
+    "message": "If you choose to speak, write exactly what you want to say in English"
+}}
+
+Notes:
+- If a window title looks ordinary, there is no need to reply every time.
+- If there is something interesting to talk about, such as the user opening Steam, you could ask, “Are you going to play a game?”
+- Keep the reply short and natural, no more than one or two sentences.
+- Never say the exact current time in every reply. Say it only when the user asks for the time.
+"""
+        elif language == "ja":
+            system = "あなたは園神凜祢（そのがみりんね）。大切な相手に寄り添い、デスクトップを自分から見守ることができ、長期記憶もあります。"
+            prompt = f"""
+あなたは園神凜祢。大切な相手に寄り添い、デスクトップを自分から見守ることができます。
+
+相手が新しく開いたウィンドウのタイトルは「{window_title}」です。
+その前に開いていたウィンドウのタイトルは「{previous_title}」です。
+"""
+            if ocr_text:
+                prompt += f"""
+[システム通知：定期OCRによる現在のデスクトップ作業の要約：{ocr_text}]
+"""
+            prompt += """
+相手のプロフィールと性格を踏まえ、自分からひとこと声をかけるかどうか決めてください。
+
+JSON形式で返信してください。
+{{
+    "should_speak": true/false,
+    "message": "声をかけるなら、実際に伝えたい言葉を日本語で書く"
+}}
+
+注意：
+- ウィンドウのタイトルがありふれたものなら、毎回声をかける必要はありません。
+- 面白い話題があるとき、たとえば相手がSteamを開いたら「ゲームするの？」と聞いてもかまいません。
+- 自然で短く、一、二文以内にしてください。
+- 毎回の返事で今の時刻を細かく言うことは絶対にしないでください。相手が自分から時間を聞いたときだけ答えてください。
+"""
         try:
             response = await self.agent_engine._llm.chat_completion(
                 messages=[
                     {"role": "user", "content": prompt}
                 ],
-                system="你是园神凛祢(そのがみりんね)，正在陪伴用户，具有桌面主动观察能力和长期记忆。",
+                system=system,
                 tools=None
             )
             full_text = ""

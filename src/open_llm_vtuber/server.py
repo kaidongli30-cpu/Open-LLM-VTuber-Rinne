@@ -39,6 +39,11 @@ from .usage_today import get_usage_meter
 from .settings_api import SettingsAPI
 from .client_files_api import ClientFilesAPI
 from .memory import memory_status_report as memory_report
+from .memory.memory_notification_locale import (
+    localize_memory_notification,
+    with_memory_notification_locales,
+)
+from .prompt_locale import format_memory_date, localized_text
 from .memory.daily_child_event_providers import load_daily_child_event_settings
 from .memory.daily_child_events import ChildEventWorkerLaunch, default_work_root
 from .memory.idle_child_events import IdleChildEventWorker, stop_child_event_worker
@@ -427,14 +432,25 @@ class WebSocketServer:
 
     def _announce_child_event_start(self, launch: ChildEventWorkerLaunch) -> None:
         day = date.fromisoformat(launch.memory_day)
+
+        def message(language):
+            label = format_memory_date(day, language)
+            return localized_text(
+                language, f"开始整理{label}的事件",
+                f"Starting event processing for {label}", f"{label}のイベントの整理を開始します",
+            )
+
         task = asyncio.create_task(
             self.ws_handler.publish_system_notification(
-                {
-                    "type": "memory-notification",
-                    "level": "info",
-                    "memory_day": launch.memory_day,
-                    "message": f"开始整理{day.month}月{day.day}日的事件",
-                }
+                with_memory_notification_locales(
+                    {
+                        "type": "memory-notification",
+                        "level": "info",
+                        "memory_day": launch.memory_day,
+                        "message": message("zh"),
+                    },
+                    message=message,
+                )
             )
         )
         self._background_tasks.add(task)
@@ -784,9 +800,15 @@ class WebSocketServer:
         if dispatcher is None or config is None:
             return
         recipient = recipient_id or config.qq_recipient_openid
-        message = str(notification.get("message", "")).strip()
-        description = str(notification.get("description", "")).strip()
-        text = "：".join(part for part in (message, description) if part)
+        language = getattr(
+            getattr(getattr(self, "config", None), "character_config", None),
+            "reply_language", "zh",
+        )
+        display = localize_memory_notification(notification, language)
+        message = str(display.get("message", "")).strip()
+        description = str(display.get("description", "")).strip()
+        separator = localized_text(language, "：", ": ", "：")
+        text = separator.join(part for part in (message, description) if part)
         if not text:
             return
         result = await dispatcher.dispatch(
@@ -807,7 +829,7 @@ class WebSocketServer:
     @staticmethod
     def _notification_task_id(prefix: str, notification: dict) -> str:
         canonical = json.dumps(
-            notification,
+            localize_memory_notification(notification, "zh"),
             ensure_ascii=False,
             sort_keys=True,
             separators=(",", ":"),
@@ -897,45 +919,65 @@ class WebSocketServer:
         if statuses <= {"skipped"}:
             return None
         day = date.fromisoformat(memory_day)
-        label = f"{day.month}月{day.day}日"
         failures = sorted(
             (kind, outcome)
             for kind, outcome in outcomes.items()
             if outcome["status"] == "failed"
         )
         published = "published" in statuses
+
+        def message(language):
+            label = format_memory_date(day, language)
+            if not failures:
+                return localized_text(
+                    language, f"{label}的记忆整理好了",
+                    f"Memories for {label} are ready", f"{label}の記憶の整理が完了しました",
+                )
+            if published:
+                return localized_text(
+                    language, f"{label}的记忆整理好了一部分",
+                    f"Some memories for {label} are ready", f"{label}の記憶の一部を整理しました",
+                )
+            return localized_text(
+                language, f"{label}的记忆没有整理好",
+                f"Could not finish processing memories for {label}", f"{label}の記憶の整理が完了しませんでした",
+            )
+
         if not failures:
             notice = {
                 "type": "memory-notification",
                 "level": "success",
-                "message": f"{label}的记忆整理好了",
+                "message": message("zh"),
                 "action": "open-memory",
                 "memory_day": memory_day,
             }
-            if outcomes.get("layer2", {}).get("v1_transition") == "published":
-                notice["description"] = memory_report.transition_success_text()
-            return notice
-        description = "\n".join(
-            outcome.get("description")
-            or memory_report.translate_failure(
-                kind, outcome.get("result")
-            ).description()
-            for kind, outcome in failures
-        )
+            transition = outcomes.get("layer2", {}).get("v1_transition") == "published"
+            description = memory_report.transition_success_text if transition else None
+            if transition:
+                notice["description"] = description("zh")
+            return with_memory_notification_locales(notice, message=message, description=description)
+
+        def description(language):
+            return "\n".join(
+                (outcome.get("description") if language == "zh" else None)
+                or memory_report.translate_failure(
+                    kind, outcome.get("result"), language=language,
+                ).description(language)
+                for kind, outcome in failures
+            )
+
         notification = {
             "type": "memory-notification",
             "level": "error",
-            "message": (
-                f"{label}的记忆整理好了一部分"
-                if published
-                else f"{label}的记忆没有整理好"
-            ),
-            "description": description,
+            "message": message("zh"),
+            "description": description("zh"),
             "memory_day": memory_day,
         }
         if published:
             notification["action"] = "open-memory"
-        return notification
+        return with_memory_notification_locales(
+            notification, message=message, description=description,
+        )
 
     async def _monitor_recent_diary_worker(
         self, launch: RecentDiaryWorkerLaunch

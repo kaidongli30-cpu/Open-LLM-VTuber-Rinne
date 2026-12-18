@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .child_event_card import HEADER_LABELS
+
 import hashlib
 import json
 import re
@@ -181,7 +183,7 @@ class FlashSemanticIndex:
         for card, (path, hint) in index.semantic_sources.items():
             body = " ".join(
                 line for line in card.body.splitlines()
-                if not line.startswith(("事件名称：", "时间：", "景："))
+                if not line.startswith(HEADER_LABELS)
             )
             title = self.clean(card.title or path.stem)
             summary = self.clean(hint.summary if hint and hint.summary else body[:100])
