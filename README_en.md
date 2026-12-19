@@ -19,8 +19,8 @@
 </p>
 
 <p align="center">
-  <a href="https://www.modelscope.cn/models/MoneShizuka/rinne-desktop"><b>Download (ModelScope)</b></a> ·
-  <a href="https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.6">Download (GitHub)</a> ·
+  <a href="https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.6"><b>Download (GitHub)</b></a> ·
+  <a href="https://www.modelscope.cn/models/MoneShizuka/rinne-desktop">Download (ModelScope)</a> ·
   <a href="https://www.bilibili.com/video/BV141CyzaECP">Promo video</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#memory">Memory system</a> ·
@@ -28,7 +28,7 @@
 </p>
 
 <p align="center">
-  <img src="public_docs/readme-images/screenshot-main-en-306.png" alt="The Rinne's Eden 3.0.6 main window: chat on the left, Rinne on the right" width="88%">
+  <img src="docs/images/readme/screenshot-main-en.png" alt="The Rinne's Eden 3.0.6 main window: chat on the left, Rinne on the right" width="88%">
   <br>
   <sub>The 3.0.6 main window in English: chat on the left, Rinne on the right. Switch to pet mode and she sits in a corner of your desktop.</sub>
 </p>
@@ -88,7 +88,7 @@ Choose Chinese, English, or Japanese during installation. The interface and writ
 <p align="center">
   <img src="docs/images/readme/wardrobe-en.jpg" alt="Six of Rinne's outfits: summer uniform, winter uniform, cardigan, pajamas, sailor uniform and coat" width="100%">
   <br>
-  <sub>6 of her 9 outfits. The three on the left come from the game; the three on the right are the author's original designs (CC BY-NC 4.0). Change outfits in 设置 › 形象与换装 (Settings › Appearance and Outfits); she changes once she has finished speaking.</sub>
+  <sub>6 of her 9 outfits. The three on the left come from the game; the three on the right are the author's original designs (CC BY-NC 4.0). Change outfits in Settings › Appearance & outfits; she changes once she has finished speaking.</sub>
 </p>
 
 <p align="center">
@@ -170,15 +170,32 @@ Ways to support Rinne:
 <a id="quick-start"></a>
 ## Quick start
 
-1. Download the installer (about 0.4 GB) from [ModelScope](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop) or [GitHub](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.6) and double-click it. The installer isn't code-signed, so Windows may show "Windows protected your PC": click "More info", then "Run anyway".
+1. Download the installer (about 0.4 GB) from [GitHub](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.6) or [ModelScope](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop) and double-click it. GitHub downloads are faster outside China. The installer isn't code-signed, so Windows may show "Windows protected your PC": click "More info", then "Run anyway".
 2. On first launch, pick a folder for Rinne's files with a short path, such as `D:\Rinne` (63 characters at most), and wait while she downloads what she needs (about 5 GB).
-3. In Settings › Models & Keys, enter your DeepSeek API key, save, and restart when prompted. Then you can talk to her. You can create a key at <https://platform.deepseek.com/api_keys> after a small top-up.
+3. Open **Settings › Models & keys**, fill in **DeepSeek key**, save, and restart when prompted. Then you can talk to her. You can create a key at <https://platform.deepseek.com/api_keys> after a small top-up.
 
-Every step in detail, the FAQ and the advanced settings are in the [Chinese guide](README.md#guide). The promo video also includes a very short install tutorial:
+See the [desktop guide](#guide) for setup and everyday use. The promo video also includes a short install tutorial:
 
 <p align="center">
   <a href="https://www.bilibili.com/video/BV141CyzaECP"><img src="docs/images/readme/video-card-en.png" alt="Watch the Rinne's Eden 3.0 promo video on Bilibili" width="600"></a>
 </p>
+
+<a id="guide"></a>
+## Desktop guide
+
+### Install and set up
+
+- Download `open-llm-vtuber-3.0.6-setup.exe` from [GitHub](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.6) or [ModelScope](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop). GitHub downloads are faster outside China.
+- Choose English when the installer asks for a language. On first launch, choose a folder for Rinne's files, such as `D:\Rinne`. The app downloads about 5 GB on first launch, and the initial setup needs about 20 GB of free space.
+- Open **Settings › Models & keys**. Enter your **DeepSeek key**, use **Test** to check it, and save. Restart Rinne when prompted.
+
+### Use Rinne
+
+- Switch between **Window mode** and **Pet mode** from the tray menu.
+- To change clothes, open **Settings › Appearance & outfits** and select **Choose an outfit**.
+- Open **Settings › Memory** for **Personal background**, **Events**, and **Custom instructions**. Use **Photos & files** for photos and files.
+- Under **Models & keys**, you can toggle **Web search**. For video, go to **Advanced**, add a key under **Gemini settings**, and turn on **Video understanding**.
+- If you have a 2.x installation, select **Choose the old folder** during first launch, or open **General › Advanced › Import from an older version** later.
 
 ## Release history
 
@@ -186,7 +203,7 @@ Every step in detail, the FAQ and the advanced settings are in the [Chinese guid
 | --- | --- | --- |
 | [3.0.6](CHANGELOG.md#306---2026-12-20) | 2026-12-20 | Adds English and Japanese to the interface and written replies. Diaries and memories follow the reply language, and Rinne always speaks Japanese. Ko-fi joins the English and Japanese support pages. The local-model hint is removed. |
 
-[Full changelog](CHANGELOG.md)
+[Full changelog](CHANGELOG.md) · [Download 3.0.6 (GitHub)](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.6) · [Download 3.0.6 (ModelScope)](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop)
 
 <a id="license"></a>
 ## License and credits
