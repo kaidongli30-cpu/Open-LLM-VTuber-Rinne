@@ -891,6 +891,14 @@ async def process_single_conversation(
                         # QQ outputs are individual message lines. Keep their
                         # boundaries when the next turn reloads this history.
                         full_response += "\n"
+                    elif (
+                        getattr(context.character_config, "reply_language", "zh") == "en"
+                        and full_response
+                        and response_text
+                        and (full_response[-1].isalnum() or full_response[-1] in ".!?")
+                        and (response_text[0].isalnum() or response_text[0] in "\"'\u2018\u201c")
+                    ):
+                        full_response += " "
                     full_response += response_text
                 else:
                     logger.warning(

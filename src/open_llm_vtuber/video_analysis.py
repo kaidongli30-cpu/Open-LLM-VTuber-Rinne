@@ -784,7 +784,7 @@ async def analyze_image_inputs(
                 observations.append(localized_text(
                     language,
                     f"图片《{display_name}》：\n",
-                    f"Image “{display_name}”:\n",
+                    f"Image \"{display_name}\":\n",
                     f"画像「{display_name}」：\n",
                 ) + text)
                 details.append(
@@ -1093,7 +1093,7 @@ async def analyze_video_attachments(
                 observations.append(localized_text(
                     language,
                     f"视频《{display_name}》：\n",
-                    f"Video “{display_name}”:\n",
+                    f"Video \"{display_name}\":\n",
                     f"動画「{display_name}」：\n",
                 ) + (text if language == "zh" else _format_segment_observations(
                     segments, completed, language
@@ -1143,7 +1143,7 @@ async def analyze_video_attachments(
                         + ("、".join(missing) or "最终完整观察未能保存")
                         + "。必须坦率说明未完整读取，不能回答或推断缺失部分，"
                         "不得根据文件名、用户问题或常识补写。若需完整内容，请稍后重试。\n\n",
-                        f"Video “{display_name}” was only partly observed ({count} segments).\n"
+                        f"Video \"{display_name}\" was only partly observed ({count} segments).\n"
                         "The evidence below covers only the completed segments. Missing coverage: "
                         + (", ".join(missing) or "the final complete observation could not be saved")
                         + ". Explain that the video was read only in part. Do not answer about or infer "

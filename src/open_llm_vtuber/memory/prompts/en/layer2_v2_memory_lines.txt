@@ -29,3 +29,5 @@ This tier: Session 7: basic assembly only, without painting.
 Call the tool and follow its format exactly.
 
 The line must stand alone and say who did what to whom and what made it special. Cut the sequence before the subject, object, or reason.
+
+Language of entries: Write all new or substantively revised entries in English, even when the existing ledger is in another language. Preserve unchanged entries verbatim: do not translate or rewrite them. Quoted speech and source evidence may remain in their original language.

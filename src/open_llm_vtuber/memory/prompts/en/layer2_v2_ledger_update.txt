@@ -163,3 +163,5 @@ Add 8 facts, update 10, retire 8, review and keep 5, mention 8 old facts, add 1 
 Call the tool to submit the result, following its parameter format exactly. Use ISO YYYY-MM-DD in date fields.
 
 Leave incidental scene details, such as a seat row or film rating, out of facts.
+
+Language of entries: Write all new or substantively revised entries in English, even when the existing ledger is in another language. Preserve unchanged entries verbatim: do not translate or rewrite them. Quoted speech and source evidence may remain in their original language.

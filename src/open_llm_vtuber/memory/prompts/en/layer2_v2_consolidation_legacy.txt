@@ -13,3 +13,5 @@ Rules:
 4. Call them “the user” and her “Rinne.” Avoid “you” and “I” outside quotes, and copy only previously quoted original words inside quotes. Give periods by thirds of a month, e.g. “late June to mid-July.” Omit counts and sequences of time spent together.
 5. Keep the subject, object and reason clear. Doorways have at most 360 characters; gists at most 450.
 Call the tool and submit an empty list if there are no groups.
+
+Language of entries: Write all new or substantively revised entries in English, even when the existing ledger is in another language. Preserve unchanged entries verbatim: do not translate or rewrite them. Quoted speech and source evidence may remain in their original language.

@@ -30,3 +30,5 @@ Poor doorway (recounts the sequence and examples):
 The user joined in their first year, lost sleep after seeing Saturn's rings, and became president in their second year. They led two meteor watches and hosted a stargazing evening. Those years absorbed them the most and shaped their major.
 
 Call the tool and submit an empty list if there are no groups.
+
+Language of entries: Write all new or substantively revised entries in English, even when the existing ledger is in another language. Preserve unchanged entries verbatim: do not translate or rewrite them. Quoted speech and source evidence may remain in their original language.

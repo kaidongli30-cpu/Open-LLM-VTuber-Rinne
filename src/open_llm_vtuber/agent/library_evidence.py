@@ -239,13 +239,13 @@ class LibraryTurnEvidence:
                 return localized_text(
                     language,
                     f"[embarrassed]（有些不好意思地靠近你）用户，你说的{label}，这次还没能打开确认……抱歉呀，本来想和你一起再看看的。",
-                    f"[embarrassed](I move a little closer, embarrassed.) I couldn’t open {english} to check it this time. I’m sorry. I wanted to look at it with you again.",
+                    f"[embarrassed](I move a little closer, embarrassed.) I couldn't open {english} to check it this time. I'm sorry. I wanted to look at it with you again.",
                     f"[embarrassed]（少し照れながらそばに寄る）話してくれた{japanese}、今回は開いて確かめられなかったの……ごめんね。一緒にもう一度見たかったな。",
                 )
             return localized_text(
                 language,
                 f"[embarrassed]（轻轻捏了捏你的手）用户，我刚刚翻了一圈，还没翻到你说的{label}……有点不好意思，本来想拿出来和你一起看的。",
-                f"[embarrassed](I gently squeeze your hand.) I had a look, but I still haven’t found {english}. I’m a little embarrassed. I wanted to take it out and see it with you.",
+                f"[embarrassed](I gently squeeze your hand.) I had a look, but I still haven't found {english}. I'm a little embarrassed. I wanted to take it out and see it with you.",
                 f"[embarrassed]（そっとあなたの手を握る）ひと通り探したけど、話してくれた{japanese}はまだ見つかってないの……ちょっと恥ずかしいな。一緒に見たかったんだけど。",
             )
         # A successful subsequent read recovers a failed search, but not a
@@ -265,7 +265,7 @@ class LibraryTurnEvidence:
             ):
                 return localized_text(
                     language, f"{reply}\n另外，{notice}读取失败，我还没能确认它的内容。",
-                    f"{reply}\nI also couldn’t read {notice}, so I haven’t been able to check the contents.",
+                    f"{reply}\nI also couldn't read {notice}, so I haven't been able to check the contents.",
                     f"{reply}\nそれと、{notice}は読み取れなかったから、まだ中身を確かめられていないの。",
                 )
         return reply

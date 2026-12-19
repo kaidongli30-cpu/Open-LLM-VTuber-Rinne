@@ -388,7 +388,7 @@ def validate_model_response(
     }
 
 
-def _safe_title(title: str, language: str | None = None) -> str:
+def _safe_title(title: str, language: str | None = None, *, sequence: bool = False) -> str:
     if language == "en" or (
         language is None and not re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", title)
     ):
@@ -398,9 +398,11 @@ def _safe_title(title: str, language: str | None = None) -> str:
     cleaned = re.sub(r'[\\/:*?"<>|]', sep, title).strip().rstrip(".")
     if not cleaned:
         raise ValidationError("empty_filename_after_sanitization")
-    if len(cleaned) > 80:
-        suffix = hashlib.sha256(title.encode("utf-8")).hexdigest()[:8]
-        cleaned = f"{cleaned[:70]}_{suffix}"
+    # Leave room for the date prefix, optional trial sequence and extension.
+    title_limit = 64 - len("2026-05-15_.txt") - (3 if sequence else 0)
+    if len(cleaned) > title_limit:
+        suffix = "_" + hashlib.sha256(title.encode("utf-8")).hexdigest()[:8]
+        cleaned = cleaned[:title_limit - len(suffix)] + suffix
     return cleaned
 
 

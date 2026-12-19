@@ -10,3 +10,5 @@ Use plan_done with an empty statement only when everything was done. Time passin
 For rewrite and plan_done, quote supporting original text verbatim from that agreement's existing_evidence or diary in evidence and pair each excerpt with its source_date. Add nothing absent from the diary and do not reset the original agreement date.
 Invented example: the original promise is “Once the library opens, the user will return the books and borrow an atlas.”
 April 9 diary: “The library opened today. The user has not returned the books yet.” Rewrite only as “The library opened on April 9. The user still needs to return the books and borrow an atlas.” Do not mark it completed.
+
+Language of entries: Write all new or substantively revised entries in English, even when the existing ledger is in another language. Preserve unchanged entries verbatim: do not translate or rewrite them. Quoted speech and source evidence may remain in their original language.

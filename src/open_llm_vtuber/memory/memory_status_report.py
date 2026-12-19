@@ -268,7 +268,7 @@ def _localized_transition_texts(category, transition, model, message, source, la
 
     if category == "model_name":
         reason = (
-            text(f"DeepSeek says it does not have a model called “{model}”",
+            text(f"DeepSeek says it does not have a model called \"{model}\"",
                  f"DeepSeek によると「{model}」というモデルはありません")
             if model else text("DeepSeek says the configured model name is invalid", "DeepSeek が設定されたモデル名を認識できません")
         )

@@ -285,7 +285,7 @@ def run(trial=TRIAL, config_path=Path('conf.yaml')):
         event_dir = target / '事件TXT'
         event_dir.mkdir(parents=True, exist_ok=False)
         for index, item in enumerate(normalized['memories'], 1):
-            filename = f"{day}_{index:02d}_{_safe_title(item['title'])}.txt"
+            filename = f"{day}_{index:02d}_{_safe_title(item['title'], sequence=True)}.txt"
             (event_dir / filename).write_text(_render_event(day, item, diary_path, language), encoding='utf8')
         review = _render_review(day, normalized, 0, diary_path, metadata).replace('+ v2.3', '+ v2.4 试跑')
         review += '\n已改成转述，说话人请核对：' + str(validation.get('quotes_removed', 0)) + '\n## v24 程序检查\n' + json.dumps(validation, ensure_ascii=False, indent=2)

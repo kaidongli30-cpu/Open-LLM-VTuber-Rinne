@@ -142,3 +142,5 @@ Keep meaningful numbers in the personal background (rank, budget, weight, credit
 Each line must stand alone: who did what to whom and why. Fix missing subjects or objects, broken causal links, and clipped shorthand before submitting, using extra characters within the limit if needed.
 
 For a fact with an “Anchor assessment,” follow the reason when shortening. If it is an anchor, keep only the small passage around the anchor. If it is still useful regularly, retain rules, conditions, and exceptions.
+
+Language of entries: Write all new or substantively revised entries in English, even when the existing ledger is in another language. Preserve unchanged entries verbatim: do not translate or rewrite them. Quoted speech and source evidence may remain in their original language.
