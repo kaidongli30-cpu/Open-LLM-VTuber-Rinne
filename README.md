@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-3.0.5-8c344e" alt="版本 3.0.5">
+  <img src="https://img.shields.io/badge/version-3.0.6-8c344e" alt="版本 3.0.6">
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-c2607a" alt="Windows 10/11">
   <img src="https://img.shields.io/badge/license-MIT-d98ba0" alt="MIT">
   <a href="https://www.bilibili.com/video/BV141CyzaECP"><img src="https://img.shields.io/badge/bilibili-%E5%AE%A3%E4%BC%A0%E8%A7%86%E9%A2%91-fb7299" alt="哔哩哔哩宣传视频"></a>
@@ -20,7 +20,7 @@
 
 <p align="center">
   <a href="https://www.modelscope.cn/models/MoneShizuka/rinne-desktop"><b>下载（魔搭）</b></a> ·
-  <a href="https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.5">下载（GitHub）</a> ·
+  <a href="https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.6">下载（GitHub）</a> ·
   <a href="https://www.bilibili.com/video/BV141CyzaECP">看宣传视频</a> ·
   <a href="#quick-start">三步装好</a> ·
   <a href="#memory">记忆系统</a> ·
@@ -157,7 +157,6 @@
 - **一个学生在做**：作者 MoneShizuka（いざよい_みく）还是在读学生，和 Claude、Codex 一起写代码。开发、模型训练和服务器的费用都由作者自己承担，到现在已经花了几千元。
 - **一直在认真更新**：3.0.0 到 3.0.5，一周发了六个版本，每一版都写清楚改了什么，见[更新日志](CHANGELOG.md)。
 - **作者自己每天在用**：记忆系统的每一层，都是作者每天和凛祢聊天、每天审日记，一点点调出来的。
-- **还有很长的路要走**：作者希望有一天凛祢能完全在本地运行，不再依赖在线接口，也一直在测试新的本地模型；可现在的电脑是 RTX 4060（8 GB），测几十 B 的模型还很吃力。
 
 你可以这样支持凛祢：
 
@@ -169,7 +168,7 @@
 <a id="quick-start"></a>
 ## 三步装好
 
-1. 从[魔搭](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop)或 [GitHub](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.5) 下载安装包（约 0.4 GB），双击安装。
+1. 从[魔搭](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop)或 [GitHub](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.6) 下载安装包（约 0.4 GB），双击安装。
 2. 第一次打开时选一个放凛祢文件的位置，比如 `D:\Rinne`，等她自己下载准备好（约 5 GB）。
 3. 在「设置 › 模型与密钥」填入你的 DeepSeek 密钥，保存后重启，就可以和她说话了。
 
@@ -201,6 +200,7 @@ Voice synthesis (GPT-SoVITS), speech recognition (SenseVoice) and memory retriev
 
 | 版本 | 发布日期 | 主要变化 |
 | --- | --- | --- |
+| [3.0.6](CHANGELOG.md#306---2026-12-20) | 2026-12-20 | 新增英文、日文界面和回复。日记和记忆按所选回复语言撰写，语音始终是日语。英日支持页新增 Ko-fi，移除设置里的本地模型提示。 |
 | [3.0.5](CHANGELOG.md#305---2026-12-16) | 2026-12-16 | 修好第一次安装后语音识别起不来、卸载重装后填不了密钥、解压报错乱码；安装和启动时的报错改成能看懂的说明。 |
 | [3.0.4](CHANGELOG.md#304---2026-12-13) | 2026-12-13 | 设置和桌宠右键菜单新增「支持开发者」。Windows 智能应用控制开启时会提示。 |
 | [3.0.3](CHANGELOG.md#303---2026-12-12) | 2026-12-12 | 更新时补问是否导入旧资料，记忆页可发起导入。桌面和安装列表统一显示 Rinne's Eden。 |
@@ -212,7 +212,7 @@ Voice synthesis (GPT-SoVITS), speech recognition (SenseVoice) and memory retriev
 | [2.1.2](CHANGELOG.md#212---2026-10-20) | 2026-10-20 | 改进旧事日期判断、资料库查找与读取反馈、重复回复和对话打断处理；修正客户端版本显示。 |
 | [2.1.1](CHANGELOG.md#211---2026-09-30) | 2026-09-30 | 修复旧版升级失败和大量误报选择框，改善设置保留、更新下载、周记月记与长期记忆。 |
 
-[查看完整更新日志](CHANGELOG.md) · [下载 3.0.5（魔搭）](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop) · [下载 3.0.5（GitHub）](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.5) · [2.x 用户请看这里](#upgrade)
+[查看完整更新日志](CHANGELOG.md) · [下载 3.0.6（魔搭）](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop) · [下载 3.0.6（GitHub）](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.6) · [2.x 用户请看这里](#upgrade)
 
 <a id="requirements"></a>
 ### 建议配置
@@ -230,10 +230,10 @@ Voice synthesis (GPT-SoVITS), speech recognition (SenseVoice) and memory retriev
 <a id="prepare"></a>
 ### 1. 下载和安装
 
-3.0.5 只有 Windows 10/11 64 位的安装包，大小约 0.4 GB。两个下载地址内容一样，国内一般魔搭更快：
+3.0.6 只有 Windows 10/11 64 位的安装包，大小约 0.4 GB。两个下载地址内容一样，国内一般魔搭更快：
 
-- 魔搭：<https://www.modelscope.cn/models/MoneShizuka/rinne-desktop>，下载 `open-llm-vtuber-3.0.5-setup.exe`。
-- GitHub：<https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.5>。
+- 魔搭：<https://www.modelscope.cn/models/MoneShizuka/rinne-desktop>，下载 `open-llm-vtuber-3.0.6-setup.exe`。
+- GitHub：<https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.6>。
 
 双击安装即可，不需要先装别的软件。安装包没有做代码签名，Windows 可能弹出“已保护你的电脑”：点“更多信息”，再点“仍要运行”。
 
@@ -279,7 +279,7 @@ Voice synthesis (GPT-SoVITS), speech recognition (SenseVoice) and memory retriev
 
 - **换聊天服务**：中转站（任何 OpenAI 兼容服务，填地址、模型和密钥），或者 Anthropic 官方、OpenAI 官方。官方通道默认关；官方密钥只从 Windows 用户环境变量 `RINNE_OFFICIAL_ANTHROPIC_KEY`、`RINNE_OPENAI_API_KEY` 读取，窗口里只显示“已填”还是“未填”，不能在那里输入。
 - **看视频**：展开「Gemini 设置」，填密钥、地址和模型，再打开「看视频」。
-- **记忆系统模型**：日记、个人背景、每日事件可以各自换模型；整理记忆需要较强的模型，不建议用本地模型。不过现在本地模型已经越来越强（比如新出的 Qwen4-35B-A3B），想必不久之后就可以摆脱 API，让凛祢完全本地运行，作者也一直在关注本地模型的新闻，持续测试。但作者目前的电脑是 RTX 4060(8GB)，GPU 有点小，所以尝试几十 B 的本地模型能力有限。
+- **记忆系统模型**：日记、个人背景、每日事件可以各自换模型。
 - **博查搜索**：可选，在 `conf.yaml` 里填博查密钥才会用。博查是以前 Deepseek 还没有搜索 API 的时候用的，现在已经弃用，只是曾经的功能保存了下来。
 
 修改 `conf.yaml` 要保存并重启凛祢才生效。`conf.yaml` 在你选的位置里的 `data` 文件夹中。

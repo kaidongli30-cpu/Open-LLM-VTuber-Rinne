@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-3.0.5-8c344e" alt="Version 3.0.5">
+  <img src="https://img.shields.io/badge/version-3.0.6-8c344e" alt="Version 3.0.6">
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-c2607a" alt="Windows 10/11">
   <img src="https://img.shields.io/badge/license-MIT-d98ba0" alt="MIT">
   <a href="https://www.bilibili.com/video/BV141CyzaECP"><img src="https://img.shields.io/badge/bilibili-promo%20video-fb7299" alt="Promo video on Bilibili"></a>
@@ -20,7 +20,7 @@
 
 <p align="center">
   <a href="https://www.modelscope.cn/models/MoneShizuka/rinne-desktop"><b>Download (ModelScope)</b></a> ·
-  <a href="https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.5">Download (GitHub)</a> ·
+  <a href="https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.6">Download (GitHub)</a> ·
   <a href="https://www.bilibili.com/video/BV141CyzaECP">Promo video</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#memory">Memory system</a> ·
@@ -28,9 +28,9 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/readme/screenshot-main.png" alt="The Rinne's Eden 3.0 main window: chat on the left, Rinne on the right" width="88%">
+  <img src="public_docs/readme-images/screenshot-main-en-306.png" alt="The Rinne's Eden 3.0.6 main window: chat on the left, Rinne on the right" width="88%">
   <br>
-  <sub>The 3.0 main window (the interface is in Chinese): chat on the left, Rinne on the right. Switch to pet mode and she sits in a corner of your desktop.</sub>
+  <sub>The 3.0.6 main window in English: chat on the left, Rinne on the right. Switch to pet mode and she sits in a corner of your desktop.</sub>
 </p>
 
 ## What is this
@@ -44,7 +44,7 @@ The author's wish, from the app's "Support the developer" page:
 > My dream is that one day Rinne can come into the real world.
 > Until then, I'm happy that she can walk from my desktop to yours and stay by your side.
 
-The app's interface and the full user guide are in Chinese. She speaks Japanese: her replies are translated and then spoken in a fan-trained Rinne voice.
+Choose Chinese, English, or Japanese during installation. The interface and written replies start in that language, and you can change the reply language separately under Settings. Rinne always speaks Japanese in her fan-trained voice.
 
 <sub>This is an unofficial fan project. It has no connection to the Date A Live franchise, its games or their rights holders. The character, the game artwork and the scenes belong to their original rights holders. The project is free, sells no character and has no paid features. See <a href="#license">License and credits</a>.</sub>
 
@@ -159,7 +159,6 @@ There is only an installer for 64-bit Windows 10/11 for now. 16 GB of RAM or mor
 - **Made by a student**: the author, MoneShizuka (いざよい_みく), is still a student and writes the code together with Claude and Codex. Development, model training and servers are all paid for by the author, several thousand CNY so far.
 - **Steadily and carefully updated**: six releases from 3.0.0 to 3.0.5 in a week, each with a clear account of what changed in the [changelog](CHANGELOG.md).
 - **The author uses it every day**: every layer of the memory system was tuned bit by bit through the author's own daily chats with Rinne and daily diary reviews.
-- **A long road ahead**: the author hopes Rinne can one day run entirely on your own computer, without online services, and keeps testing new local models. The author's current PC has an RTX 4060 (8 GB), which struggles to test models with tens of billions of parameters.
 
 Ways to support Rinne:
 
@@ -171,15 +170,23 @@ Ways to support Rinne:
 <a id="quick-start"></a>
 ## Quick start
 
-1. Download the installer (about 0.4 GB) from [ModelScope](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop) or [GitHub](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.5) and double-click it. The installer isn't code-signed, so Windows may show "Windows protected your PC": click "More info", then "Run anyway".
+1. Download the installer (about 0.4 GB) from [ModelScope](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop) or [GitHub](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.6) and double-click it. The installer isn't code-signed, so Windows may show "Windows protected your PC": click "More info", then "Run anyway".
 2. On first launch, pick a folder for Rinne's files with a short path, such as `D:\Rinne` (63 characters at most), and wait while she downloads what she needs (about 5 GB).
-3. In 设置 › 模型与密钥 (Settings › Models and Keys), enter your DeepSeek API key, save, and restart when prompted. Then you can talk to her. You can create a key at <https://platform.deepseek.com/api_keys> after a small top-up.
+3. In Settings › Models & Keys, enter your DeepSeek API key, save, and restart when prompted. Then you can talk to her. You can create a key at <https://platform.deepseek.com/api_keys> after a small top-up.
 
 Every step in detail, the FAQ and the advanced settings are in the [Chinese guide](README.md#guide). The promo video also includes a very short install tutorial:
 
 <p align="center">
   <a href="https://www.bilibili.com/video/BV141CyzaECP"><img src="docs/images/readme/video-card-en.png" alt="Watch the Rinne's Eden 3.0 promo video on Bilibili" width="600"></a>
 </p>
+
+## Release history
+
+| Version | Date | Highlights |
+| --- | --- | --- |
+| [3.0.6](CHANGELOG.md#306---2026-12-20) | 2026-12-20 | Adds English and Japanese to the interface and written replies. Diaries and memories follow the reply language, and Rinne always speaks Japanese. Ko-fi joins the English and Japanese support pages. The local-model hint is removed. |
+
+[Full changelog](CHANGELOG.md)
 
 <a id="license"></a>
 ## License and credits

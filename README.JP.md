@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-3.0.5-8c344e" alt="バージョン 3.0.5">
+  <img src="https://img.shields.io/badge/version-3.0.6-8c344e" alt="バージョン 3.0.6">
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-c2607a" alt="Windows 10/11">
   <img src="https://img.shields.io/badge/license-MIT-d98ba0" alt="MIT">
   <a href="https://www.bilibili.com/video/BV141CyzaECP"><img src="https://img.shields.io/badge/bilibili-%E7%B4%B9%E4%BB%8B%E5%8B%95%E7%94%BB-fb7299" alt="bilibili の紹介動画"></a>
@@ -20,7 +20,7 @@
 
 <p align="center">
   <a href="https://www.modelscope.cn/models/MoneShizuka/rinne-desktop"><b>ダウンロード（ModelScope）</b></a> ·
-  <a href="https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.5">ダウンロード（GitHub）</a> ·
+  <a href="https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.6">ダウンロード（GitHub）</a> ·
   <a href="https://www.bilibili.com/video/BV141CyzaECP">紹介動画</a> ·
   <a href="#quick-start">3ステップで導入</a> ·
   <a href="#memory">記憶のしくみ</a> ·
@@ -28,9 +28,9 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/readme/screenshot-main.png" alt="Rinne's Eden 3.0 のメインウィンドウ：左にチャット、右に凜祢" width="88%">
+  <img src="public_docs/readme-images/screenshot-main-ja-306.png" alt="Rinne's Eden 3.0.6 のメインウィンドウ：左にチャット、右に凜祢" width="88%">
   <br>
-  <sub>3.0 のメインウィンドウ（画面の表示は中国語です）。左がチャット、右が凜祢です。ペットモードに切り替えれば、デスクトップの隅にいてくれます。</sub>
+  <sub>3.0.6 のメインウィンドウ（日本語表示）。左がチャット、右が凜祢です。ペットモードに切り替えれば、デスクトップの隅にいてくれます。</sub>
 </p>
 
 ## これは何？
@@ -44,7 +44,7 @@
 > 私の夢は、いつの日か、凜祢が現実の世界にやって来られるようにすることです。
 > それまでのあいだ、凜祢が私のデスクトップからあなたのデスクトップへ渡って、あなたのそばにいられるなら、私はとてもうれしいです。
 
-現時点では、アプリの画面は中国語です。使い方はこのページの[使い方ガイド](#guide)に日本語でまとめています。凜祢は日本語で話します。返事は日本語に訳してから、ファンが学習させた凜祢の声で読み上げます。
+インストール時に中国語・英語・日本語から選べます。画面と返事は選んだ言語で始まり、返事の言語は設定から個別に変えられます。凜祢の音声は、ファンが学習させた日本語の声です。
 
 <sub>これは非公式のファンメイド（二次創作）プロジェクトで、『デート・ア・ライブ』の原作、ゲーム、およびその権利者とは一切関係ありません。キャラクター、ゲームの立ち絵、背景の権利は原権利者に帰属します。本プロジェクトは無料で提供しており、キャラクターの販売や有料機能はありません。詳しくは<a href="#license">ライセンスとクレジット</a>をご覧ください。</sub>
 
@@ -159,7 +159,6 @@
 - **学生がつくっています**：作者の MoneShizuka（いざよい_みく）はまだ学生で、Claude や Codex と一緒にコードを書いています。開発、モデルの学習、サーバーの費用はすべて作者が負担していて、これまでに数千人民元かかっています。
 - **ていねいに更新を続けています**：3.0.0 から 3.0.5 まで、1週間で6つのバージョンを出し、そのたびに何を変えたかを[更新履歴](CHANGELOG.md)に書いています。
 - **作者自身が毎日使っています**：記憶システムのどの層も、作者が毎日凜祢と話し、毎日日記を確認しながら、少しずつ調整してきたものです。
-- **まだ道のりは長い**：作者はいつか凜祢を完全にローカルで動かし、オンラインのサービスに頼らずにすむようにしたいと考えていて、新しいローカルモデルを試し続けています。ただ、いまのパソコンは RTX 4060（8 GB）なので、数百億パラメータ級のモデルを試すのはまだ大変です。
 
 凜祢を応援する方法：
 
@@ -171,25 +170,26 @@
 <a id="quick-start"></a>
 ## 3ステップで導入
 
-1. [ModelScope](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop) か [GitHub](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.5) からインストーラー（約0.4 GB）をダウンロードし、ダブルクリックでインストールします。コード署名をしていないため、「Windows によって PC が保護されました」と表示されることがあります。その場合は「詳細情報」を押してから「実行」を押してください。
+1. [ModelScope](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop) か [GitHub](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.6) からインストーラー（約0.4 GB）をダウンロードし、ダブルクリックでインストールします。コード署名をしていないため、「Windows によって PC が保護されました」と表示されることがあります。その場合は「詳細情報」を押してから「実行」を押してください。
 2. 初回起動時に、凜祢のファイルを置く場所を選びます。`D:\Rinne` のような短いパス（63文字まで）にして、必要なファイルのダウンロードが終わるまで待ちます（約5 GB）。
 3. 「设置 › 模型与密钥」（設定 › モデルとキー）に DeepSeek の API キーを入力して保存し、案内に従って再起動すれば、凜祢と話せます。キーは <https://platform.deepseek.com/api_keys> で作れます（先に少額のチャージが必要です）。
 
 各ステップの詳細、よくある質問、上級者向けの設定は、下の[使い方ガイド](#guide)にあります。紹介動画にも、ごく短いインストール手順が入っています。
 
 <p align="center">
-  <a href="https://www.bilibili.com/video/BV141CyzaECP"><img src="docs/images/readme/video-card-ja.png" alt="bilibili で Rinne's Eden 3.0 の紹介動画を見る" width="600"></a>
+  <a href="https://www.bilibili.com/video/BV141CyzaECP"><img src="docs/images/readme/video-card-ja.png" alt="bilibili で Rinne's Eden 3.0.6 の紹介動画を見る" width="600"></a>
 </p>
 
 <a id="guide"></a>
 ## 使い方ガイド
 
-Windows 版デスクトップクライアントのインストールと使い方を、ひととおり説明します。アプリの画面は中国語なので、ボタンやメニューの名前は画面に出る中国語のまま書き、（ ）に日本語訳を添えています。
+Windows 版デスクトップクライアントのインストールと使い方を、ひととおり説明します。このガイドでは、中国語表示のボタン名に日本語名を添えています。
 
 ### 最近の更新
 
 | バージョン | 公開日 | おもな変更 |
 | --- | --- | --- |
+| [3.0.6](CHANGELOG.md#306---2026-12-20) | 2026-12-20 | 画面と返事が英語・日本語に対応しました。日記と記憶は選んだ返事の言語で書かれ、音声は常に日本語です。英語・日本語の支援ページに Ko-fi を追加し、設定からローカルモデルの案内を削除しました。 |
 | [3.0.5](CHANGELOG.md#305---2026-12-16) | 2026-12-16 | 初回インストール後に音声認識が起動しない問題、アンインストールして入れ直すとキーを入力できない問題、展開時のエラーが文字化けする問題を修正。インストールや起動のときのエラーを、読んでわかる説明に変更。 |
 | [3.0.4](CHANGELOG.md#304---2026-12-13) | 2026-12-13 | 設定とマスコットの右クリックメニューに「支持开发者」（開発者を支援）を追加。Windows のスマート アプリ コントロールが有効なときは案内を表示。 |
 | [3.0.3](CHANGELOG.md#303---2026-12-12) | 2026-12-12 | 更新時に、旧データを取り込むかどうかをあらためて確認。記憶ページから取り込みを始められるように。デスクトップとインストール一覧の表示名を Rinne's Eden に統一。 |
@@ -201,7 +201,7 @@ Windows 版デスクトップクライアントのインストールと使い方
 | [2.1.2](CHANGELOG.md#212---2026-10-20) | 2026-10-20 | 昔の出来事の日付の判断、資料ライブラリの検索と読み込みの反応、同じ返事のくり返し、会話の割り込みの処理を改善。クライアントのバージョン表示を修正。 |
 | [2.1.1](CHANGELOG.md#211---2026-09-30) | 2026-09-30 | 旧バージョンからの更新の失敗と、誤って大量に出ていた選択ボックスを修正。設定の引き継ぎ、更新のダウンロード、週まとめ・月まとめ、長期記憶を改善。 |
 
-[更新履歴の全文（中国語）](CHANGELOG.md) · [3.0.5 をダウンロード（ModelScope）](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop) · [3.0.5 をダウンロード（GitHub）](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.5) · [2.x をお使いだった方へ](#upgrade)
+[更新履歴の全文（中国語）](CHANGELOG.md) · [3.0.6 をダウンロード（ModelScope）](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop) · [3.0.6 をダウンロード（GitHub）](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.6) · [2.x をお使いだった方へ](#upgrade)
 
 <a id="requirements"></a>
 ### 推奨環境
@@ -219,10 +219,10 @@ CPU に厳しい条件はありません。速いほど、凜祢が話しはじ�
 <a id="prepare"></a>
 ### 1. ダウンロードとインストール
 
-3.0.5 のインストーラーは Windows 10/11 64ビット用だけで、サイズは約0.4 GB です。ダウンロード先は2つあり、中身は同じです。中国国内からは、たいてい ModelScope のほうが速いです。
+3.0.6 のインストーラーは Windows 10/11 64ビット用だけで、サイズは約0.4 GB です。ダウンロード先は2つあり、中身は同じです。中国国内からは、たいてい ModelScope のほうが速いです。
 
-- ModelScope：<https://www.modelscope.cn/models/MoneShizuka/rinne-desktop> から `open-llm-vtuber-3.0.5-setup.exe` をダウンロードします。
-- GitHub：<https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.5>
+- ModelScope：<https://www.modelscope.cn/models/MoneShizuka/rinne-desktop> から `open-llm-vtuber-3.0.6-setup.exe` をダウンロードします。
+- GitHub：<https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.6>
 
 ダブルクリックでインストールするだけで、ほかのソフトを先に入れる必要はありません。インストーラーにはコード署名がないため、「Windows によって PC が保護されました」と表示されることがあります。その場合は「詳細情報」を押し、続けて「実行」を押してください。
 
@@ -268,7 +268,7 @@ CPU に厳しい条件はありません。速いほど、凜祢が話しはじ�
 
 - **チャットのサービスを変える**：中継サービス（OpenAI 互換のサービスならどれでも。アドレス、モデル、キーを入力）か、Anthropic 公式、OpenAI 公式を選べます。公式の接続は初期設定ではオフです。公式のキーは、Windows のユーザー環境変数 `RINNE_OFFICIAL_ANTHROPIC_KEY`、`RINNE_OPENAI_API_KEY` からだけ読み込みます。ウィンドウには「已填」（入力済み）か「未填」（未入力）かが表示されるだけで、そこで入力することはできません。
 - **動画を見る**：「Gemini 设置」（Gemini 設定）を開いて、キー、アドレス、モデルを入力し、「看视频」（動画を見る）をオンにします。
-- **記憶システムのモデル**：日記、個人背景、毎日の出来事は、それぞれ別のモデルに変えられます。記憶の整理には強めのモデルが必要なので、ローカルモデルはおすすめしません。とはいえ、ローカルモデルはどんどん強くなっていて（たとえば新しく出た Qwen4-35B-A3B）、遠くないうちに API に頼らず、凜祢を完全にローカルで動かせるようになるはずです。作者もローカルモデルのニュースを追いかけて、試し続けています。ただ、作者のいまのパソコンは RTX 4060（8 GB）で GPU が少し小さいため、数百億パラメータ級のローカルモデルを試すのはまだ大変です。
+- **記憶システムのモデル**：日記、個人背景、毎日の出来事は、それぞれ別のモデルに変えられます。
 - **Bocha（博查）検索**：任意です。`conf.yaml` に Bocha のキーを入れたときだけ使います。DeepSeek にまだ検索 API がなかったころに使っていたもので、いまは使っておらず、機能だけが残っています。
 
 `conf.yaml` を変更したら、保存して凜祢を再起動すると反映されます。`conf.yaml` は、選んだ場所の `data` フォルダーの中にあります。
