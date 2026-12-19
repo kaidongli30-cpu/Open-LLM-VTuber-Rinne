@@ -1140,7 +1140,9 @@ class ClientFilesAPI:
             )
             new_name = name
             if title != original.title:
-                new_name = f"{day}_{child_events._safe_title(title)}.txt"
+                new_name = (
+                    f"{day}_{child_events._safe_title(title, language=original.language)}.txt"
+                )
             edits[name] = (new_name, render_event_text(updated).encode("utf-8"))
 
         final: dict[str, bytes] = {}

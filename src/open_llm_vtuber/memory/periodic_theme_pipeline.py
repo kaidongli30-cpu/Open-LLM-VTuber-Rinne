@@ -277,19 +277,32 @@ def build_continuity_auditor_prompt() -> str:
 """
 
 
+_FIELD_ALIASES: dict[str, tuple[str, ...]] = {
+    "title": ("theme_name",),
+    "dates": ("date",),
+}
+
+
 def _field(block: str, name: str) -> str:
-    match = re.search(
-        rf"<{name}>\s*(.*?)\s*</{name}>",
-        block,
-        re.DOTALL | re.I,
-    )
-    if not match and name == "latest_state":
+    for candidate_name in (name, *_FIELD_ALIASES.get(name, ())):
+        match = re.search(
+            rf"<{candidate_name}>\s*(.*?)\s*</{candidate_name}>",
+            block,
+            re.DOTALL | re.I,
+        )
+        if match:
+            value = " ".join(match.group(1).split())
+            if value:
+                return value
+    if name == "latest_state":
         match = re.search(
             r'<parameter\s+name=["\']latest_state["\']>\s*(.*?)\s*</parameter>',
             block,
             re.DOTALL | re.I,
         )
-    return " ".join(match.group(1).split()) if match else ""
+        if match:
+            return " ".join(match.group(1).split())
+    return ""
 
 
 def filter_candidates_by_continuity(
@@ -510,8 +523,10 @@ def drop_reviewer_promotions(
 def choose_reviewed_theme_cards(
     candidate_text: str,
     reviewed_text: str,
+    *,
+    validate_cards: Callable[[tuple[ThemeCard, ...]], None] | None = None,
 ) -> tuple[ThemeCard, ...]:
-    """Prefer valid review cards, but do not let a lazy empty review erase arcs."""
+    """Prefer valid review cards, but do not let a lazy empty review erase valid arcs."""
 
     reviewed_cards = drop_reviewer_promotions(
         candidate_text,
@@ -520,9 +535,15 @@ def choose_reviewed_theme_cards(
     if reviewed_cards or not is_explicit_no_theme_response(reviewed_text):
         return reviewed_cards
     try:
-        return parse_reviewed_themes(candidate_text)
+        candidate_cards = parse_reviewed_themes(candidate_text)
     except ValueError:
         return ()
+    if validate_cards is not None and candidate_cards:
+        try:
+            validate_cards(candidate_cards)
+        except ValueError:
+            return ()
+    return candidate_cards
 
 
 def _evidence_key(text: str) -> str:

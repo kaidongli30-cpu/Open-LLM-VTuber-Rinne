@@ -388,8 +388,14 @@ def validate_model_response(
     }
 
 
-def _safe_title(title: str) -> str:
-    cleaned = re.sub(r'[\\/:*?"<>|]', "，", title).strip().rstrip(".")
+def _safe_title(title: str, language: str | None = None) -> str:
+    if language == "en" or (
+        language is None and not re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", title)
+    ):
+        sep = ","
+    else:
+        sep = "，"
+    cleaned = re.sub(r'[\\/:*?"<>|]', sep, title).strip().rstrip(".")
     if not cleaned:
         raise ValidationError("empty_filename_after_sanitization")
     if len(cleaned) > 80:
@@ -665,7 +671,7 @@ def _stage_publication(
     seen_names: set[str] = set()
     child_ids: list[str] = []
     for index, item in enumerate(normalized["memories"], 1):
-        filename = f"{memory_day}_{_safe_title(item['title'])}.txt"
+        filename = f"{memory_day}_{_safe_title(item['title'], language=language)}.txt"
         if filename in seen_names:
             raise ValidationError(f"event_filename_collision:{filename}")
         seen_names.add(filename)

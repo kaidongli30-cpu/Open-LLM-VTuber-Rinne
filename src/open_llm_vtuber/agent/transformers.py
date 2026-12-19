@@ -4,7 +4,11 @@ from typing import AsyncIterator, Tuple, Callable, List, Union, Dict, Any
 from functools import wraps
 from .output_types import Actions, SentenceOutput, DisplayText
 from ..utils.tts_preprocessor import tts_filter as filter_text
-from ..live2d_model import Live2dModel, sanitize_preserving_qq_stickers
+from ..live2d_model import (
+    Live2dModel,
+    normalize_known_emotion_tags,
+    sanitize_preserving_qq_stickers,
+)
 from ..config_manager import TTSPreprocessorConfig
 from ..utils.sentence_divider import SentenceDivider
 from ..utils.sentence_divider import SentenceWithTags, TagState
@@ -99,7 +103,17 @@ def actions_extractor(live2d_model: Live2dModel):
 
             async for item in stream:
                 if isinstance(item, SentenceWithTags):
-                    sentence = item
+                    normalizer = getattr(
+                        live2d_model, "normalize_known_emotion_tags", None
+                    )
+                    normalized_text = (
+                        normalizer(item.text)
+                        if callable(normalizer)
+                        else normalize_known_emotion_tags(
+                            item.text, getattr(live2d_model, "emo_map", None)
+                        )
+                    )
+                    sentence = SentenceWithTags(text=normalized_text, tags=item.tags)
                     # Bracketed emotion labels are a renderer contract.  Keep
                     # registered labels for action extraction, but remove any
                     # provider-invented labels before display, TTS, channel
@@ -145,8 +159,18 @@ def actions_extractor(live2d_model: Live2dModel):
                             continue
 
                         if pending_display:
+                            joiner = (
+                                " "
+                                if re.search(r"\([A-Za-z0-9][^()]*\)$", pending_display)
+                                and sentence.text[:1].isascii()
+                                and (
+                                    sentence.text[:1].isalnum()
+                                    or sentence.text[:1] in "\"'["
+                                )
+                                else ""
+                            )
                             sentence = SentenceWithTags(
-                                text=pending_display + sentence.text,
+                                text=pending_display + joiner + sentence.text,
                                 tags=sentence.tags,
                             )
                             pending_display = ""

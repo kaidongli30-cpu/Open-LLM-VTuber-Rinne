@@ -857,6 +857,12 @@ def _build_monthly_draft(source_text: str, period_label: str) -> _MonthlyDraft:
     if is_explicit_no_theme_response(candidate):
         record_step("no_themes_fallback", periodic_empty_body(False, reply_language_from_conf()), origin="program")
         return _MonthlyDraft(periodic_empty_body(False, reply_language_from_conf()))
+    def _validate_monthly_cards(cards_to_check: tuple[ThemeCard, ...]) -> None:
+        _require_cross_week_cards(cards_to_check, period_label)
+        _require_monthly_theme_cohesion(cards_to_check)
+        _require_unique_monthly_evidence(cards_to_check, period_label)
+        _require_monthly_card_lengths(cards_to_check)
+
     reviewer_feedback = ""
     reviewed = candidate
     final_error = ""
@@ -882,7 +888,9 @@ def _build_monthly_draft(source_text: str, period_label: str) -> _MonthlyDraft:
         )
         reason = "invalid_review_structure"
         try:
-            cards = choose_reviewed_theme_cards(candidate, reviewed)
+            cards = choose_reviewed_theme_cards(
+                candidate, reviewed, validate_cards=_validate_monthly_cards
+            )
             reason = "invalid_cross_week_evidence"
             _require_cross_week_cards(cards, period_label)
             reason = "incoherent_theme"
@@ -940,7 +948,9 @@ def _build_monthly_draft(source_text: str, period_label: str) -> _MonthlyDraft:
         )
         reason = "invalid_review_structure"
         try:
-            cards = choose_reviewed_theme_cards(candidate, repaired)
+            cards = choose_reviewed_theme_cards(
+                candidate, repaired, validate_cards=_validate_monthly_cards
+            )
             reason = "invalid_cross_week_evidence"
             _require_cross_week_cards(cards, period_label)
             reason = "incoherent_theme"

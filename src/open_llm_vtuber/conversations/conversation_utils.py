@@ -14,7 +14,11 @@ from .tts_manager import DEFAULT_TTS_REFERENCE, TTSTaskManager
 from ..agent.output_types import SentenceOutput, AudioOutput, DisplayText
 from ..agent.input_types import BatchInput, TextData, ImageData, TextSource, ImageSource
 from ..asr.asr_interface import ASRInterface
-from ..live2d_model import Live2dModel, sanitize_preserving_qq_stickers
+from ..live2d_model import (
+    Live2dModel,
+    normalize_known_emotion_tags,
+    sanitize_preserving_qq_stickers,
+)
 from ..memory.child_event_activity import note_child_event_activity
 from ..tts.tts_interface import TTSInterface
 from ..utils.stream_audio import prepare_audio_payload
@@ -161,6 +165,26 @@ async def handle_sentence_output(
     """Handle sentence output type with optional translation support"""
     full_response = ""
     async for display_text, tts_text, actions in output:
+        normalizer = getattr(live2d_model, "normalize_known_emotion_tags", None)
+        emo_map = getattr(live2d_model, "emo_map", None)
+        if isinstance(display_text.text, str):
+            norm_display = (
+                normalizer(display_text.text)
+                if callable(normalizer)
+                else normalize_known_emotion_tags(display_text.text, emo_map)
+            )
+            if norm_display != display_text.text:
+                display_text = DisplayText(
+                    text=norm_display,
+                    name=display_text.name,
+                    avatar=display_text.avatar,
+                )
+        if isinstance(tts_text, str):
+            tts_text = (
+                normalizer(tts_text)
+                if callable(normalizer)
+                else normalize_known_emotion_tags(tts_text, emo_map)
+            )
         sanitize = getattr(live2d_model, "remove_unknown_emotion_tags", None)
         if callable(sanitize):
             # A QQ text turn (TEXT_ONLY) carries her sticker as a "[表情包:名字]" line; the private bridge turns that

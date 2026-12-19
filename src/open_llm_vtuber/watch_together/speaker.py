@@ -26,6 +26,7 @@ from ..conversations.conversation_utils import (
     _translate_text_if_needed,
 )
 from ..conversations.tts_manager import DEFAULT_TTS_REFERENCE
+from ..live2d_model import normalize_known_emotion_tags
 from ..utils.stream_audio import prepare_audio_payload
 from ..utils.tts_preprocessor import tts_filter as filter_text
 
@@ -73,12 +74,18 @@ class LineSpeaker:
     def texts(self, line: str) -> tuple[str, str]:
         """(display text, text for TTS), handled like a normal reply."""
 
-        display = line
+        emo_map = getattr(self.live2d_model, "emo_map", None) or {}
+        normalizer = getattr(self.live2d_model, "normalize_known_emotion_tags", None)
+        display = (
+            normalizer(line)
+            if callable(normalizer)
+            else normalize_known_emotion_tags(line, emo_map)
+        )
         sanitize = getattr(self.live2d_model, "remove_unknown_emotion_tags", None)
         if callable(sanitize):
             display = sanitize(display)
-        for key in (getattr(self.live2d_model, "emo_map", None) or {}).keys():
-            display = display.replace(f"[{key}]", "")
+        for key in emo_map.keys():
+            display = re.sub(rf"\[{re.escape(str(key))}\]", "", display, flags=re.IGNORECASE)
         display = display.strip()
         spoken = PARENTHESES.sub("", display).strip()
         spoken = filter_text(

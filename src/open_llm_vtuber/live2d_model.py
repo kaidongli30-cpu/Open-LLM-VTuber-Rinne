@@ -5,6 +5,25 @@ from loguru import logger
 
 
 _BRACKET_TAG = re.compile(r"\[([A-Za-z][A-Za-z0-9 _-]*)\]")
+_FULLWIDTH_BRACKET_TAG = re.compile(
+    r"(?:【([A-Za-z][A-Za-z0-9 _-]*)】|［([A-Za-z][A-Za-z0-9 _-]*)］)"
+)
+
+
+def normalize_known_emotion_tags(target_str: str, emo_map) -> str:
+    """Convert fullwidth ``【name】`` / ``［name］`` tags to ``[name]`` for known emotions.
+
+    Unknown ``【...】`` / ``［...］`` prose or headings are left untouched.
+    """
+    if not isinstance(target_str, str) or not target_str or not emo_map:
+        return target_str
+    valid_tags = {str(key).casefold() for key in emo_map}
+
+    def replace(match: re.Match[str]) -> str:
+        label = match.group(1) if match.group(1) is not None else match.group(2)
+        return f"[{label}]" if label.casefold() in valid_tags else match.group(0)
+
+    return _FULLWIDTH_BRACKET_TAG.sub(replace, target_str)
 
 
 _STICKER_TAG = re.compile(r"\[表情包:[^\]\r\n]*\]")
@@ -182,6 +201,10 @@ class Live2dModel:
 
         return matched_model
 
+    def normalize_known_emotion_tags(self, target_str: str) -> str:
+        """Convert known fullwidth emotion tags to ASCII ``[name]`` form."""
+        return normalize_known_emotion_tags(target_str, getattr(self, "emo_map", None))
+
     def extract_emotion(self, str_to_check: str) -> list:
         """
         Check the input string for any emotion keywords and return a list of values (the expression index) of the emotions found in the string.
@@ -194,7 +217,7 @@ class Live2dModel:
         """
 
         expression_list = []
-        str_to_check = str_to_check.lower()
+        str_to_check = self.normalize_known_emotion_tags(str_to_check).lower()
 
         i = 0
         while i < len(str_to_check):
@@ -221,6 +244,7 @@ class Live2dModel:
             str: The cleaned string with the emotion keywords removed.
         """
 
+        target_str = self.normalize_known_emotion_tags(target_str)
         lower_str = target_str.lower()
 
         for key in self.emo_map.keys():
@@ -245,6 +269,7 @@ class Live2dModel:
 
         if not isinstance(target_str, str) or not target_str:
             return target_str
+        target_str = self.normalize_known_emotion_tags(target_str)
         target_str = _STICKER_TAG.sub("", target_str)
         valid_tags = {str(key).casefold() for key in self.emo_map}
 

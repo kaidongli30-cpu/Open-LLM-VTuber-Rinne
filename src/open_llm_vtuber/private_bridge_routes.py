@@ -109,7 +109,8 @@ def _qq_emotion_tags():
         (Path(__file__).resolve().parents[2] / "model_dict.json").read_text(encoding="utf-8")
     )
     mapping = next(model["emotionMap"] for model in models if model.get("name", "").lower() == "rinne")
-    return re.compile(r"\[(?:" + "|".join(re.escape(tag) for tag in mapping) + r")\]", re.I)
+    alts = "|".join(re.escape(tag) for tag in mapping)
+    return re.compile(rf"(?:\[(?:{alts})\]|【(?:{alts})】|［(?:{alts})］)", re.I)
 
 
 def _private_visible_sentence(text: object) -> str | None:
