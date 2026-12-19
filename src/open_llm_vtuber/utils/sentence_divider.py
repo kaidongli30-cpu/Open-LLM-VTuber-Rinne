@@ -317,6 +317,8 @@ class SentenceDivider:
         faster_first_response: bool = True,
         segment_method: str = "pysbd",
         valid_tags: List[str] = None,
+        *,
+        preserve_fragment_whitespace: bool = False,
     ):
         """
         Initialize the SentenceDivider.
@@ -328,6 +330,7 @@ class SentenceDivider:
         """
         self.faster_first_response = faster_first_response
         self.segment_method = segment_method
+        self.preserve_fragment_whitespace = preserve_fragment_whitespace
         self.valid_tags = valid_tags or ["think"]
         self._is_first_sentence = True
         self._buffer = ""
@@ -518,7 +521,7 @@ class SentenceDivider:
                             text=sentence.strip(),
                             tags=current_tags or [TagInfo("", TagState.NONE)],
                         )
-                        self._buffer = remaining
+                        self._buffer = self._pending_fragment(remaining)
                         self._is_first_sentence = False
                         processed_something = True
                         continue  # Restart processing loop
@@ -529,7 +532,7 @@ class SentenceDivider:
                 ):
                     sentences, remaining = self._segment_text(self._buffer)
                     if sentences:  # Only process if segmentation yielded sentences
-                        self._buffer = remaining
+                        self._buffer = self._pending_fragment(remaining)
                         self._is_first_sentence = False
                         processed_something = True
                         for sentence in sentences:
@@ -543,6 +546,15 @@ class SentenceDivider:
             # If we reached here without processing anything, break the loop
             if not processed_something:
                 break
+
+    def _pending_fragment(self, remainder: str) -> str:
+        if self.preserve_fragment_whitespace and remainder:
+            # Segmenters trim the unfinished fragment too. A trailing space can
+            # be the only separator between its last word and the next chunk.
+            trailing = self._buffer[len(self._buffer.rstrip()):]
+            if trailing:
+                return remainder.rstrip() + trailing
+        return remainder
 
     async def _flush_buffer(self) -> AsyncIterator[SentenceWithTags]:
         """

@@ -14,6 +14,7 @@ from ..utils.sentence_divider import SentenceDivider
 from ..utils.sentence_divider import SentenceWithTags, TagState
 from loguru import logger
 from ..privacy_logging import mapping_log_fields, text_log_fields
+from ..reply_language import current_reply_language
 
 
 def sentence_divider(
@@ -49,6 +50,7 @@ def sentence_divider(
                 faster_first_response=False if private_lines else faster_first_response,
                 segment_method="lines" if private_lines else segment_method,
                 valid_tags=valid_tags or [],
+                preserve_fragment_whitespace=not private_lines and current_reply_language() == "en",
             )
             stream_from_func = func(*args, **kwargs)
             stats = {"source_chars": 0, "source_line_breaks": 0, "segments": 0}
