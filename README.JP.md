@@ -166,7 +166,7 @@
 - **Star** を付けて、もっと多くの人に凜祢を見つけてもらう。
 - ダウンロードして試してみて、問題があれば [Issues](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne/issues) で作者に知らせる。
 - [紹介動画](https://www.bilibili.com/video/BV141CyzaECP)を、凜祢が好きな友だちにシェアする。
-- WeChat で[作者にミルクティーを一杯おごる](#support)。支援はまったくの任意で、どの機能にも影響しません。
+- [Ko-fi で作者にコーヒーを一杯おごる](https://ko-fi.com/moneshizuka)（クレジットカード・PayPal 対応）か、[WeChat でミルクティーを一杯おごる](#support)。支援はまったくの任意で、どの機能にも影響しません。
 
 <a id="quick-start"></a>
 ## 3ステップで導入
@@ -338,7 +338,11 @@ uv run run_server.py
 <a id="support"></a>
 ## 開発者を支援
 
-凜祢を気に入ってもらえたら、WeChat でスキャンして、開発者にミルクティーを一杯おごってください。
+凜祢を気に入ってもらえたら、[Ko-fi](https://ko-fi.com/moneshizuka) で開発者にコーヒーを一杯おごってください。クレジットカードか PayPal で支払えて、アカウント登録はいりません。
+
+<a href="https://ko-fi.com/moneshizuka"><img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Ko-fi で凜祢を支援" height="36"></a>
+
+WeChat をお使いなら、こちらをスキャンしてミルクティーを一杯おごることもできます。
 
 <img src="docs/images/wechat-reward.jpg" alt="WeChat の投げ銭用 QR コード" width="256">
 

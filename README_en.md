@@ -166,7 +166,7 @@ Ways to support Rinne:
 - Give the project a **Star** so more people can find her.
 - Download it, try it, and report problems in [Issues](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne/issues).
 - Share the [promo video](https://www.bilibili.com/video/BV141CyzaECP) with friends who love Rinne.
-- [Buy the author a milk tea](#support) via WeChat. Tips are entirely optional and unlock nothing.
+- [Buy the author a coffee on Ko-fi](https://ko-fi.com/moneshizuka) (card or PayPal), or [a milk tea via WeChat](#support). Tips are entirely optional and unlock nothing.
 
 <a id="quick-start"></a>
 ## Quick start
@@ -194,7 +194,11 @@ Every step in detail, the FAQ and the advanced settings are in the [Chinese guid
 <a id="support"></a>
 ## Support the developer
 
-If you like Rinne, you can scan this with WeChat to buy the developer a milk tea.
+If you like Rinne, you can buy the developer a coffee on [Ko-fi](https://ko-fi.com/moneshizuka). It takes a card or PayPal, and no account is needed.
+
+<a href="https://ko-fi.com/moneshizuka"><img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Buy Rinne a Coffee on Ko-fi" height="36"></a>
+
+If you use WeChat, you can also scan this to buy the developer a milk tea.
 
 <img src="docs/images/wechat-reward.jpg" alt="WeChat tip QR code" width="256">
 
