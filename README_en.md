@@ -15,13 +15,13 @@
   <img src="https://img.shields.io/badge/version-3.0.6-8c344e" alt="Version 3.0.6">
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-c2607a" alt="Windows 10/11">
   <img src="https://img.shields.io/badge/license-MIT-d98ba0" alt="MIT">
-  <a href="https://www.bilibili.com/video/BV141CyzaECP"><img src="https://img.shields.io/badge/bilibili-promo%20video-fb7299" alt="Promo video on Bilibili"></a>
+  <a href="https://youtu.be/xyvJ_vjGfuU"><img src="https://img.shields.io/badge/YouTube-promo%20video-ff0000?logo=youtube&logoColor=white" alt="Promo video on YouTube"></a>
 </p>
 
 <p align="center">
   <a href="https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.6"><b>Download (GitHub)</b></a> ·
   <a href="https://www.modelscope.cn/models/MoneShizuka/rinne-desktop">Download (ModelScope)</a> ·
-  <a href="https://www.bilibili.com/video/BV141CyzaECP">Promo video</a> ·
+  <a href="https://youtu.be/xyvJ_vjGfuU">Promo video</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#memory">Memory system</a> ·
   <a href="#support">Support the developer</a>
@@ -164,7 +164,7 @@ Ways to support Rinne:
 
 - Give the project a **Star** so more people can find her.
 - Download it, try it, and report problems in [Issues](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne/issues).
-- Share the [promo video](https://www.bilibili.com/video/BV141CyzaECP) with friends who love Rinne.
+- Share the [promo video](https://youtu.be/xyvJ_vjGfuU) with friends who love Rinne.
 - [Buy the author a coffee on Ko-fi](https://ko-fi.com/moneshizuka) (card or PayPal), or [a milk tea via WeChat](#support). Tips are entirely optional and unlock nothing.
 
 <a id="quick-start"></a>
@@ -177,7 +177,7 @@ Ways to support Rinne:
 See the [desktop guide](#guide) for setup and everyday use. The promo video also includes a short install tutorial:
 
 <p align="center">
-  <a href="https://www.bilibili.com/video/BV141CyzaECP"><img src="docs/images/readme/video-card-en.png" alt="Watch the Rinne's Eden 3.0 promo video on Bilibili" width="600"></a>
+  <a href="https://youtu.be/xyvJ_vjGfuU"><img src="docs/images/readme/video-card-en.png" alt="Watch the Rinne's Eden 3.0 promo video on YouTube" width="600"></a>
 </p>
 
 <a id="guide"></a>
