@@ -15,13 +15,13 @@
   <img src="https://img.shields.io/badge/version-3.0.6-8c344e" alt="バージョン 3.0.6">
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-c2607a" alt="Windows 10/11">
   <img src="https://img.shields.io/badge/license-MIT-d98ba0" alt="MIT">
-  <a href="https://www.bilibili.com/video/BV141CyzaECP"><img src="https://img.shields.io/badge/bilibili-%E7%B4%B9%E4%BB%8B%E5%8B%95%E7%94%BB-fb7299" alt="bilibili の紹介動画"></a>
+  <a href="https://youtu.be/Ip7ITUjpnl4"><img src="https://img.shields.io/badge/YouTube-%E7%B4%B9%E4%BB%8B%E5%8B%95%E7%94%BB-ff0000?logo=youtube&logoColor=white" alt="YouTube の紹介動画"></a>
 </p>
 
 <p align="center">
   <a href="https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.6"><b>ダウンロード（GitHub）</b></a> ·
   <a href="https://www.modelscope.cn/models/MoneShizuka/rinne-desktop">ダウンロード（ModelScope）</a> ·
-  <a href="https://www.bilibili.com/video/BV141CyzaECP">紹介動画</a> ·
+  <a href="https://youtu.be/Ip7ITUjpnl4">紹介動画</a> ·
   <a href="#quick-start">3ステップで導入</a> ·
   <a href="#memory">記憶のしくみ</a> ·
   <a href="#support">開発者を支援</a>
@@ -164,7 +164,7 @@
 
 - **Star** を付けて、もっと多くの人に凜祢を見つけてもらう。
 - ダウンロードして試してみて、問題があれば [Issues](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne/issues) で作者に知らせる。
-- [紹介動画](https://www.bilibili.com/video/BV141CyzaECP)を、凜祢が好きな友だちにシェアする。
+- [紹介動画](https://youtu.be/Ip7ITUjpnl4)を、凜祢が好きな友だちにシェアする。
 - [Ko-fi で作者にコーヒーを一杯おごる](https://ko-fi.com/moneshizuka)（クレジットカード・PayPal 対応）か、[WeChat でミルクティーを一杯おごる](#support)。支援はまったくの任意で、どの機能にも影響しません。
 
 <a id="quick-start"></a>
@@ -177,7 +177,7 @@
 各ステップの詳細、よくある質問、上級者向けの設定は、下の[使い方ガイド](#guide)にあります。紹介動画にも、ごく短いインストール手順が入っています。
 
 <p align="center">
-  <a href="https://www.bilibili.com/video/BV141CyzaECP"><img src="docs/images/readme/video-card-ja.png" alt="bilibili で Rinne's Eden 3.0.6 の紹介動画を見る" width="600"></a>
+  <a href="https://youtu.be/Ip7ITUjpnl4"><img src="docs/images/readme/video-card-ja.png" alt="YouTube で Rinne's Eden 3.0 の紹介動画を見る" width="600"></a>
 </p>
 
 <a id="guide"></a>
