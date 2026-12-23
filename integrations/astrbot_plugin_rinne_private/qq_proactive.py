@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import asdict, dataclass, fields
 from datetime import datetime, timedelta
+import inspect
 import math
 from pathlib import Path
 import random
@@ -179,8 +180,10 @@ async def deliver_events(events, on_first_sent, *, bot, sender_id, store,
 
 class QQProactiveScheduler:
     def __init__(self, *, store, controller, bridge, sender_id, visibility, send,
-                 clock=time.time, randint=random.randint, sleep=asyncio.sleep):
+                 clock=time.time, randint=random.randint, sleep=asyncio.sleep, online=None):
         self.store, self.controller, self.bridge = store, controller, bridge
+        # Optional "is QQ logged in?" check (sync or async); None means no check.
+        self.online = online
         self.sender_id, self.visibility, self.send = str(sender_id or "").strip(), visibility, send
         self.clock, self.randint, self.sleep = clock, randint, sleep
         self.path = Path(store.root) / "runtime/qq_proactive_state.json"
@@ -302,6 +305,34 @@ class QQProactiveScheduler:
             await asyncio.wait_for(
                 self.bridge.proactive_discard(self.sender_id, draft_id), timeout=5)
 
+    async def _qq_offline(self):
+        """True when QQ is not provably logged in; a failing check counts as offline."""
+        if self.online is None:
+            return False
+        try:
+            value = self.online()
+            if inspect.isawaitable(value):
+                value = await value
+            return not value
+        except Exception:
+            return True
+
+    async def _retract(self, draft_id):
+        """Take back a committed reply that never reached QQ; never raises."""
+        outcome = "failed"
+        try:
+            result = await asyncio.wait_for(
+                self.bridge.proactive_retract(self.sender_id, draft_id), timeout=10)
+            outcome = "removed" if isinstance(result, dict) and result.get("removed") else "not_found"
+            # She never said it, so she must not wait for an answer to it.
+            self.state.wait_user = False
+            self._save()
+        except Exception as exc:
+            with suppress(Exception):
+                self.store.log("proactive_retract_error", {"error_type": type(exc).__name__})
+        with suppress(Exception):
+            self.store.log("proactive_retract", {"result": outcome})
+
     async def tick(self):
         if self._tick_lock.locked():
             self._desktop(self.clock())
@@ -317,6 +348,9 @@ class QQProactiveScheduler:
         reason = self._blocked(now)
         if not self.sender_id:
             reason = "no_recipient"
+        if not reason and await self._qq_offline():
+            # Nothing can be delivered, so don't pay for a draft; not an attempt.
+            reason = "qq_offline"
         if reason:
             if reason != self.state.blocked_reason:
                 self.store.log("proactive_blocked", {"reason": reason})
@@ -351,6 +385,7 @@ class QQProactiveScheduler:
             draft_id = draft["draft_id"]
             events = validate_events(draft.get("events"))
             sticker = next((e["name"] for e in events if e["type"] == "sticker"), "")
+            offline = await self._qq_offline()
             now = self.clock()
             roll_day(self.state, now)
             self._desktop(now)
@@ -365,6 +400,8 @@ class QQProactiveScheduler:
                     now > self.state.last_reply + 1800
                     or self.state.desktop_last_seen >= self.state.last_reply):
                 reason = reason or "followup_expired"
+            if offline and not reason:
+                reason = "qq_offline"
             if reason:
                 result, why = "discarded", reason
                 return
@@ -401,7 +438,13 @@ class QQProactiveScheduler:
                     self._save()
 
                 why = "send_failed"
-                await self.send(events, first_sent)
+                try:
+                    await self.send(events, first_sent)
+                except BaseException:
+                    if not counted:
+                        # Nothing reached QQ: take the reply back out of the history.
+                        await self._retract(draft_id)
+                    raise
                 result, why = "sent", ""
         except asyncio.CancelledError:
             why = "cancelled"

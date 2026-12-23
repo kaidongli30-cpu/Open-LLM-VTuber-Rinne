@@ -106,24 +106,23 @@ character_config:
       base_url: 'https://generativelanguage.googleapis.com'
       model: 'gemini-3.5-flash'
       api_key: ''
-      api_key_file: 'local_config/gemini_video_api_key.txt'
+      api_key_file: null # No longer read; use api_key above or the settings window
       timeout_seconds: 180
       max_output_tokens: 4096
       video_segment_seconds: 45
 
-    # Requires PotPlayer and a Gemini key in media_analysis.api_key. Without a key it stays off and logs one warning.
+    # Requires PotPlayer and a Gemini key. The address, key and model are the ones in media_analysis above,
+    # the same as "Gemini settings" in the settings window. It is unavailable while video observation is off.
     watch_together:
-      enabled: true # Master switch
-      perception_model: gemini-3.5-flash # Visual model
-      perception_fallback_model: gemini-3.8-flash # Fallback visual model
       segment_seconds: 45 # Video segment seconds
       look_ahead_seconds: 240 # Maximum look-ahead seconds
       window_seconds: 90 # Decision window seconds
       decision_lead_seconds: 90 # Decision lead seconds
       earliest_offset_seconds: 60 # Earliest speaking offset
       budget_start: 1 # Initial speaking budget
-      budget_refill_seconds: 150 # Budget refill seconds
-      budget_max: 3 # Maximum speaking budget
+      budget_refill_seconds: 720 # Budget refill seconds
+      decision_min_gap_seconds: 270 # Minimum played seconds between two decisions
+      budget_max: 2 # Maximum speaking budget
       min_gap_seconds: 75 # Minimum speaking gap
       stale_drop_seconds: 5 # Stale line cutoff seconds
       event_min_gap_seconds: 60 # Minimum event gap
@@ -174,7 +173,7 @@ character_config:
         llm_provider: 'ollama_llm'
         # let ai speak as soon as the first comma is received on the first sentence
         # to reduced latency.
-        question_judge_model: '' # Empty keeps the existing detector.
+        question_judge_model: '' # Empty keeps the existing detector; 'off' turns the check off.
         # Optional natural companion tone; does not change the official provider's prompt.
         relay_companion_tone_enabled: True
         faster_first_response: False

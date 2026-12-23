@@ -129,6 +129,10 @@ class RinneBridgeClient:
         return await self._proactive_post("discard", {
             "sender_id": sender_id, "draft_id": draft_id})
 
+    async def proactive_retract(self, sender_id, draft_id):
+        return await self._proactive_post("retract", {
+            "sender_id": sender_id, "draft_id": draft_id})
+
     async def transcribe_audio(
         self,
         sender_id: str,

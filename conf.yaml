@@ -270,25 +270,24 @@ character_config:
       base_url: 'https://generativelanguage.googleapis.com' # 用中转站就换成它的地址（要支持 Gemini 原生格式）
       model: 'gemini-3.5-flash'
       api_key: '' # 在引号中填写视频观察使用的 API Key
-      api_key_file: 'local_config/gemini_video_api_key.txt'
+      api_key_file: null # 已停用，密钥填在上面的 api_key 或设置窗口里
       timeout_seconds: 240
       max_output_tokens: 4096
       video_segment_seconds: 45
       max_concurrent_requests: 1
 
-    # 需要 PotPlayer 和 Gemini 密钥（填在 media_analysis.api_key）；没有密钥时陪看不启动，后台日志记一条。
+    # 需要 PotPlayer 和 Gemini 密钥。看画面用的地址、密钥和型号就是上面 media_analysis 里的那一份，
+    # 也就是设置窗口“Gemini 设置”那一栏；“看视频”关着时陪看也不能用。
     watch_together:
-      enabled: true # 总开关
-      perception_model: gemini-3.5-flash # 画面识别模型
-      perception_fallback_model: gemini-3.8-flash # 画面识别备用模型
       segment_seconds: 45 # 视频片段秒数
       look_ahead_seconds: 240 # 最多提前查看秒数
       window_seconds: 90 # 决策窗口秒数
       decision_lead_seconds: 90 # 提前决定秒数
       earliest_offset_seconds: 60 # 最早发言时间
       budget_start: 1 # 初始发言次数
-      budget_refill_seconds: 150 # 增加发言次数的间隔
-      budget_max: 3 # 发言次数上限
+      budget_refill_seconds: 720 # 增加发言次数的间隔
+      decision_min_gap_seconds: 270 # 两次考虑要不要开口之间，至少看过多少秒
+      budget_max: 2 # 发言次数上限
       min_gap_seconds: 75 # 发言最小间隔
       stale_drop_seconds: 5 # 过期丢弃秒数
       event_min_gap_seconds: 60 # 事件发言最小间隔
@@ -329,7 +328,7 @@ character_config:
         # 'mistral_llm', 'lmstudio_llm' 之类的
         llm_provider: 'deepseek_llm'
         # 是否在第一句回应时遇上逗号就直接生成音频以减少首句延迟（默认：True）
-        question_judge_model: '' # 留空保持原有检测方式。
+        question_judge_model: '' # 留空保持原有检测方式；填 'off' 关掉这项检查。
         # 自然伴侣口吻提醒，保留个性和嗔怪；不改官方提示词。
         relay_companion_tone_enabled: True
         faster_first_response: False

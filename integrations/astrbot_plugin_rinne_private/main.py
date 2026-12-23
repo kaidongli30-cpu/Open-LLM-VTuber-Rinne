@@ -30,6 +30,7 @@ from .completion_judge import (
     QuietlyAbsentJudge,
 )
 from .desktop_visibility import desktop_visible
+from .qq_online import qq_online
 from .qq_proactive import QQProactiveScheduler, deliver_events
 from .core import (
     AtomicPendingStore,
@@ -189,6 +190,7 @@ class RinnePrivatePlugin(Star):
                     store=self._companion_store, controller=self._controller,
                     bridge=self._bridge_client, sender_id=self.allowed_sender_id,
                     visibility=desktop_visible, send=self._send_proactive,
+                    online=lambda: qq_online(data_root),
                 )
             except (OSError, ValueError):
                 logger.error("私人 QQ 主动状态不可用；基础私聊仍可使用")
