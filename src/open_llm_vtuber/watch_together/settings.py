@@ -12,6 +12,8 @@ from typing import Any
 
 PLAYER_POLL_SECONDS = 0.25
 STATE_POLL_SECONDS = 1.0
+# While a film plays, the pet is told this often not to nod off.
+AWAKE_NOTICE_SECONDS = 30.0
 
 # A line is sent when the playhead is this close to its release time.
 RELEASE_LEAD_SECONDS = 0.15
@@ -25,7 +27,7 @@ END_MARGIN_SECONDS = 5.0
 CLOSED_END_SECONDS = 10.0
 # Start and seek lines that cannot be said this soon are dropped.
 EVENT_LINE_MAX_DELAY_SECONDS = 30.0
-# No start chance when she spoke this recently (for example the tick line).
+# No start chance when she spoke, or “陪看” was ticked, this recently.
 START_EVENT_QUIET_SECONDS = 60.0
 
 AFTER_CHAT_WAIT_SECONDS = 3.0
@@ -50,19 +52,22 @@ CHAT_RECENT_SECONDS = 180.0
 SUMMARY_FALLBACK_SLICES = 10
 
 
+def watch_enabled(agent_config: Any) -> bool:
+    """The video-observation switch also enables the desktop watch menu."""
+    return getattr(getattr(agent_config, "media_analysis", None), "enabled", False) is True
+
+
 @dataclass(frozen=True)
 class WatchSettings:
-    enabled: bool = False
-    perception_model: str = "gemini-3.5-flash"
-    perception_fallback_model: str = "gemini-3.8-flash"
     segment_seconds: float = 45.0
     look_ahead_seconds: float = 240.0
     window_seconds: float = 90.0
     decision_lead_seconds: float = 90.0
     earliest_offset_seconds: float = 60.0
     budget_start: int = 1
-    budget_refill_seconds: float = 150.0
-    budget_max: int = 3
+    budget_refill_seconds: float = 720.0
+    budget_max: int = 2
+    decision_min_gap_seconds: float = 270.0
     min_gap_seconds: float = 75.0
     stale_drop_seconds: float = 5.0
     event_min_gap_seconds: float = 60.0

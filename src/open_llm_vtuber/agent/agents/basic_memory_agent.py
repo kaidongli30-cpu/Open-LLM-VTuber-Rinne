@@ -761,10 +761,12 @@ class BasicMemoryAgent(AgentInterface):
         question_judge_llm: StatelessLLMInterface | None = None,
         official_route_runtime=None,
         relay_companion_tone_enabled: bool = False,
+        question_check_off: bool = False,
     ):
         """Initialize agent with LLM and configuration."""
         super().__init__()
         self._question_judge_llm = question_judge_llm
+        self._question_check_off = question_check_off
         self._official_route_runtime = official_route_runtime
         self._relay_companion_tone_enabled = relay_companion_tone_enabled
         self._relay_request_system_base = ""
@@ -1539,6 +1541,9 @@ class BasicMemoryAgent(AgentInterface):
                 "[gentle]…I think I lost the connection. Could you say that again?",
                 "[gentle]……今、接続が切れちゃったみたい。もう一度言ってくれる？",
             )
+        if getattr(self, "_question_check_off", False):
+            self._relay_calls_this_reply["question_skipped"] = 1
+            return self._guard_library_reply(draft)
         judge = getattr(self, "_question_judge_llm", None)
         if judge is None:
             return await self._rewrite_repetitive_final_response_legacy(

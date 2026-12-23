@@ -21,6 +21,8 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from open_llm_vtuber.config_merge import (  # noqa: E402
     DEFAULTS_FILE,
+    RETIRED_WATCH_FIELDS,
+    WATCH,
     decode_config,
     load_plain,
     value_digest,
@@ -99,6 +101,8 @@ def shipped_names() -> dict[str, list[str]]:
 def _leaves(node, path=()):
     if isinstance(node, dict) and node:
         for key, value in node.items():
+            if path == WATCH and key in RETIRED_WATCH_FIELDS:
+                continue
             yield from _leaves(value, (*path, str(key)))
     else:
         yield ".".join(path), node

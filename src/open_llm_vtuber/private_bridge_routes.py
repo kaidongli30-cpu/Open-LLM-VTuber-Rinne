@@ -403,6 +403,15 @@ def init_private_bridge_routes(bridge: PrivateChannelBridge) -> APIRouter:
         _require_private_request(bridge, request, authorization, sender_id)
         return await proactive_call(bridge.proactive_discard, sender_id=sender_id, draft_id=payload.draft_id)
 
+    @router.post("/proactive/retract")
+    async def proactive_retract(
+        payload: PrivateProactiveActionPayload, request: Request,
+        authorization: str | None = Header(default=None),
+    ) -> dict:
+        sender_id = payload.sender_id.strip()
+        _require_private_request(bridge, request, authorization, sender_id)
+        return await proactive_call(bridge.proactive_retract, sender_id=sender_id, draft_id=payload.draft_id)
+
     @router.post("/transcribe")
     async def transcribe_private_audio(
         payload: PrivateTranscriptionPayload,

@@ -329,6 +329,9 @@ class PrivateChannelBridge:
     async def proactive_discard(self, *, sender_id, draft_id):
         return await self._proactive_transactions(sender_id).discard(sender_id=sender_id, draft_id=draft_id)
 
+    async def proactive_retract(self, *, sender_id, draft_id):
+        return await self._proactive_transactions(sender_id).retract(sender_id=sender_id, draft_id=draft_id)
+
     def require_sender(self, sender_id: str) -> None:
         self._identity_policy.require_allowed(AgentChannel.QQ, sender_id)
 

@@ -797,6 +797,11 @@ class ServiceContext:
                 new_character_config_data = deep_merge(
                     self.config.character_config.model_dump(), alt_config_data
                 )
+                # Character presets cannot override the video service in Settings.
+                media = self.config.character_config.agent_config.media_analysis
+                new_character_config_data["agent_config"]["media_analysis"] = media.model_dump(
+                    exclude_unset=True
+                )
 
             if new_character_config_data:
                 new_config = {

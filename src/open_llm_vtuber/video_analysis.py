@@ -11,8 +11,9 @@ import os
 import re
 import tempfile
 import time
+from collections.abc import Mapping
 from uuid import uuid4
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
 from urllib.parse import quote, urlsplit, urlunsplit
@@ -20,6 +21,7 @@ from urllib.parse import quote, urlsplit, urlunsplit
 import httpx
 from loguru import logger
 
+from .config_manager.utils import expand_config_environment
 from .file_library import get_library_root, resolve_video_path
 from .prompt_locale import localized_text
 from .reply_language import ReplyLanguage, normalize_reply_language
@@ -29,11 +31,9 @@ from .video_media import VideoMediaError, VideoSegment, split_video_for_inline
 VIDEO_ANALYSIS_VERSION = 2
 MEDIA_API_KEY_ENV = "RINNE_MEDIA_GEMINI_API_KEY"
 MEDIA_BASE_URL_ENV = "RINNE_MEDIA_GEMINI_BASE_URL"
-MEDIA_MODEL_ENV = "RINNE_MEDIA_GEMINI_MODEL"
 # Compatibility aliases for existing private deployments and imports.
 VIDEO_API_KEY_ENV = "RINNE_VIDEO_GEMINI_API_KEY"
 VIDEO_BASE_URL_ENV = "RINNE_VIDEO_GEMINI_BASE_URL"
-VIDEO_MODEL_ENV = "RINNE_VIDEO_GEMINI_MODEL"
 _MODEL_PATTERN = re.compile(r"^[A-Za-z0-9._-]+$")
 _PLACEHOLDER_KEY_PARTS = (
     "your gemini api key",
@@ -169,7 +169,7 @@ class VideoAnalysisError(RuntimeError):
 @dataclass(frozen=True)
 class VideoAnalyzerSettings:
     enabled: bool
-    api_key: str
+    api_key: str = field(repr=False)
     base_url: str
     model: str
     timeout_seconds: float
@@ -178,6 +178,13 @@ class VideoAnalyzerSettings:
     video_segment_seconds: float = 45.0
     max_concurrent_requests: int = 1
     reply_language: ReplyLanguage = "zh"
+    connection_status: str | None = None
+
+    @property
+    def native_base_url(self) -> str:
+        if self.connection_status is None:
+            return _native_base_url(self.base_url)
+        return self.base_url
 
 
 MediaAnalyzerSettings = VideoAnalyzerSettings
@@ -186,50 +193,27 @@ MediaAnalyzerSettings = VideoAnalyzerSettings
 def _is_usable_api_key(value: str) -> bool:
     normalized = str(value or "").strip()
     lowered = normalized.casefold()
-    return len(normalized) >= 10 and not any(
-        marker in lowered for marker in _PLACEHOLDER_KEY_PARTS
+    return (
+        10 <= len(normalized) <= 512
+        and all(33 <= ord(character) <= 126 for character in normalized)
+        and not re.search(r"\$\{(\w+)\}", normalized)
+        and not any(marker in lowered for marker in _PLACEHOLDER_KEY_PARTS)
     )
-
-
-def _read_api_key_file(value: str, *, data_root: Path | None = None) -> str:
-    path_value = str(value or "").strip()
-    if not path_value:
-        return ""
-    try:
-        from .data_paths import data_path
-        path = Path(path_value).expanduser()
-        path = (data_path(path) if data_root is None else data_root / path).resolve(strict=True)
-        if not path.is_file() or path.stat().st_size > 4096:
-            return ""
-        return path.read_text(encoding="utf-8").strip()
-    except OSError:
-        return ""
-
-
-def resolve_media_api_key(value: str | None, file: str | None, *, data_root: Path | None = None) -> str:
-    """Use the same key sources for Gemini requests and for client upgrades."""
-    def expand(text: str | None) -> str:
-        return re.sub(r"\$\{(\w+)\}", lambda match: os.getenv(match[1], ""), "" if text is None else str(text))
-
-    configured = expand(value)
-    candidates = (os.environ.get(MEDIA_API_KEY_ENV), os.environ.get(VIDEO_API_KEY_ENV), configured)
-    for candidate in candidates:
-        if _is_usable_api_key(candidate):
-            return candidate.strip()
-    from_file = _read_api_key_file(expand(file), data_root=data_root)
-    if _is_usable_api_key(from_file):
-        return from_file
-    return next((candidate.strip() for candidate in (*candidates, from_file) if candidate), "")
 
 
 def _native_base_url(value: str) -> str:
     raw = str(value or "").strip().rstrip("/")
-    if not raw:
-        raw = "https://generativelanguage.googleapis.com"
-    parsed = urlsplit(raw)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+    if re.search(r"[\\?#\s\x00-\x1f\x7f]|\$\{", raw):
         raise VideoAnalysisError("invalid_base_url", "video Gemini base URL is invalid")
-    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+    try:
+        parsed = urlsplit(raw)
+        if parsed.port is not None and not 1 <= parsed.port <= 65535:
+            raise ValueError("invalid port")
+    except ValueError as exc:
+        raise VideoAnalysisError("invalid_base_url", "video Gemini base URL is invalid") from exc
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise VideoAnalysisError("invalid_base_url", "video Gemini base URL is invalid")
+    if parsed.username is not None or parsed.password is not None:
         raise VideoAnalysisError(
             "invalid_base_url",
             "video Gemini base URL must not contain credentials or a query",
@@ -240,89 +224,131 @@ def _native_base_url(value: str) -> str:
         )
 
     path = parsed.path.rstrip("/")
-    for suffix in ("/v1beta/openai", "/v1/openai", "/v1"):
+    for suffix in ("/v1beta/openai", "/v1/openai", "/v1beta", "/v1"):
         if path.casefold().endswith(suffix):
             path = path[: -len(suffix)]
             break
-    return urlunsplit((parsed.scheme, parsed.netloc, path, "", "")).rstrip("/")
+    try:
+        native = httpx.URL(urlunsplit((parsed.scheme, parsed.netloc, path, "", "")))
+    except (httpx.InvalidURL, ValueError) as exc:
+        raise VideoAnalysisError("invalid_base_url", "video Gemini base URL is invalid") from exc
+    return str(native).rstrip("/")
+
+
+@dataclass(frozen=True)
+class GeminiConnection:
+    base_url: str
+    api_key: str = field(repr=False)
+    model: str
+    status: str
+
+
+def resolve_gemini_connection(
+    media: Mapping[str, Any],
+    *,
+    draft: Mapping[str, Any] | None = None,
+    environment: Mapping[str, str] | None = None,
+) -> GeminiConnection:
+    """Expand and select one address/key pair from saved fields or a legacy group."""
+    environment = os.environ if environment is None else environment
+
+    def raw(value: Any) -> str:
+        return "" if value is None else str(value).strip()
+
+    def expanded(value: Any) -> str:
+        return expand_config_environment(raw(value), environment).strip()
+
+    def address(value: Any) -> str:
+        try:
+            return _native_base_url(expanded(value))
+        except VideoAnalysisError:
+            return ""
+
+    def key(value: Any) -> str:
+        value = expanded(value)
+        return value if _is_usable_api_key(value) else ""
+
+    def model_name(value: Any) -> str:
+        value = expanded(value)
+        return value if len(value) <= 200 and _MODEL_PATTERN.fullmatch(value) else ""
+
+    saved_address = address(media.get("base_url"))
+    saved_key = key(media.get("api_key"))
+    saved_model = model_name(media.get("model"))
+    status = "missing_key"
+    if raw(media.get("base_url")) and not saved_address:
+        status = "invalid_url"
+    if not saved_address:
+        saved_key = ""
+
+    if status != "invalid_url" and not raw(media.get("api_key")):
+        for url_env, key_env in (
+            (MEDIA_BASE_URL_ENV, MEDIA_API_KEY_ENV),
+            (VIDEO_BASE_URL_ENV, VIDEO_API_KEY_ENV),
+        ):
+            group_address = address(environment.get(url_env))
+            if not group_address or (saved_address and group_address != saved_address):
+                continue
+            group_key = key(environment.get(key_env))
+            if group_key:
+                saved_address, saved_key = group_address, group_key
+                break
+
+    if draft is None:
+        return GeminiConnection(saved_address, saved_key, saved_model, "ok" if saved_key else status)
+
+    model = model_name(draft["model"]) if "model" in draft else saved_model
+    has_address_edit = "base_url" in draft and any((
+        raw(draft["base_url"]), raw(media.get("base_url")), raw(draft.get("api_key")),
+    ))
+    target = address(draft["base_url"]) if has_address_edit else saved_address
+    if not target and (has_address_edit or status == "invalid_url"):
+        return GeminiConnection("", "", model, "invalid_url")
+    if raw(draft.get("api_key")):
+        selected_key = key(draft["api_key"])
+    else:
+        selected_key = saved_key if target == saved_address else ""
+    if target and selected_key:
+        return GeminiConnection(target, selected_key, model, "ok")
+    if target != saved_address and (
+        saved_key or raw(media.get("api_key")) or raw(media.get("api_key_file"))
+        or raw(draft.get("api_key"))
+    ):
+        status = "new_key_required"
+    else:
+        status = "missing_key"
+    return GeminiConnection(target, "", model, status)
+
+
+def media_settings(
+    media: Mapping[str, Any], connection: GeminiConnection, *, language: ReplyLanguage = "zh",
+) -> VideoAnalyzerSettings:
+    """Add the observer's runtime options to the resolved connection."""
+    return VideoAnalyzerSettings(
+        enabled=bool(media.get("enabled", False)),
+        api_key=connection.api_key,
+        base_url=connection.base_url,
+        model=connection.model,
+        timeout_seconds=float(media.get("timeout_seconds", 180.0)),
+        max_output_tokens=int(media.get("max_output_tokens", 4096)),
+        provider=str(media.get("provider", "gemini_native")),
+        video_segment_seconds=float(media.get("video_segment_seconds", 45.0)),
+        max_concurrent_requests=int(media.get("max_concurrent_requests", 1)),
+        reply_language=language,
+        connection_status=connection.status,
+    )
 
 
 def settings_from_character_config(character_config: Any) -> VideoAnalyzerSettings:
-    """Resolve shared media settings, with legacy video-sidecar compatibility."""
-
+    """Use the saved video section for both ordinary video and watch together."""
     language = normalize_reply_language(getattr(character_config, "reply_language", None))
-    agent_config = getattr(character_config, "agent_config", None)
-    media = getattr(agent_config, "media_analysis", None)
-    configured_fields = getattr(agent_config, "model_fields_set", set())
-    if media is not None and "media_analysis" in configured_fields:
-        api_key = resolve_media_api_key(getattr(media, "api_key", ""), getattr(media, "api_key_file", ""))
-        base_url = (
-            os.environ.get(MEDIA_BASE_URL_ENV)
-            or os.environ.get(VIDEO_BASE_URL_ENV)
-            or str(getattr(media, "base_url", "") or "")
-        )
-        model = (
-            os.environ.get(MEDIA_MODEL_ENV)
-            or os.environ.get(VIDEO_MODEL_ENV)
-            or str(getattr(media, "model", "") or "")
-        )
-        return VideoAnalyzerSettings(
-            enabled=bool(getattr(media, "enabled", False)),
-            api_key=api_key.strip(),
-            base_url=base_url,
-            model=model.strip(),
-            timeout_seconds=float(getattr(media, "timeout_seconds", 180.0)),
-            max_output_tokens=int(getattr(media, "max_output_tokens", 4096)),
-            provider=str(getattr(media, "provider", "gemini_native")),
-            video_segment_seconds=float(
-                getattr(media, "video_segment_seconds", 45.0)
-            ),
-            max_concurrent_requests=int(
-                getattr(media, "max_concurrent_requests", 1)
-            ),
-            reply_language=language,
-        )
-
-    llm_configs = getattr(agent_config, "llm_configs", None)
-    gemini = getattr(llm_configs, "gemini_llm", None)
-    if gemini is None:
-        return VideoAnalyzerSettings(False, "", "", "", 180.0, 4096, reply_language=language)
-
-    api_key = (
-        os.environ.get(MEDIA_API_KEY_ENV)
-        or os.environ.get(VIDEO_API_KEY_ENV)
-        or _read_api_key_file(getattr(gemini, "video_analysis_api_key_file", ""))
-        or str(getattr(gemini, "llm_api_key", "") or "")
-    )
-    base_url = (
-        os.environ.get(MEDIA_BASE_URL_ENV)
-        or os.environ.get(VIDEO_BASE_URL_ENV)
-        or str(
-            getattr(gemini, "native_base_url", "")
-            or getattr(gemini, "base_url", "")
-            or ""
-        )
-    )
-    model = (
-        os.environ.get(MEDIA_MODEL_ENV)
-        or os.environ.get(VIDEO_MODEL_ENV)
-        or str(getattr(gemini, "model", "") or "")
-    )
-    enabled = bool(getattr(gemini, "video_analysis_enabled", False))
-    return VideoAnalyzerSettings(
-        enabled=enabled,
-        api_key=api_key.strip(),
-        base_url=base_url,
-        model=model.strip(),
-        timeout_seconds=float(getattr(gemini, "video_analysis_timeout_seconds", 180.0)),
-        max_output_tokens=int(
-            getattr(gemini, "video_analysis_max_output_tokens", 4096)
-        ),
-        provider="gemini_native",
-        video_segment_seconds=45.0,
-        max_concurrent_requests=int(getattr(gemini, "max_concurrent_requests", 1)),
-        reply_language=language,
-    )
+    agent = getattr(character_config, "agent_config", None)
+    media = getattr(agent, "media_analysis", None)
+    if hasattr(media, "model_dump"):
+        fields = media.model_dump(exclude_unset=True)
+    else:
+        fields = vars(media) if media is not None else {}
+    return media_settings(fields, resolve_gemini_connection(fields), language=language)
 
 
 def _cache_path(file_id: str, root: str | Path | None = None) -> Path:
@@ -709,7 +735,7 @@ async def analyze_image_inputs(
             "image_count": len(raw_images),
         }
     try:
-        native_base_url = _native_base_url(settings.base_url)
+        native_base_url = settings.native_base_url
     except VideoAnalysisError:
         return _image_failure_context(fallback_names, language), {
             "status": "configuration_error",
@@ -904,6 +930,22 @@ async def analyze_video_attachments(
             "reason": "unsupported_provider",
             "video_count": len(videos),
         }
+    if settings.connection_status == "invalid_url":
+        return localized_text(
+            language,
+            "【本轮视频观察】\n"
+            "视频服务地址无效，后端没有观看本轮视频。不要猜测视频内容；请让用户检查设置里的视频服务地址。",
+            "[Video observations for this turn]\n"
+            "The video service address is invalid, so the backend did not watch the video. "
+            "Do not guess its content. Ask the user to check the video service address in Settings.",
+            "【今回の動画の観察】\n"
+            "動画サービスのアドレスが無効で、バックエンドは動画を確認していません。"
+            "動画の内容を推測せず、設定で動画サービスのアドレスを確認するよう伝えてください。",
+        ), {
+            "status": "configuration_error",
+            "reason": "invalid_base_url",
+            "video_count": len(videos),
+        }
     if not _is_usable_api_key(settings.api_key):
         return localized_text(
             language,
@@ -929,7 +971,7 @@ async def analyze_video_attachments(
         }
 
     try:
-        native_base_url = _native_base_url(settings.base_url)
+        native_base_url = settings.native_base_url
     except VideoAnalysisError:
         return _failure_context(names, language), {
             "status": "configuration_error",
@@ -1226,10 +1268,8 @@ async def analyze_video_attachments(
 __all__ = [
     "MEDIA_API_KEY_ENV",
     "MEDIA_BASE_URL_ENV",
-    "MEDIA_MODEL_ENV",
     "VIDEO_API_KEY_ENV",
     "VIDEO_BASE_URL_ENV",
-    "VIDEO_MODEL_ENV",
     "VideoAnalysisError",
     "VideoAnalyzerSettings",
     "MediaAnalyzerSettings",

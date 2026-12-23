@@ -376,10 +376,18 @@ class WatchBrain:
                 return
             while True:
                 emitted = False
+                # The reservation's rule (official_route/runtime.py): her thoughts
+                # are minutes apart, so Anthropic's cache has to last an hour.
+                cache = (
+                    {"cache_ttl": "1h"}
+                    if choice.provider == "anthropic"
+                    and not request.input_data.metadata.get("proactive_speak")
+                    else {}
+                )
                 try:
                     parts = []
                     async for event in choice.client.chat_completion(
-                        choice.messages, choice.system, []
+                        choice.messages, choice.system, [], **cache
                     ):
                         if (
                             isinstance(event, dict)

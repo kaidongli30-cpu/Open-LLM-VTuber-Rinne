@@ -3,8 +3,8 @@
 Two jobs share the same comment-preserving splicing:
 
 * :func:`fill_missing_settings_file` adds settings that a newer release
-  introduced to an existing zero-install ``conf.yaml`` (MON-268).  Values that
-  are already there are never changed.
+  introduced to an existing zero-install ``conf.yaml`` (MON-268) and removes
+  retired settings where their lines can be removed safely.
 * :func:`carry_old_settings` picks the user's own choices out of a 1.x, 2.x or
   3.0 source folder, and :func:`apply_changes` writes them into the current
   release's ``conf.yaml`` (MON-276).
@@ -45,6 +45,9 @@ LLM_CONFIGS = (*AGENT, "llm_configs")
 DEEPSEEK_KEY = (*LLM_CONFIGS, "deepseek_llm", "llm_api_key")
 BOCHA_KEY = (*BASIC_AGENT, "bocha_api_key")
 MEDIA = (*AGENT, "media_analysis")
+_MEDIA_KEY = (*MEDIA, "api_key")
+WATCH = (*AGENT, "watch_together")
+RETIRED_WATCH_FIELDS = frozenset({"perception_model", "perception_fallback_model", "enabled"})
 EMOTION_REFERENCES = (*CHARACTER, "tts_config", "gpt_sovits_tts", "emotion_references")
 ANGRY_REFERENCE = (*EMOTION_REFERENCES, "angry")
 OLD_ANGRY_REFERENCE = {
@@ -129,7 +132,7 @@ class ConfigMergeError(Exception):
 # -- Reading and writing text -------------------------------------------------
 
 
-def decode_config(raw: bytes) -> tuple[str, bytes, str]:
+def decode_config(raw: bytes, *, preserve_newlines: bool = False) -> tuple[str, bytes, str]:
     """Return text with ``\\n`` line endings, plus the BOM and newline to restore."""
 
     bom = codecs.BOM_UTF8 if raw.startswith(codecs.BOM_UTF8) else b""
@@ -138,7 +141,7 @@ def decode_config(raw: bytes) -> tuple[str, bytes, str]:
     except UnicodeDecodeError:
         raise ConfigMergeError("not_utf8") from None
     newline = "\r\n" if "\r\n" in text else "\n"
-    return text.replace("\r\n", "\n"), bom, newline
+    return (text if preserve_newlines else text.replace("\r\n", "\n")), bom, newline
 
 
 def encode_config(text: str, bom: bytes = b"", newline: str = "\n") -> bytes:
@@ -237,7 +240,7 @@ def _insert_position(text: str, node: Any, indent: int) -> int:
     while position > 0:
         line_end = position - 1 if text[position - 1] == "\n" else position
         start = text.rfind("\n", 0, line_end) + 1
-        stripped = text[start:line_end].lstrip(" ")
+        stripped = text[start:line_end].removesuffix("\r").lstrip(" ")
         if stripped and not (
             stripped.startswith("#") and _indent_of(text[start:line_end]) < indent
         ):
@@ -291,41 +294,100 @@ def _reindent(lines: Iterable[str], delta: int) -> list[str]:
     return result
 
 
-def _insert(text: str, position: int, addition: str) -> str:
+def _insert(text: str, position: int, addition: str, *, newline: str = "\n") -> str:
     if position and text[position - 1] != "\n":
-        addition = "\n" + addition
+        addition = newline + addition
     return text[:position] + addition + text[position:]
 
 
-def fill_missing_settings(user_text: str, factory_text: str) -> tuple[str, list[str]]:
+def _drop_retired_watch_settings(text: str) -> str:
+    """Remove standalone legacy lines where the rest of the file can stay intact."""
+
+    node = _compose(text)
+    for part in WATCH:
+        # The composer resolves aliases to the anchored node itself. Never splice
+        # through an anchored ancestor, since other paths may share its text.
+        if isinstance(node, MappingNode) and node.anchor:
+            return text
+        found = _lookup(node, part)
+        if found is None:
+            return text
+        node = found[1]
+    if not _extendable(node):
+        return text
+
+    lines = text.splitlines(keepends=True)
+    removed = set()
+    for key, value in node.value:
+        if key.value not in RETIRED_WATCH_FIELDS or not isinstance(value, ScalarNode):
+            continue
+        line = key.start_mark.line
+        if value.style not in ("|", ">") and value.end_mark.line == line:
+            removed.add(line)
+    if not removed:
+        return text
+
+    if len(removed) == len(node.value):
+        # Keep a valid empty mapping if the old block held only retired settings.
+        header = found[0]
+        line = header.end_mark.line
+        column = lines[line].find(":", header.end_mark.column) + 1
+        if column <= 0 or lines[line][column:].lstrip(" \t").startswith(("&", "*", "!", "?")):
+            return text
+        lines[line] = lines[line][:column] + " {}" + lines[line][column:]
+    updated = "".join(line for index, line in enumerate(lines) if index not in removed)
+    expected = load_plain(text)
+    watch = _get(expected, WATCH)
+    for field in RETIRED_WATCH_FIELDS:
+        watch.pop(field, None)
+    # Aliases, duplicate keys or unusual YAML layouts may depend on these lines.
+    # In those cases the backend can already ignore the retired values.
+    try:
+        return updated if load_plain(updated) == expected else text
+    except ConfigMergeError:
+        return text
+
+
+def fill_missing_settings(
+    user_text: str, factory_text: str, *, newline: str = "\n"
+) -> tuple[str, list[str]]:
     """Copy keys that exist only in the factory config, with their comments.
 
-    Both texts use ``\\n`` line endings.  Values the user already has, including
-    empty ones, stay exactly as written.
+    The user's existing line endings stay in place. Only inserted lines use
+    the supplied newline. Existing values stay as written except retired watch settings.
     """
 
+    user_text = _drop_retired_watch_settings(user_text)
     user_root = _compose(user_text)
+    factory_text = _drop_retired_watch_settings(factory_text)
     factory_root = _compose(factory_text)
     if not isinstance(user_root, MappingNode):
         raise ConfigMergeError("not_a_mapping")
-    factory_lines = factory_text.split("\n")
+    factory_lines = factory_text.splitlines()
     insertions: dict[int, list[tuple[int, int, str]]] = {}
     added: list[tuple[str, ...]] = []
+    expected = load_plain(user_text)
+    media_key = _get(expected, _MEDIA_KEY)
 
     def walk(factory_node: Any, user_node: Any, path: tuple[str, ...]) -> None:
         if not _extendable(user_node) or factory_node.flow_style:
             return
         indent = user_node.value[0][0].start_mark.column
         for key_node, value_node in factory_node.value:
+            if path == WATCH and key_node.value in RETIRED_WATCH_FIELDS:
+                continue
             found = _lookup(user_node, key_node.value)
             if found is None:
+                if path == MEDIA and key_node.value == "base_url" and media_key not in (MISSING, None, ""):
+                    # A factory address cannot establish where an existing key belongs.
+                    continue
                 block = _reindent(
                     _block_lines(factory_lines, key_node),
                     indent - key_node.start_mark.column,
                 )
                 position = _insert_position(user_text, user_node, indent)
                 insertions.setdefault(position, []).append(
-                    (-indent, len(added), "\n".join(block) + "\n")
+                    (-indent, len(added), newline.join(block) + newline)
                 )
                 added.append((*path, key_node.value))
             elif isinstance(value_node, MappingNode) and path != EMOTION_REFERENCES:
@@ -336,9 +398,8 @@ def fill_missing_settings(user_text: str, factory_text: str) -> tuple[str, list[
     for position in sorted(insertions, reverse=True):
         # Deeper blocks go first so they stay inside their own mapping.
         addition = "".join(block for _, _, block in sorted(insertions[position]))
-        text = _insert(text, position, addition)
+        text = _insert(text, position, addition, newline=newline)
     if added:
-        expected = load_plain(user_text)
         factory = load_plain(factory_text)
         for path in added:
             _set_data(expected, path, copy.deepcopy(_get(factory, path)))
@@ -350,18 +411,20 @@ def fill_missing_settings(user_text: str, factory_text: str) -> tuple[str, list[
 def fill_missing_settings_file(
     config_path: str | Path, factory_path: str | Path
 ) -> list[str]:
-    """Add the factory's new settings to a user's config, after backing it up."""
+    """Merge the factory into the user config, after backing up any changes."""
 
     config_path, factory_path = Path(config_path), Path(factory_path)
     if config_path.resolve() == factory_path.resolve():
         return []
     raw = config_path.read_bytes()
-    text, bom, newline = decode_config(raw)
+    text, bom, newline = decode_config(raw, preserve_newlines=True)
     factory = decode_config(factory_path.read_bytes())[0]
-    merged, added = fill_missing_settings(text, factory)
-    if added:
-        backup_config(config_path, raw, "before-new-settings")
-        write_atomic(config_path, encode_config(merged, bom, newline))
+    merged, added = fill_missing_settings(text, factory, newline=newline)
+    if merged != text:
+        updated = bom + merged.encode("utf-8")
+        label = "before-new-settings" if added else "before-watch-settings-cleanup"
+        backup_config(config_path, raw, label)
+        write_atomic(config_path, updated)
     return added
 
 
@@ -400,7 +463,7 @@ _OFFICIAL_GEMINI_URL = "https://generativelanguage.googleapis.com"
 def old_client_endpoint_changes(config_path: str | Path, text: str) -> list[Change]:
     """Plan the removal of shipped relay defaults from a client data folder."""
     from .memory.memory_llm_fallback import may_send_request
-    from .video_analysis import _is_usable_api_key, resolve_media_api_key
+    from .video_analysis import resolve_gemini_connection
 
     config_path = Path(config_path)
     if (config_path.parent / "run_server.py").exists():
@@ -418,9 +481,12 @@ def old_client_endpoint_changes(config_path: str | Path, text: str) -> list[Chan
     path = (*MEDIA, "base_url")
     if _get(data, path) == _OLD_GEMINI_URL:
         media = _get(data, MEDIA)
-        key = resolve_media_api_key(media.get("api_key"), media.get("api_key_file"),
-                                    data_root=config_path.parent)
-        if not _is_usable_api_key(key):
+        # An unresolved reference might work on a later launch. Preserve the
+        # endpoint for it and for users who need to re-enter an archived key.
+        has_saved_source = any(
+            str(media.get(field) or "").strip() for field in ("api_key", "api_key_file")
+        )
+        if not has_saved_source and not resolve_gemini_connection(media).api_key:
             changes.append(Change(path, _OFFICIAL_GEMINI_URL, "old_client_default"))
     return changes
 
@@ -615,6 +681,7 @@ def apply_changes(factory_text: str, changes: Iterable[Change]) -> str:
     """Write ``changes`` into the factory text; check every other value is intact."""
 
     changes = list(changes)
+    factory_text = _drop_retired_watch_settings(factory_text)
     text = factory_text
     for change in changes:
         text = set_value(text, change.path, change.value)
@@ -752,6 +819,7 @@ class _Carry:
         self.script = script_environment
         self.media_key_elsewhere = media_key_elsewhere
         self.changes: dict[tuple[str, ...], Change] = {}
+        self.media_has_key = False
 
     def changed(self, path: tuple[str, ...]) -> bool:
         value = _get(self.old, path)
@@ -790,6 +858,8 @@ class _Carry:
             return MISSING
 
     def user_key(self, path: tuple[str, ...]) -> bool:
+        if path == _MEDIA_KEY and not self.media_has_key:
+            return False
         value = _get(self.old, path)
         if not isinstance(value, str) or not value.strip():
             return False
@@ -798,6 +868,10 @@ class _Carry:
         return not self.defaults.is_default(self.release, path, value)
 
     def take(self, path: tuple[str, ...], reason: str) -> None:
+        if path[:-1] == WATCH and path[-1] in RETIRED_WATCH_FIELDS:
+            return
+        if path == _MEDIA_KEY and not self.media_has_key:
+            return
         value = _get(self.old, path)
         if value is MISSING or path in self.changes:
             return
@@ -889,6 +963,12 @@ class _Carry:
             self.changes[ANGRY_REFERENCE] = Change(ANGRY_REFERENCE, copy.deepcopy(old), "voice_reference")
 
     def run(self) -> list[Change]:
+        from .video_analysis import resolve_gemini_connection
+
+        media = _get(self.old, MEDIA)
+        if isinstance(media, Mapping) and str(media.get("api_key") or "").strip():
+            environment = {**self.script, **{k: v for k, v in self.environment.items() if v.strip()}}
+            self.media_has_key = bool(resolve_gemini_connection(media, environment=environment).api_key)
         self.keys()
         self.angry_reference()
         if self.media_key_elsewhere:
@@ -930,8 +1010,8 @@ def carry_old_settings(
     ``factory`` is the new release's parsed config and ``old`` the old one with
     ``conf.local.yaml`` already applied.  ``script_environment`` holds the
     variables a private launch script set for the old version.
-    ``media_key_elsewhere`` says that the old version used a video key kept in
-    a key file or the environment, so its video connection settings follow it.
+    ``media_key_elsewhere`` preserves the remembered video endpoint for manual
+    key re-entry or for a complete environment pair at that endpoint.
     """
 
     return _Carry(
@@ -980,7 +1060,8 @@ def drop_missing_assets(
 
 
 def carry_current_keys(
-    factory: Mapping, current: Mapping, changes: Iterable[Change]
+    factory: Mapping, current: Mapping, changes: Iterable[Change],
+    *, environment: Mapping[str, str] | None = None,
 ) -> list[Change]:
     """Keep keys already typed into the new installation that the old one lacks."""
 
@@ -995,9 +1076,20 @@ def carry_current_keys(
             continue
         if _get(factory, path) is MISSING and path[:2] != (*CHARACTER, "memory_models"):
             continue
-        chosen[path] = Change(path, value, "current_key")
         block = path[:-1]
         node = _get(current, block)
+        if path == _MEDIA_KEY:
+            from .video_analysis import resolve_gemini_connection
+
+            if not resolve_gemini_connection(node, environment=environment).api_key:
+                continue
+            # The current key must keep its own address, even when it matches
+            # the new factory address and the old installation used another.
+            for field in ("base_url", "model"):
+                if node.get(field):
+                    sibling = (*block, field)
+                    chosen[sibling] = Change(sibling, node[field], "current_key")
+        chosen[path] = Change(path, value, "current_key")
         if not _service_block(block) or not isinstance(node, Mapping):
             continue
         for field, setting in node.items():

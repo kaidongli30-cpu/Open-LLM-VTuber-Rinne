@@ -1,5 +1,6 @@
 # config_manager/utils.py
 import yaml
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Union, Dict, Any, TypeVar
 from pydantic import BaseModel, ValidationError
@@ -14,6 +15,51 @@ from ..background_catalog import load_background_catalog
 from ..data_paths import config_path
 
 T = TypeVar("T", bound=BaseModel)
+_ENV_REFERENCE = re.compile(r"\$\{(\w+)\}")
+_MEDIA_CONNECTION_PATH = ("character_config", "agent_config", "media_analysis")
+_MEDIA_CONNECTION_FIELDS = {"base_url", "api_key", "api_key_file", "model"}
+
+
+def expand_config_environment(text: str, environment: Mapping[str, str]) -> str:
+    """Substitute each reference in the original text exactly once."""
+    return _ENV_REFERENCE.sub(lambda match: environment.get(match[1], match[0]), text)
+
+
+def _expand_yaml_environment(content: str) -> str:
+    if not _ENV_REFERENCE.search(content):
+        return content
+
+    # Mask references for parsing only. The source offsets let us preserve the
+    # media connection fields, including values supplied through YAML aliases.
+    masked = _ENV_REFERENCE.sub(lambda match: "x" * len(match[0]), content)
+    root = yaml.compose(masked, Loader=yaml.SafeLoader)
+    spans = set()
+    visited = set()
+
+    def protect(node, path):
+        if (node, path) in visited:
+            return
+        visited.add((node, path))
+        if isinstance(node, yaml.MappingNode):
+            for key, value in node.value:
+                if key.tag == "tag:yaml.org,2002:merge":
+                    protect(value, path)
+                elif path and key.value == path[0]:
+                    protect(value, path[1:])
+                elif not path and key.value in _MEDIA_CONNECTION_FIELDS:
+                    spans.add((value.start_mark.index, value.end_mark.index))
+        elif isinstance(node, yaml.SequenceNode):
+            for item in node.value:
+                protect(item, path)
+        elif isinstance(node, yaml.ScalarNode):
+            spans.add((node.start_mark.index, node.end_mark.index))
+
+    protect(root, _MEDIA_CONNECTION_PATH)
+    return _ENV_REFERENCE.sub(
+        lambda m: m[0] if any(start <= m.start() < end for start, end in spans)
+        else os.getenv(m[1], m[0]),
+        content,
+    )
 
 
 def _merge_config(base: dict, local: dict) -> dict:
@@ -50,17 +96,8 @@ def read_yaml(config_path: str) -> Dict[str, Any]:
     if not content:
         raise IOError(f"Failed to read configuration file: {config_path}")
 
-    # Replace environment variables
-    pattern = re.compile(r"\$\{(\w+)\}")
-
-    def replacer(match):
-        env_var = match.group(1)
-        return os.getenv(env_var, match.group(0))
-
-    content = pattern.sub(replacer, content)
-
     try:
-        config = yaml.safe_load(content)
+        config = yaml.safe_load(_expand_yaml_environment(content))
         # The published conf.yaml stays unchanged. Each installation may keep
         # credentials and personal settings in a Git-ignored local overlay.
         local_path = Path(config_path).with_name("conf.local.yaml")
@@ -70,8 +107,7 @@ def read_yaml(config_path: str) -> Dict[str, Any]:
             local_content = load_text_file_with_guess_encoding(str(local_path))
             if local_content is None:
                 raise IOError(f"Failed to read configuration file: {local_path}")
-            local_content = pattern.sub(replacer, local_content)
-            local_config = yaml.safe_load(local_content)
+            local_config = yaml.safe_load(_expand_yaml_environment(local_content))
             if not isinstance(local_config, dict):
                 raise ValueError("conf.local.yaml must contain a YAML mapping")
             return _merge_config(config, local_config)

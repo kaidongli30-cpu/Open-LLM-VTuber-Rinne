@@ -900,9 +900,11 @@ class OfficialRouteRuntime:
                     **(
                         {"cache_ttl": "1h"}
                         if choice.provider == "anthropic"
-                        and "watch_together_context" in metadata
                         and not metadata.get("proactive_speak")
-                        and not metadata.get("watch_together_request")
+                        and (
+                            "watch_together_context" in metadata
+                            or metadata.get("watch_together_request")
+                        )
                         else {}
                     ),
                 )

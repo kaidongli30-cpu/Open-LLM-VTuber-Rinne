@@ -1,7 +1,7 @@
 """Look-ahead perception: what happens in each 45-second slice of the video.
 
 Slices sit on a fixed grid (slice k = [45k, 45k+45) seconds). Each slice is
-cut into a small proxy with ffmpeg, sent to relay Gemini once, and the JSON
+cut into a small proxy with ffmpeg, sent to the configured Gemini endpoint, and the JSON
 result is cached per video fingerprint, so watching a film again costs
 nothing. Only one request runs at a time.
 """
@@ -18,6 +18,7 @@ import math
 import os
 from pathlib import Path
 import re
+import threading
 import time
 from typing import Any, Awaitable, Callable
 from urllib.parse import quote
@@ -32,34 +33,43 @@ from ..video_analysis import (
     VideoAnalysisError,
     VideoAnalyzerSettings,
     _is_usable_api_key,
-    _native_base_url,
 )
 from .settings import (
     PERCEPTION_RETRY_MAX,
     PERCEPTION_RETRY_GAP_SECONDS,
     PERCEPTION_RETRY_MARGIN_SECONDS,
 )
+from .series_cast import carried_cast, same_person
 from .usage import UsageLedger, gemini_rmb, gemini_usage_tokens, gemini_worst_rmb
 
 PROMPT = """你在帮一位陪人看剧的伙伴，按时间记下视频里发生了什么。片段来自《{title}》，约 {dur} 秒，片段开头是全片 {start}。
 已知人物：{cast}
 前情（最近几段）：{story}
 请只根据画面、字幕和声音，只输出一个 JSON 对象，不要别的文字：
-{{"clip_summary": "不超过60字", "moments": [{{"t": 片段内第几秒（整数）, "what": "不超过40字：谁做了什么、说了什么要点", "mood": "搞笑/紧张/感人/温馨/吓人/尴尬/悬疑/平淡 选一个", "react": 0到3的整数，普通观众此刻有多想出声}}], "new_cast": [{{"name": "字幕或台词里的叫法", "desc": "不超过15字的外貌或身份"}}], "dialogue_gist": "不超过80字：台词要点"}}
-最多 6 个时刻。认不出名字就用外貌描述；看不清或听不清就写“不确定”，不要编。"""
+{{"clip_summary": "不超过60字", "moments": [{{"t": 片段内第几秒（整数）, "what": "不超过40字：谁做了什么、说了什么要点", "mood": "搞笑/紧张/感人/温馨/吓人/尴尬/悬疑/平淡/福利/讨厌 选一个", "react": 0到3的整数，普通观众此刻有多想出声}}], "music": [{{"t": 片段内第几秒（整数）, "what": "不超过40字：听到什么样的音乐，它带来什么感觉", "pull": 0到3的整数}}], "new_cast": [{{"name": "字幕或台词里的叫法", "desc": "不超过15字的外貌或身份"}}], "dialogue_gist": "不超过80字：台词要点"}}
+「福利」指刻意讨好观众的暧昧、走光或身体特写镜头。
+「讨厌」指让普通观众看不下去、觉得憋屈或恶心的情节，比如反派得逞或有人被欺负。
+最多 6 个时刻。认不出名字就用外貌描述；看不清或听不清就写“不确定”，不要编。
+「music」记配乐和歌声里听得出来的变化（响起、换了情绪、推到高潮、突然安静），和这场戏的情绪明显靠它带起来的音乐。写听到的样子和它带来的感觉，比如乐器、快慢、轻重，让人紧张还是心软。最多 3 条；听不清有没有音乐，就给空数组。歌名只在画面或字幕写出来时才写。「pull」打分时想一想：把这段音乐关掉，这场戏打动人的力量会少多少。0 几乎不变；1 少一点气氛；2 少很多，这场戏的温柔、难过、开心或者紧张明显是音乐撑起来的；3 整场戏最动人的就是它。只看情绪，不看音量和快慢：安静的钢琴、欢快的歌，和激烈的配乐用同一把尺子；打斗时一直响着的激烈配乐，画面和音效本身就够紧张，多半是 1。有两种容易听漏，要留心：两个人说心里话时，钢琴、弦乐安静地陪着，把温柔或者难过一点点带出来，是 2；剧情里响起有人唱的歌，把这场戏带得欢快或者动人，歌响起的那一条是 2。日常闲聊底下的轻音乐、滑稽的配乐还是 0 或 1。"""
 _PROMPT_EN = """You are helping a companion watch a show with someone. Record what happens in the video in chronological order. This clip is from “{title}”, lasts about {dur} seconds, and begins at {start} in the full video.
 Known characters: {cast}
 Previously (the last few clips): {story}
 Use only what you can see in the video and subtitles or hear in the audio. Output one JSON object in English with no extra text:
-{{"clip_summary": "up to 180 characters", "moments": [{{"t": seconds from the start of this clip (integer), "what": "up to 120 characters: who did what and the key things they said", "mood": "choose one: funny/tense/moving/heartwarming/scary/awkward/suspenseful/uneventful", "react": an integer from 0 to 3 for how much a typical viewer would want to react aloud at this moment}}], "new_cast": [{{"name": "the name used in subtitles or dialogue", "desc": "up to 45 characters describing appearance or identity"}}], "dialogue_gist": "up to 240 characters: key points of the dialogue"}}
-Include at most 6 moments. Use a description of the person's appearance if you cannot identify their name. If you cannot see or hear something clearly, write “uncertain” without inventing details."""
+{{"clip_summary": "up to 180 characters", "moments": [{{"t": seconds from the start of this clip (integer), "what": "up to 120 characters: who did what and the key things they said", "mood": "choose one: funny/tense/moving/heartwarming/scary/awkward/suspenseful/uneventful/fanservice/infuriating", "react": an integer from 0 to 3 for how much a typical viewer would want to react aloud at this moment}}], "music": [{{"t": seconds from the start of this clip (integer), "what": "up to 120 characters: what kind of music you hear and the feeling it brings", "pull": an integer from 0 to 3}}], "new_cast": [{{"name": "the name used in subtitles or dialogue", "desc": "up to 45 characters describing appearance or identity"}}], "dialogue_gist": "up to 240 characters: key points of the dialogue"}}
+“fanservice” means suggestive shots, wardrobe slips, or body close-ups deliberately aimed at pleasing viewers.
+“infuriating” means plot developments a typical viewer finds hard to watch, frustrating, or disgusting, such as a villain getting their way or someone being bullied.
+Include at most 6 moments. Use a description of the person's appearance if you cannot identify their name. If you cannot see or hear something clearly, write “uncertain” without inventing details.
+“music” records changes you can hear in the score and singing (it comes in, shifts mood, builds to a climax, or suddenly goes quiet), and music that the emotion of the scene clearly rests on. Describe what you hear and the feeling it brings, such as the instruments, how fast or slow and how loud or soft, and whether it makes you tense or tender. Include at most 3 entries; if you cannot tell whether there is any music, give an empty array. Give a song title only when it is written on screen or in the subtitles. When scoring “pull”, ask yourself: if this music were switched off, how much of the scene's power to move would be lost. 0: hardly anything changes; 1: a little atmosphere is lost; 2: a lot is lost, and the scene's tenderness, sadness, joy, or tension is clearly held up by the music; 3: the music is the most moving thing in the whole scene. Judge only the emotion, not the volume or speed: a quiet piano, a cheerful song, and an intense score are measured on the same scale; intense music that keeps playing through a fight is usually 1, because the picture and sound effects are already tense enough. Two cases are easy to miss, so watch for them: when two people are speaking from the heart and a piano or strings quietly keep them company, drawing out the tenderness or sadness little by little, that is 2; when a song someone sings comes up in the story and makes the scene joyful or moving, the entry where the song starts is 2. Light music under everyday chatter and comical music are still 0 or 1."""
 
 _PROMPT_JA = """一緒に作品を見る相手を手伝うため、動画で起きたことを時系列で記録してください。この区間は『{title}』の映像で、長さは約{dur}秒、全編の{start}から始まります。
 分かっている登場人物：{cast}
 これまでのあらすじ（直近の数区間）：{story}
 映像、字幕、音声だけを根拠に、日本語でJSONオブジェクトを一つだけ出力してください。ほかの文章は付けないでください：
-{{"clip_summary": "60字以内", "moments": [{{"t": この区間の先頭からの秒数（整数）, "what": "40字以内。誰が何をしたか、何を言ったかの要点", "mood": "おかしい／緊迫／感動的／心温まる／怖い／気まずい／先が気になる／穏やか から一つ選ぶ", "react": 普通の視聴者がこの瞬間にどれほど声を出したくなるかを示す0〜3の整数}}], "new_cast": [{{"name": "字幕や台詞での呼び名", "desc": "外見や素性を15字以内で説明"}}], "dialogue_gist": "80字以内。台詞の要点"}}
-場面は最大6件です。名前が分からなければ外見で説明してください。見えにくい、または聞き取れない内容は「不確か」と書き、作り足さないでください。"""
+{{"clip_summary": "60字以内", "moments": [{{"t": この区間の先頭からの秒数（整数）, "what": "40字以内。誰が何をしたか、何を言ったかの要点", "mood": "おかしい／緊迫／感動的／心温まる／怖い／気まずい／先が気になる／穏やか／サービスシーン／腹立たしい から一つ選ぶ", "react": 普通の視聴者がこの瞬間にどれほど声を出したくなるかを示す0〜3の整数}}], "music": [{{"t": この区間の先頭からの秒数（整数）, "what": "40字以内。どんな音楽が聞こえ、どんな感じをもたらすか", "pull": 0〜3の整数}}], "new_cast": [{{"name": "字幕や台詞での呼び名", "desc": "外見や素性を15字以内で説明"}}], "dialogue_gist": "80字以内。台詞の要点"}}
+「サービスシーン」は、視聴者を喜ばせるために意図的に入れた思わせぶりなカット、衣服のずれで肌が見えるカット、体のアップを指します。
+「腹立たしい」は、悪役の思いどおりになったり、誰かがいじめられたりするなど、普通の視聴者が見ていられない、やりきれない、または嫌悪感を覚える展開を指します。
+場面は最大6件です。名前が分からなければ外見で説明してください。見えにくい、または聞き取れない内容は「不確か」と書き、作り足さないでください。
+「music」には、劇伴と歌声の耳で分かる変化（鳴り始める、雰囲気が変わる、盛り上がる、急に静かになる）と、この場面の感情が明らかに支えられている音楽を記録します。聞こえた様子と、それがもたらす感じを書いてください。たとえば楽器、速さ、強弱、緊張させるのか、ほろりとさせるのか。最大3件です。音楽があるかどうか聞き取れない場合は、空の配列にしてください。曲名は画面や字幕に書かれている場合だけ書いてください。「pull」を付けるときは、こう考えてください。この音楽を消したら、この場面の心を動かす力がどれだけ減るか。0はほとんど変わらない。1は雰囲気が少し薄れる。2はかなり減る。この場面の優しさ、悲しさ、楽しさ、緊張が明らかに音楽に支えられている。3はこの場面全体でいちばん心を打つのがその音楽。見るのは感情だけで、音量や速さは見ません。静かなピアノも、陽気な歌も、激しい劇伴も同じ物差しで測ります。戦いのあいだ鳴り続ける激しい劇伴は、映像と効果音だけで十分に緊迫しているので、たいてい1です。聞き落としやすいものが二つあるので注意してください。二人が本音を語り合うときに、ピアノや弦が静かに寄り添い、優しさや悲しさを少しずつ引き出すものは2です。物語の中で誰かの歌う歌が流れ、その場面を楽しく、または感動的にする場合は、歌が始まる項目を2にします。日常のおしゃべりの下で流れる軽い音楽や、コミカルな劇伴は0か1のままです。"""
 
 # Keep the record's mood values compatible with existing cache and reflex consumers.
 _MOOD_LABELS = {
@@ -71,19 +81,26 @@ _MOOD_LABELS = {
     "尴尬": ("awkward", "気まずい"),
     "悬疑": ("suspenseful", "先が気になる"),
     "平淡": ("uneventful", "穏やか"),
+    "福利": ("fanservice", "サービスシーン"),
+    "讨厌": ("infuriating", "腹立たしい"),
 }
 _MOOD_CODES = {
     label: code for code, labels in _MOOD_LABELS.items() for label in labels
 }
 
 
-PROMPT_VERSION = "watch-perception-v1"
+PROMPT_VERSION = "watch-perception-v5"
 RECORD_VERSION = 1
 
 OPENING_STORY = "这是开头"
 SKIPPED_STORY = "（前面跳过了一段）"
 NO_CAST = "暂无"
-MAX_CAST = 12
+MAX_CAST = 20
+# A slice waits this long at most for the other episodes' characters.
+CARRY_WAIT_SECONDS = 10.0
+MAX_MUSIC = 3
+# Used when a music entry says nothing usable about how much it stirs.
+DEFAULT_MUSIC_PULL = 1
 STORY_SLICES = 3
 RETRY_WAITS = (0, 4, 10)
 MAX_ATTEMPT_SECONDS = 90.0
@@ -183,6 +200,7 @@ class PerceptionCache:
             or record.get("status") != "ok"
             or record.get("index") != index
             or record.get("prompt_version") != PROMPT_VERSION
+            or record.get("answered_by", model) != model
         ):
             return None
         return record
@@ -198,7 +216,7 @@ class PerceptionCache:
 
 
 class GeminiError(Exception):
-    """``maybe_charged``: the relay may have billed it; ``usage`` when known."""
+    """``maybe_charged``: the provider may have billed it; ``usage`` when known."""
 
     def __init__(
         self, code: str, *, maybe_charged: bool = False, usage: dict | None = None
@@ -237,8 +255,25 @@ def _reply_text(payload: dict) -> tuple[str, dict]:
     return text, usage
 
 
+def _is_invalid_key_response(response: httpx.Response) -> bool:
+    try:
+        payload = response.json()
+    except ValueError:
+        return False
+    error = payload.get("error") if isinstance(payload, dict) else None
+    if not isinstance(error, dict):
+        return False
+    if any(error.get(field) == "API_KEY_INVALID" for field in ("status", "code", "reason")):
+        return True
+    details = error.get("details")
+    return isinstance(details, list) and any(
+        isinstance(detail, dict) and detail.get("reason") == "API_KEY_INVALID"
+        for detail in details
+    )
+
+
 class GeminiClient:
-    """Relay Gemini ``generateContent`` with the media-analysis settings."""
+    """Gemini ``generateContent`` with the media-analysis settings."""
 
     def __init__(
         self,
@@ -247,13 +282,7 @@ class GeminiClient:
         http_client: httpx.AsyncClient | None = None,
         attempt_timeout: float = MAX_ATTEMPT_SECONDS,
     ) -> None:
-        if not _is_usable_api_key(settings.api_key):
-            raise GeminiError("missing_api_key")
-        try:
-            self._base = _native_base_url(settings.base_url)
-        except VideoAnalysisError as exc:
-            raise GeminiError("invalid_base_url") from exc
-        self._key = settings.api_key
+        self._settings = settings
         self._timeout = min(float(settings.timeout_seconds), attempt_timeout)
         self._client = http_client
         self.last_usage: dict = {}
@@ -266,6 +295,16 @@ class GeminiClient:
         max_output_tokens: int = 4096,
         thinking_level: str | None = "low",
     ) -> GeminiReply:
+        if self._settings.connection_status == "invalid_url":
+            raise GeminiError("invalid_base_url")
+        if not self._settings.api_key.strip():
+            raise GeminiError("missing_api_key")
+        if not _is_usable_api_key(self._settings.api_key):
+            raise GeminiError("invalid_api_key")
+        try:
+            base = self._settings.native_base_url
+        except (VideoAnalysisError, ValueError) as exc:
+            raise GeminiError("invalid_base_url") from exc
         if not model or not _MODEL_PATTERN.fullmatch(model):
             raise GeminiError("invalid_model")
         config: dict[str, Any] = {"maxOutputTokens": max_output_tokens}
@@ -276,7 +315,7 @@ class GeminiClient:
             "generationConfig": config,
         }
         endpoint = (
-            f"{self._base}/v1beta/models/{quote(model, safe='-_.')}:generateContent"
+            f"{base}/v1beta/models/{quote(model, safe='-_.')}:generateContent"
         )
         client = self._client
         owns = client is None
@@ -287,16 +326,20 @@ class GeminiClient:
         started = time.perf_counter()
         try:
             response = await client.post(
-                endpoint, headers={"x-goog-api-key": self._key}, json=payload
+                endpoint, headers={"x-goog-api-key": self._settings.api_key}, json=payload
             )
         except httpx.TimeoutException as exc:
             raise GeminiError("timeout", maybe_charged=True) from exc
+        except httpx.InvalidURL as exc:
+            raise GeminiError("invalid_base_url") from exc
         except httpx.HTTPError as exc:
             raise GeminiError("connection_error") from exc
         finally:
             if owns:
                 await client.aclose()
         if response.status_code != 200:
+            if response.status_code == 400 and _is_invalid_key_response(response):
+                raise GeminiError("invalid_api_key")
             raise GeminiError(f"http_{response.status_code}")
         try:
             body = response.json()
@@ -306,6 +349,40 @@ class GeminiClient:
         return GeminiReply(
             text=text, usage=usage, seconds=time.perf_counter() - started
         )
+
+
+def _music_pull(value: Any) -> int:
+    """0 to 3; a missing or unreadable value counts as ordinary music."""
+
+    if isinstance(value, bool):
+        return DEFAULT_MUSIC_PULL
+    try:
+        pull = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return DEFAULT_MUSIC_PULL
+    return max(0, min(3, pull))
+
+
+def _parse_music(items: Any, start: float, duration: float) -> list[dict]:
+    """The optional score notes; anything unusable is left out."""
+
+    music = []
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict):
+            continue
+        offset = parse_mmss(item.get("t"))
+        what = item.get("what")
+        if offset is None or not isinstance(what, str) or not what.strip():
+            continue
+        offset = max(0.0, min(duration, offset))
+        music.append(
+            dict(
+                t=round(start + offset, 1),
+                what=what.strip(),
+                pull=_music_pull(item.get("pull")),
+            )
+        )
+    return sorted(music, key=lambda entry: entry["t"])[:MAX_MUSIC]
 
 
 def parse_slice_reply(
@@ -358,6 +435,7 @@ def parse_slice_reply(
     return dict(
         clip_summary=str(data.get("clip_summary") or "").strip(),
         moments=sorted(moments, key=lambda m: m["t"]),
+        music=_parse_music(data.get("music"), start, duration),
         new_cast=cast,
         dialogue_gist=str(data.get("dialogue_gist") or "").strip(),
     )
@@ -419,8 +497,7 @@ class Perceiver:
         gemini: GeminiClient,
         cache: PerceptionCache,
         ledger: UsageLedger,
-        primary_model: str,
-        fallback_model: str = "",
+        model: str,
         proxy_dir: Path,
         proxy_maker: Callable[..., Awaitable[None]] = make_proxy,
         speech_finder=None,
@@ -436,8 +513,7 @@ class Perceiver:
         self.gemini = gemini
         self.cache = cache
         self.ledger = ledger
-        self.primary_model = primary_model
-        self.fallback_model = fallback_model
+        self.model = model
         self.proxy_dir = Path(proxy_dir)
         self.proxy_maker = proxy_maker
         self.speech_finder = speech_finder
@@ -455,9 +531,25 @@ class Perceiver:
         self._retry_rounds: dict[int, int] = {}
         self._last_failure: dict[int, float] = {}
         self.records: dict[int, dict] = {}
+        self.last_request: tuple[int, dict] | None = None
         self.cap_reached = False
         self.spent_rmb = 0.0
         self._lock = asyncio.Lock()
+        # Characters of the other episodes, read beside everything else: many
+        # small files must not hold up playback or her next line.
+        self._carried: dict[str, str] = {}
+        self._carry_thread = threading.Thread(
+            target=self._load_carried, name="watch-carried-cast", daemon=True
+        )
+        self._carry_thread.start()
+
+    def _load_carried(self) -> None:
+        picked = carried_cast(self.video, self.cache, PROMPT_VERSION)
+        self._carried = {name: desc for name, desc, _ in picked}
+
+    async def carried_ready(self) -> None:
+        if self._carry_thread.is_alive():
+            await asyncio.to_thread(self._carry_thread.join, CARRY_WAIT_SECONDS)
 
     @property
     def count(self) -> int:
@@ -474,10 +566,14 @@ class Perceiver:
         return record if record and record.get("status") == "ok" else None
 
     def cast_before(self, index: int) -> dict[str, str]:
-        cast: dict[str, str] = {}
+        found: dict[str, str] = {}
         for key in sorted(k for k in self.records if k < index):
             for item in (self.ok(key) or {}).get("new_cast") or []:
-                cast.setdefault(item["name"], item.get("desc", ""))
+                found.setdefault(item["name"], item.get("desc", ""))
+        cast = dict(self._carried)
+        for name, desc in found.items():
+            if not any(same_person(name, known) for known in self._carried):
+                cast[name] = desc
         return cast
 
     def cast_text(self, index: int) -> str:
@@ -569,11 +665,11 @@ class Perceiver:
     async def _perceive_locked(self, index: int, *, retry: bool = False) -> dict | None:
         if index in self.records and not retry:
             return self.records[index]
-        cached = self.cache.load(self.video, index, self.primary_model)
+        cached = self.cache.load(self.video, index, self.model)
         if cached is not None:
             self.records[index] = cached
             return cached
-        if self._cap_blocks(self.primary_model):
+        if self._cap_blocks(self.model):
             return None
         if retry:
             self._retry_rounds[index] = self._retry_rounds.get(index, 0) + 1
@@ -581,8 +677,9 @@ class Perceiver:
         record = await self._request(index)
         if record is None:
             return None
+        self.last_request = (index, record)
         if record["status"] == "ok":
-            self.cache.save(self.video, index, self.primary_model, record)
+            self.cache.save(self.video, index, self.model, record)
             if retry:
                 self.perception_recovered += 1
                 logger.info("[陪看] 补看到了：slice={}", index)
@@ -600,6 +697,7 @@ class Perceiver:
         return record
 
     async def _request(self, index: int) -> dict | None:
+        await self.carried_ready()
         start, duration = slice_bounds(index, self.video.duration_s, self.slice_seconds)
         prompt = self.prompt(index)
         self.proxy_dir.mkdir(parents=True, exist_ok=True)
@@ -622,11 +720,9 @@ class Perceiver:
                 },
                 {"text": prompt},
             ]
-            attempts = [(self.primary_model, wait) for wait in RETRY_WAITS]
-            if self.fallback_model and self.fallback_model != self.primary_model:
-                attempts.append((self.fallback_model, 0))
+            model = self.model
             reasons = []
-            for model, wait in attempts:
+            for wait in RETRY_WAITS:
                 if wait:
                     await self.sleep(wait)
                 if self._cap_blocks(model):
@@ -677,7 +773,7 @@ class Perceiver:
                 return dict(
                     version=RECORD_VERSION,
                     prompt_version=PROMPT_VERSION,
-                    model=self.primary_model,
+                    model=self.model,
                     answered_by=model,
                     index=index,
                     start=start,

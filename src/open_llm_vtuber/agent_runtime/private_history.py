@@ -142,8 +142,11 @@ class PrivateHistorySessionManager:
         logger.info("[私人QQ桥接] 已开始新的 QQ 聊天记录")
         return history_uid
 
-    def commit_assistant(self, raw_text: str, *, draft_id: str) -> None:
-        """Publish one proactive reply atomically; corrupt history is never reset."""
+    def commit_assistant(self, raw_text: str, *, draft_id: str) -> dict[str, Any] | None:
+        """Publish one proactive reply atomically; corrupt history is never reset.
+
+        Returns a handle for ``retract_assistant`` (None if nothing new was added).
+        """
         agent = getattr(self._context, "agent_engine", None)
         if not callable(getattr(agent, "_add_message", None)):
             raise RuntimeError("private QQ assistant memory is unavailable")
@@ -158,6 +161,7 @@ class PrivateHistorySessionManager:
         }
         missing = object()
         old_metadata = getattr(agent, "_active_scene_metadata", missing)
+        memory_before = len(getattr(agent, "_memory", None) or [])
         try:
             with _history_file_lock(path):
                 original = path.read_bytes()
@@ -168,7 +172,7 @@ class PrivateHistorySessionManager:
                         or any(not isinstance(row, dict) for row in payload)):
                     raise RuntimeError("invalid private QQ history")
                 if any(row.get("qq_proactive_draft_id") == draft_id for row in payload):
-                    return
+                    return None
                 config = self._context.character_config
                 item = {
                     "role": "ai", "timestamp": _now_iso(), "content": raw_text,
@@ -190,6 +194,10 @@ class PrivateHistorySessionManager:
                 if path.read_bytes() != original:
                     raise RuntimeError("private QQ history changed concurrently")
                 os.replace(temporary, path)
+                memory = getattr(agent, "_memory", None)
+                if isinstance(memory, list) and len(memory) > memory_before:
+                    return {"memory_entry": memory[-1]}
+                return {"memory_entry": None}
         except BaseException:
             for key, value in snapshot.items():
                 setattr(agent, key, value)
@@ -210,6 +218,71 @@ class PrivateHistorySessionManager:
             else:
                 agent._active_scene_metadata = old_metadata
             temporary.unlink(missing_ok=True)
+
+    def retract_assistant(self, draft_id: str, *, memory_entry: Any = None) -> bool:
+        """Take back one committed proactive reply that never reached QQ.
+
+        Only an ``ai`` row carrying this ``draft_id`` is removed; repeating the call
+        is harmless.  If that leaves a session holding nothing but its own metadata
+        (this reply was its only content), the empty file is removed, as
+        ``commit_assistant`` already does when its own write fails.
+        """
+        agent = getattr(self._context, "agent_engine", None)
+        history_uid = self.history_uid
+        removed = False
+        if history_uid:
+            path = Path(_get_safe_history_path(self.conf_uid, history_uid))
+            temporary = path.with_name(path.name + "." + uuid4().hex + ".tmp")
+            try:
+                with _history_file_lock(path):
+                    try:
+                        original = path.read_bytes()
+                    except FileNotFoundError:
+                        original = None
+                    if original is not None:
+                        payload = json.loads(original.decode("utf-8"))
+                        if (not isinstance(payload, list) or not payload
+                                or not isinstance(payload[0], dict)
+                                or payload[0].get("role") != "metadata"
+                                or any(not isinstance(row, dict) for row in payload)):
+                            raise RuntimeError("invalid private QQ history")
+                        kept = [
+                            row for row in payload
+                            if not (row.get("role") == "ai"
+                                    and row.get("qq_proactive_draft_id") == draft_id)
+                        ]
+                        removed = len(kept) != len(payload)
+                        if removed and len(kept) == 1:
+                            path.unlink()
+                            self._context.history_uid = ""
+                        elif removed:
+                            with temporary.open("x", encoding="utf-8", newline="") as stream:
+                                json.dump(kept, stream, ensure_ascii=False, indent=2)
+                                stream.flush()
+                                os.fsync(stream.fileno())
+                            if path.read_bytes() != original:
+                                raise RuntimeError("private QQ history changed concurrently")
+                            os.replace(temporary, path)
+            finally:
+                temporary.unlink(missing_ok=True)
+        self._forget_memory(agent, memory_entry)
+        return removed
+
+    @staticmethod
+    def _forget_memory(agent: Any, entry: Any) -> None:
+        """Drop the retracted reply from the live conversation, matched by identity."""
+        if entry is None:
+            return
+        memory = getattr(agent, "_memory", None)
+        if isinstance(memory, list):
+            for index in range(len(memory) - 1, -1, -1):
+                if memory[index] is entry:
+                    del memory[index]
+                    break
+        texts = getattr(agent, "_last_ai_message_texts", None)
+        content = entry.get("content") if isinstance(entry, dict) else None
+        if isinstance(texts, list) and texts and content is not None and texts[-1] == content:
+            texts.pop()
 
     def close(self, *, reason: str) -> bool:
         """Seal the current JSON; the next submitted turn opens a new one."""

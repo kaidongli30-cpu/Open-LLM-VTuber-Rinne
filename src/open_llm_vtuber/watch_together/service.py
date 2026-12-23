@@ -25,10 +25,12 @@ from loguru import logger
 
 from ..prompt_locale import localized_text
 from . import prompts
+from .diagnostics import gemini_failure_status, watch_notice
 from .perception import VideoFile, mmss
 from .potplayer import STATUS_PAUSED, STATUS_PLAYING, STATUS_STOPPED
 from .settings import (
     AFTER_CHAT_WAIT_SECONDS,
+    AWAKE_NOTICE_SECONDS,
     BIG_SEEK_SECONDS,
     CHAT_RECENT_SECONDS,
     CLOSED_END_SECONDS,
@@ -70,12 +72,12 @@ END_LINE_MAX_WAIT_SECONDS = 120.0
 
 REFLEX_EXPRESSIONS = {
     "搞笑": "happy",
-    "感人": "sad",
-    "紧张": "worried",
+    "吓人": "surprised",
+    "感人": "gentle",
     "尴尬": "awkward",
     "温馨": "gentle",
     "温情": "gentle",
-    "悬疑": "uneasy",
+    "福利": "shy",
 }
 PENDING_STATUSES = ("synth", "ready")
 LIVE_STATUSES = ("synth", "ready", "speaking", "said")
@@ -84,8 +86,8 @@ LIVE_STATUSES = ("synth", "ready", "speaking", "said")
 def reflex_expression(mood: str, react: int, minimum: int = 1) -> str | None:
     if react < minimum:
         return None
-    if mood == "吓人":
-        return "surprised" if react >= 3 else "flustered"
+    if mood == "讨厌":
+        return "angry" if react >= 3 else "dissatisfaction"
     return REFLEX_EXPRESSIONS.get(mood)
 
 
@@ -182,6 +184,7 @@ class Session:
     last_at: float | None = None
     watched: list = field(default_factory=list)
     decided: dict = field(default_factory=dict)
+    asked_at_played: float | None = None  # played seconds at the last window decision
     decisions: list = field(default_factory=list)
     lines: list = field(default_factory=list)
     events: list = field(default_factory=list)
@@ -207,6 +210,8 @@ class Session:
     f8_waits: int = 0
     brain_rmb: float = 0.0
     brain_usd: float = 0.0
+    failed_slices: set[int] = field(default_factory=set)
+    reported_perception_issues: set[str] = field(default_factory=set)
 
     @property
     def title(self) -> str:
@@ -259,6 +264,8 @@ class WatchService:
         *,
         client_uid: str,
         settings: WatchSettings,
+        gemini_model: str,
+        check_connection: Callable[[], Awaitable[str]],
         watch_dir: Path,
         player,
         make_perceiver: Callable[[VideoFile], Any],
@@ -267,7 +274,6 @@ class WatchService:
         send: Callable[[str], Awaitable[Any]],
         wait_playback: Callable[[float], Awaitable[dict | None]],
         conversation_tasks: dict,
-        start_program_turn: Callable[[str, str], Awaitable[Any]],
         store_chat: Callable[[str], Any],
         summarize: Callable[[list[str]], Awaitable[str | None]] | None,
         ledger,
@@ -276,6 +282,9 @@ class WatchService:
     ) -> None:
         self.client_uid = client_uid
         self.settings = settings
+        self.gemini_model = gemini_model
+        self.check_connection = check_connection
+        self.supports_watch_notice = False
         self.watch_dir = Path(watch_dir)
         self.state_file = self.watch_dir / STATE_FILE_NAME
         self.sessions_dir = self.watch_dir / "sessions"
@@ -286,7 +295,6 @@ class WatchService:
         self.send = send
         self.wait_playback = wait_playback
         self.conversation_tasks = conversation_tasks
-        self.start_program_turn = start_program_turn
         self.store_chat = store_chat
         self.summarize = summarize
         self.ledger = ledger
@@ -295,7 +303,7 @@ class WatchService:
 
         self.watching_flag = False
         self._state_loaded = False
-        self._tick_line_pending = False
+        self._ticked_at: float | None = None
         self.session: Session | None = None
         self._seen_paths: set[str] = set()
         self._closed_since: float | None = None
@@ -314,6 +322,8 @@ class WatchService:
         self._loops: list[asyncio.Task] = []
         self._ids = itertools.count(1)
         self._expression_token = 0
+        self._awake_at: float | None = None
+        self._awake_task: asyncio.Task | None = None
         self._revert: tuple[float, int] | None = None
         self._neutral: tuple[float, int] | None = None
         self._focused = False
@@ -342,6 +352,12 @@ class WatchService:
             total=session.total,
             recent=recent,
             said=session.said_list(only_said=True)[-prompts.SAID_LINES :],
+            # Only slices already played through: no name before it is heard.
+            cast=list(
+                session.perceiver.cast_before(
+                    int(position // self.settings.segment_seconds)
+                ).items()
+            ),
             language=self.language,
         )
 
@@ -437,12 +453,10 @@ class WatchService:
         self.watching_flag = watching
         logger.info("[陪看] 陪看{}", "打勾" if watching else "取消")
         if watching:
-            self._tick_line_pending = True
+            self._ticked_at = self.clock.monotonic()
             self._seen_paths.clear()
-        else:
-            self._tick_line_pending = False
-            if self.session is not None:
-                self._end_session("untick")
+        elif self.session is not None:
+            self._end_session("untick")
 
     def manual_audio_start(self) -> None:
         """The user pressed F8 and started talking; the pet says so over its socket."""
@@ -464,7 +478,6 @@ class WatchService:
         snap = await self.player.snapshot(include_path=self.session is None)
         if snap.found and self.session is not None and snap.title_name != self._title:
             snap = await self.player.snapshot(include_path=True)
-        self._program_turns(now, snap)
 
         session = self.session
         if session is not None:
@@ -490,6 +503,7 @@ class WatchService:
             self._title = snap.title_name
             if not session.ended:
                 self._update(session, snap, now)
+        self._keep_awake(session, now)
         self._service_lines(session, now)
         self._schedule_work(session, now)
         if session.ended:
@@ -546,23 +560,25 @@ class WatchService:
     def _delivering(self) -> bool:
         return self._delivery_task is not None and not self._delivery_task.done()
 
-    def _program_turns(self, now: float, snap) -> None:
-        if self.waiting(now) or self._delivering():
+    def _keep_awake(self, session: Session, now: float) -> None:
+        """The pet cannot see the film: without this she nods off beside it."""
+
+        if session.ended or session.status != STATUS_PLAYING:
+            self._awake_at = None  # playing again says so at once
             return
-        if self._tick_line_pending:
-            self._tick_line_pending = False
-            playing = None
-            if snap.playing:
-                if self.session is not None:
-                    playing = self.session.title
-                elif snap.path:
-                    playing = Path(snap.path).stem
-                else:
-                    playing = snap.title_name
-            self._spawn(
-                self.start_program_turn(prompts.tick_text(playing, self.language), "tick")
-            )
-            self._busy = True
+        if self._awake_at is not None and now - self._awake_at < AWAKE_NOTICE_SECONDS:
+            return
+        if self._awake_task is not None and not self._awake_task.done():
+            return
+        self._awake_at = now
+        self._awake_task = self._spawn(self._send_awake())
+
+    async def _send_awake(self) -> None:
+        # Beside her faces and lines, never in their way: a lost one costs nothing.
+        try:
+            await self.send(json.dumps({"type": "watch-together-awake"}))
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[陪看] 没告诉桌宠正在看：{}", type(exc).__name__)
 
     # ----- sessions -----
 
@@ -587,13 +603,14 @@ class WatchService:
             last_at=now,
         )
         self.session = session
+        self._awake_at = None
         self._invalidate_expression()
         self._neutral = None
         self._focused = False
         self._schedule_rest(now)
         self._title = snap.title_name
         logger.info("[陪看] 开始一起看")
-        if self._cap_hit(gemini_worst_rmb(self.settings.perception_model)):
+        if self._cap_hit(gemini_worst_rmb(self.gemini_model)):
             session.cap_reached = True
         if snap.playing:
             self._on_start(session, now)
@@ -654,7 +671,7 @@ class WatchService:
             if item.summary and session.was_watched(item.start, item.start + size)
         ]
         text = None
-        worst = gemini_worst_rmb(self.settings.perception_model)
+        worst = gemini_worst_rmb(self.gemini_model)
         over_cap = self.ledger is not None and self.ledger.would_exceed(
             worst, self.clock.now()
         )
@@ -783,6 +800,13 @@ class WatchService:
     def _on_start(self, session: Session, now: float) -> None:
         self._seen_paths.add(session.video.path)
         if (
+            self._ticked_at is not None
+            and now - self._ticked_at < START_EVENT_QUIET_SECONDS
+        ):
+            # Ticking says nothing, so the start chance must not stand in for it.
+            session.events.append(dict(kind="start", result="skipped_just_ticked"))
+            return
+        if (
             self.last_spoke_at is not None
             and now - self.last_spoke_at < START_EVENT_QUIET_SECONDS
         ):
@@ -824,6 +848,7 @@ class WatchService:
                 first = int(end // self.settings.window_seconds)
                 for index in [k for k in session.decided if k >= first]:
                     del session.decided[index]
+                session.asked_at_played = None
         self._drop_event_lines("seek")
         if session.pending_seek is not None:
             session.pending_seek.update(to=end, at=now)
@@ -947,14 +972,40 @@ class WatchService:
             self._brain_task = self._spawn(self._ask_window(session, window))
 
     async def _perceive(self, session: Session) -> None:
+        perceiver = session.perceiver
+        before = getattr(perceiver, "last_request", None)
+        seek_token = session.seek_token
         try:
-            await session.perceiver.step(session.position)
+            await perceiver.step(session.position)
+            result = getattr(perceiver, "last_request", None)
+            if (
+                self.session is session and session.seek_token == seek_token
+                and result is not None and result is not before
+            ):
+                await self._check_perception_streak(session, *result)
         finally:
             if (
                 getattr(session.perceiver, "cap_reached", False)
                 and self.session is session
             ):
                 self._on_cap()
+
+    async def _check_perception_streak(self, session: Session, index: int, record: dict) -> None:
+        if record["status"] == "ok":
+            session.failed_slices.clear()
+            session.reported_perception_issues.clear()
+            return
+        if index in session.failed_slices:
+            return
+        session.failed_slices.add(index)
+        if len(session.failed_slices) < 3:
+            return
+        status = gemini_failure_status(record["reason"].rsplit(",", 1)[-1])
+        if status not in session.reported_perception_issues:
+            await self.send(json.dumps(watch_notice(
+                "watching", status, modern=self.supports_watch_notice, language=self.language,
+            ), ensure_ascii=False))
+            session.reported_perception_issues.add(status)
 
     def _window_bounds(self, session: Session, index: int) -> tuple[float, float]:
         size = self.settings.window_seconds
@@ -988,6 +1039,12 @@ class WatchService:
                 continue
             if session.budget.available <= 0:
                 # Asking now could only end in silence; wait for a new chance.
+                return None
+            asked = session.asked_at_played
+            gap = self.settings.decision_min_gap_seconds
+            if asked is not None and session.budget.played - asked < gap:
+                # Too soon after the last one. The window stays undecided, so the
+                # rest of it can still be used.
                 return None
             if not self._slices_known(session, start, end):
                 return None
@@ -1055,6 +1112,7 @@ class WatchService:
         )
         session.decided[index] = entry
         session.decisions.append(entry)
+        session.asked_at_played = session.budget.played
         try:
             result = await self.brain.ask(blocks, kind="decision")
         except asyncio.CancelledError:
@@ -1102,6 +1160,8 @@ class WatchService:
         self._spawn(self._synthesize(line))
 
     async def _ask_event(self, session: Session, event: dict) -> None:
+        # The start chance can come before the other episodes have been read.
+        await session.perceiver.carried_ready()
         blocks = prompts.event_blocks(
             event=event["kind"],
             name=session.title,

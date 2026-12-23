@@ -3,7 +3,7 @@ This module contains the pydantic model for the configurations of
 different types of agents.
 """
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from typing import Dict, ClassVar, Optional, Literal, List
 from .i18n import I18nMixin, Description
 from .stateless_llm_models import StatelessLLMConfigs
@@ -178,6 +178,13 @@ class BasicMemoryAgentConfig(I18nMixin, BaseModel):
     ] = Field(..., alias="llm_provider")
 
     question_judge_model: Optional[str] = Field(None, alias="question_judge_model")
+
+    @field_validator("question_judge_model", mode="before")
+    @classmethod
+    def _unquoted_off(cls, value):
+        # YAML reads a bare off (or no, false) as False.
+        return "off" if value is False else value
+
     relay_companion_tone_enabled: bool = Field(False)
 
     faster_first_response: Optional[bool] = Field(True, alias="faster_first_response")
@@ -207,8 +214,8 @@ class BasicMemoryAgentConfig(I18nMixin, BaseModel):
             zh="Basic Memory Agent 智能体使用的大语言模型选项",
         ),
         "question_judge_model": Description(
-            en="Independent model for repeated questions, using the same endpoint and credentials; empty keeps the existing detector",
-            zh="独立检测同一聊天记录内重复问句的模型，复用接口和密钥；留空保持原有检测",
+            en="Independent model for repeated questions, using the same endpoint and credentials; empty keeps the existing detector; off turns the check off",
+            zh="独立检测同一聊天记录内重复问句的模型，复用接口和密钥；留空保持原有检测；填 off 关掉这项检查",
         ),
         "relay_companion_tone_enabled": Description(
             en="Add the optional natural companion tone reminder only to relay replies",
@@ -417,7 +424,7 @@ class MediaAnalysisConfig(I18nMixin, BaseModel):
     provider: Literal["gemini_native"] = Field("gemini_native", alias="provider")
     base_url: str = Field("https://generativelanguage.googleapis.com", alias="base_url")
     model: str = Field("gemini-2.0-flash", alias="model")
-    api_key: str = Field("", alias="api_key", repr=False)
+    api_key: str = Field("", alias="api_key", repr=False, coerce_numbers_to_str=True)
     api_key_file: Optional[str] = Field(None, alias="api_key_file")
     timeout_seconds: float = Field(180.0, ge=10.0, le=900.0, alias="timeout_seconds")
     max_output_tokens: int = Field(4096, ge=512, le=32768, alias="max_output_tokens")
@@ -444,8 +451,8 @@ class MediaAnalysisConfig(I18nMixin, BaseModel):
             zh="仅用于视频观察的模型",
         ),
         "api_key_file": Description(
-            en="Path to a private API-key file",
-            zh="私密 API 密钥文件路径",
+            en="Legacy key-file path kept for configuration compatibility",
+            zh="旧钥匙文件路径，仅为兼容旧配置保留",
         ),
         "api_key": Description(
             en="API key for the video observer",
@@ -457,15 +464,9 @@ class MediaAnalysisConfig(I18nMixin, BaseModel):
 class WatchTogetherConfig(I18nMixin, BaseModel):
     """Watching local PotPlayer videos together (MON-98).
 
-    The relay address and key for looking at the picture come from
-    ``media_analysis``; only the models are chosen here.
+    Picture analysis uses the address, key and model from ``media_analysis``.
     """
 
-    enabled: bool = Field(False, alias="enabled")
-    perception_model: str = Field("gemini-3.5-flash", alias="perception_model")
-    perception_fallback_model: str = Field(
-        "gemini-3.8-flash", alias="perception_fallback_model"
-    )
     segment_seconds: float = Field(45.0, ge=15.0, le=45.0, alias="segment_seconds")
     look_ahead_seconds: float = Field(
         240.0, ge=45.0, le=900.0, alias="look_ahead_seconds"
@@ -479,9 +480,12 @@ class WatchTogetherConfig(I18nMixin, BaseModel):
     )
     budget_start: int = Field(1, ge=0, le=10, alias="budget_start")
     budget_refill_seconds: float = Field(
-        150.0, ge=30.0, le=3600.0, alias="budget_refill_seconds"
+        720.0, ge=30.0, le=3600.0, alias="budget_refill_seconds"
     )
-    budget_max: int = Field(3, ge=0, le=10, alias="budget_max")
+    budget_max: int = Field(2, ge=0, le=10, alias="budget_max")
+    decision_min_gap_seconds: float = Field(
+        270.0, ge=0.0, le=3600.0, alias="decision_min_gap_seconds"
+    )
     min_gap_seconds: float = Field(75.0, ge=0.0, le=900.0, alias="min_gap_seconds")
     stale_drop_seconds: float = Field(5.0, ge=0.0, le=60.0, alias="stale_drop_seconds")
     event_min_gap_seconds: float = Field(
@@ -498,18 +502,6 @@ class WatchTogetherConfig(I18nMixin, BaseModel):
     )
 
     DESCRIPTIONS: ClassVar[Dict[str, Description]] = {
-        "enabled": Description(
-            en="Master switch; when off the pet menu item is greyed out",
-            zh="总开关；关着时桌宠右键的“陪看”变灰，什么都不做",
-        ),
-        "perception_model": Description(
-            en="Model that looks at the picture (relay settings from media_analysis)",
-            zh="看画面用的模型（中转站地址和密钥用 media_analysis 的）",
-        ),
-        "perception_fallback_model": Description(
-            en="Tried once for a slice after the main model failed three times",
-            zh="主模型连试 3 次都失败时，这一段改用它试 1 次",
-        ),
         "segment_seconds": Description(
             en="Length of one looked-at slice", zh="看画面时每段多少秒"
         ),
@@ -537,6 +529,10 @@ class WatchTogetherConfig(I18nMixin, BaseModel):
         ),
         "budget_max": Description(
             en="Most chances she can save up", zh="开口机会最多攒几次"
+        ),
+        "decision_min_gap_seconds": Description(
+            en="Fewest played seconds between two decisions, whatever the last one was",
+            zh="两次“想一想要不要开口”之间至少看过多少秒，不管上次说没说",
         ),
         "min_gap_seconds": Description(
             en="Shortest gap between two of her lines", zh="两句之间至少隔多久"

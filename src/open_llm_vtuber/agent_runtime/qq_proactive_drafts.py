@@ -35,6 +35,7 @@ class _Draft:
     raw_text: str
     usage: dict
     status: str = "draft"
+    memory_entry: Any = None
 
 
 class QqProactiveDrafts:
@@ -132,14 +133,34 @@ class QqProactiveDrafts:
             if draft.status != "draft":
                 raise ProactiveDraftError("proactive_" + draft.status, usage=draft.usage)
             try:
-                self.bridge._history.commit_assistant(
+                handle = self.bridge._history.commit_assistant(
                     draft.raw_text, draft_id=draft_id,
                 )
             except Exception:
                 raise ProactiveDraftError("proactive_commit_failed", status_code=500, usage=draft.usage) from None
+            draft.memory_entry = handle.get("memory_entry") if isinstance(handle, dict) else None
             draft.status = "committed"
             draft.raw_text = ""
             return {"status": "committed"}
+        return await self._run(execute)
+
+    async def retract(self, *, sender_id, draft_id):
+        """Take back a committed draft that never reached QQ (repeat calls are fine)."""
+        async def execute():
+            draft = self._lookup(sender_id, draft_id)
+            if draft.status == "retracted":
+                return {"status": "retracted", "removed": False}
+            if draft.status != "committed":
+                raise ProactiveDraftError("proactive_" + draft.status, usage=draft.usage)
+            try:
+                removed = self.bridge._history.retract_assistant(
+                    draft_id, memory_entry=draft.memory_entry,
+                )
+            except Exception:
+                raise ProactiveDraftError("proactive_retract_failed", status_code=500, usage=draft.usage) from None
+            draft.status = "retracted"
+            draft.memory_entry = None
+            return {"status": "retracted", "removed": bool(removed)}
         return await self._run(execute)
 
     async def discard(self, *, sender_id, draft_id):

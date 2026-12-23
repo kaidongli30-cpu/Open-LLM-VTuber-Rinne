@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
+from functools import partial
 import json
 from pathlib import Path
 import time
@@ -17,8 +18,10 @@ from typing import Any
 from loguru import logger
 
 from ..data_paths import character_history_root, cache_root
+from ..video_analysis import settings_from_character_config as watch_gemini_settings
 from . import hooks
-from .settings import WatchSettings
+from .diagnostics import CHECK_TIMEOUT_SECONDS, watch_notice
+from .settings import WatchSettings, watch_enabled
 from .state import read_watching, watch_root, write_watching
 
 # The 45-second picture copies live in the backend's cache folder, which is
@@ -27,6 +30,8 @@ PROXY_DIR_NAME = "watch_together_proxy"
 SUMMARY_MAX_OUTPUT_TOKENS = 2048
 
 _running: dict[str, tuple[Any, asyncio.Task]] = {}
+_menu_checks: dict[str, asyncio.Task] = {}
+LEGACY_MENU_CHECK_SECONDS = 4.0
 
 
 def summarizer(gemini, model: str, ledger, *, language: object = "zh"):
@@ -96,7 +101,7 @@ def speech_parts(project_root: Path):
         return None, None, f"silero_unavailable:{type(exc).__name__}"
 
 
-def perceiver_factory(settings, *, gemini, cache, ledger, proxy_dir, project_root):
+def perceiver_factory(settings, *, model, gemini, cache, ledger, proxy_dir, project_root):
     """``make_perceiver`` with the settings; the rehearsal tool uses it too."""
 
     from .perception import Perceiver
@@ -109,8 +114,7 @@ def perceiver_factory(settings, *, gemini, cache, ledger, proxy_dir, project_roo
             gemini=gemini,
             cache=cache,
             ledger=ledger,
-            primary_model=settings.perception_model,
-            fallback_model=settings.perception_fallback_model,
+            model=model,
             proxy_dir=proxy_dir,
             speech_finder=finder,
             audio_extractor=extractor,
@@ -125,8 +129,8 @@ def perceiver_factory(settings, *, gemini, cache, ledger, proxy_dir, project_roo
 def build_service(handler, websocket, client_uid: str, context, settings, project_root):
     from ..chat_history_manager import store_message
     from ..message_handler import message_handler
-    from ..video_analysis import settings_from_character_config
     from .brain import ChatBackground, WatchBrain, make_relay_llm
+    from .diagnostics import check_gemini
     from .perception import GeminiClient, PerceptionCache
     from .potplayer import PotPlayerClient
     from .service import WatchService
@@ -142,9 +146,11 @@ def build_service(handler, websocket, client_uid: str, context, settings, projec
         absolute_root = project_root / absolute_root
     watch_dir = watch_root(absolute_root)
     ledger = UsageLedger(watch_dir / "usage.jsonl", settings.daily_cap_rmb)
-    gemini = GeminiClient(settings_from_character_config(character))
+    media = watch_gemini_settings(character)
+    gemini = GeminiClient(media)
     make_perceiver = perceiver_factory(
         settings,
+        model=media.model,
         gemini=gemini,
         cache=PerceptionCache(watch_dir / "perception_cache", language=language),
         ledger=ledger,
@@ -172,13 +178,6 @@ def build_service(handler, websocket, client_uid: str, context, settings, projec
             client_uid, "frontend-playback-complete", timeout=timeout
         )
 
-    async def start_program_turn(text: str, kind: str):
-        await handler._handle_conversation_trigger(
-            websocket,
-            client_uid,
-            {"type": "watch-together-turn", "text": text, "kind": kind},
-        )
-
     def store_chat(text: str) -> None:
         if context.history_uid:
             store_message(
@@ -196,6 +195,8 @@ def build_service(handler, websocket, client_uid: str, context, settings, projec
     return WatchService(
         client_uid=client_uid,
         settings=settings,
+        gemini_model=media.model,
+        check_connection=partial(check_gemini, gemini, media.model),
         watch_dir=watch_dir,
         player=PotPlayerClient(),
         make_perceiver=make_perceiver,
@@ -204,10 +205,9 @@ def build_service(handler, websocket, client_uid: str, context, settings, projec
         send=websocket.send_text,
         wait_playback=wait_playback,
         conversation_tasks=handler.current_conversation_tasks,
-        start_program_turn=start_program_turn,
         store_chat=store_chat,
         summarize=summarizer(
-            gemini, settings.perception_model, ledger, language=language
+            gemini, media.model, ledger, language=language
         ),
         ledger=ledger,
         language=language,
@@ -220,9 +220,9 @@ async def start_for_connection(
     """The running service, or None when the mode is off or cannot start."""
 
     agent_config = getattr(context.character_config, "agent_config", None)
-    settings = WatchSettings.from_config(getattr(agent_config, "watch_together", None))
-    if settings.enabled is not True:
+    if not watch_enabled(agent_config):
         return None
+    settings = WatchSettings.from_config(getattr(agent_config, "watch_together", None))
     if _running:
         logger.info("[陪看] 已有一个桌宠连接在陪看，这个连接不陪看")
         return None
@@ -247,11 +247,16 @@ async def start_for_connection(
 
 
 async def stop_for_connection(client_uid: str) -> None:
+    pending = _menu_checks.pop(client_uid, None)
     entry = _running.pop(client_uid, None)
+    if entry is not None:
+        hooks.unregister(client_uid, entry[0])
+    if pending is not None:
+        pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)
     if entry is None:
         return
     service, task = entry
-    hooks.unregister(client_uid, service)
     try:
         await service.stop()
     except Exception as exc:  # noqa: BLE001
@@ -263,18 +268,63 @@ async def stop_for_connection(client_uid: str) -> None:
 MENU_SET = "watch-together-set"
 
 
-async def menu_message(websocket, client_uid: str, context, message: dict) -> None:
-    """The pet's right-click "陪看" item, over the pet's own socket.
+async def _send_menu_reply(websocket, reply: dict) -> None:
+    try:
+        await websocket.send_text(json.dumps(reply, ensure_ascii=False))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[陪看] 右键“陪看”的回复没发出去：{}", type(exc).__name__)
 
-    ``watch-together-read`` answers with the master switch and the tick;
-    ``watch-together-set`` writes the tick first. Only a local desktop client
-    may ask, by the same rule as the settings window. No chat and no model
-    request: the running service notices a new tick within a second.
-    """
+
+def _menu_state(state_file) -> dict:
+    return {
+        "type": "watch-together-state",
+        "enabled": state_file is not None,
+        "watching": state_file is not None and read_watching(state_file),
+    }
+
+
+def _finish_check(task: asyncio.Task) -> None:
+    if not task.cancelled():
+        task.exception()  # A cancelled menu no longer awaits the provider task.
+
+
+async def _check_and_enable(websocket, client_uid, service, modern, deadline) -> None:
+    loop = asyncio.get_running_loop()
+    check = asyncio.create_task(service.check_connection())
+    check.add_done_callback(_finish_check)
+    try:
+        remaining = max(0.0, deadline - loop.time())
+        done, _ = await asyncio.wait({check}, timeout=remaining)
+        status = check.result() if done and loop.time() < deadline else "timeout"
+        if hooks.get(client_uid) is not service:
+            return
+        if status == "ok":
+            write_watching(service.state_file, True, datetime.now().astimezone())
+            if not read_watching(service.state_file):
+                raise OSError("choice_unconfirmed")
+            await _send_menu_reply(websocket, _menu_state(service.state_file))
+            return
+        if not modern:
+            # The old menu is waiting for this reply, independent of its toast.
+            await _send_menu_reply(websocket, {"type": "watch-together-error"})
+        await _send_menu_reply(websocket, watch_notice(
+            "start", status, modern=modern, language=getattr(service, "language", "zh"),
+        ))
+    except Exception as exc:  # noqa: BLE001
+        logger.info("[陪看] 右键“陪看”这次没办成：{}", type(exc).__name__)
+        await _send_menu_reply(websocket, {"type": "watch-together-error"})
+    finally:
+        if not check.done():
+            check.cancel()
+        if _menu_checks.get(client_uid) is asyncio.current_task():
+            _menu_checks.pop(client_uid, None)
+
+
+async def menu_message(websocket, client_uid: str, context, message: dict) -> None:
+    """Answer menu reads immediately and run a new tick's probe separately."""
 
     from ..settings_api import local_refusal_reason
 
-    reply: dict = {"type": "watch-together-error"}
     try:
         system = getattr(context, "system_config", None)
         if (
@@ -282,28 +332,37 @@ async def menu_message(websocket, client_uid: str, context, message: dict) -> No
             or local_refusal_reason(websocket) is not None
         ):
             raise PermissionError("not_local")
-        # Only the connection that runs the service may tick it; with the
-        # master switch off there is none, and the item shows greyed out.
-        state_file = getattr(hooks.get(client_uid), "state_file", None)
-        enabled = state_file is not None
-        if message.get("type") == MENU_SET:
+        service = hooks.get(client_uid)
+        state_file = getattr(service, "state_file", None)
+        modern = message.get("notice_v2") is True
+        if service is not None and modern:
+            service.supports_watch_notice = True
+        pending = _menu_checks.get(client_uid)
+        if message.get("type") != MENU_SET:
+            reply = _menu_state(state_file)
+        else:
             watching = message.get("watching")
-            if not enabled or not isinstance(watching, bool):
+            if state_file is None or not isinstance(watching, bool):
                 raise ValueError("invalid_value")
+            if watching and not read_watching(state_file):
+                if pending is None:
+                    timeout = CHECK_TIMEOUT_SECONDS if modern else LEGACY_MENU_CHECK_SECONDS
+                    deadline = asyncio.get_running_loop().time() + timeout
+                    _menu_checks[client_uid] = asyncio.create_task(
+                        _check_and_enable(websocket, client_uid, service, modern, deadline)
+                    )
+                return
+            if pending is not None and not watching:
+                pending.cancel()
+                _menu_checks.pop(client_uid, None)
             write_watching(state_file, watching, datetime.now().astimezone())
-            if read_watching(state_file) is not watching:
+            reply = _menu_state(state_file)
+            if reply["watching"] is not watching:
                 raise OSError("choice_unconfirmed")
-        reply = {
-            "type": "watch-together-state",
-            "enabled": enabled,
-            "watching": bool(enabled and read_watching(state_file)),
-        }
     except Exception as exc:  # noqa: BLE001
         logger.info("[陪看] 右键“陪看”这次没办成：{}", type(exc).__name__)
-    try:
-        await websocket.send_text(json.dumps(reply))
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("[陪看] 右键“陪看”的回复没发出去：{}", type(exc).__name__)
+        reply = {"type": "watch-together-error"}
+    await _send_menu_reply(websocket, reply)
 
 
 __all__ = [

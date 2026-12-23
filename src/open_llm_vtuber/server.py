@@ -51,7 +51,7 @@ from .memory.layer2_runtime import Layer2WorkerLaunch
 from .memory.periodic_memory_worker import PeriodicMemoryWorker
 from .memory.recent_diary_worker import RecentDiaryWorkerLaunch
 from .data_paths import character_history_root, config_path
-from .watch_together.settings import WatchSettings
+from .watch_together.settings import watch_enabled
 from .rinne_renderer_profile import RinneRuntimeOutfitController
 from .memory.live_retrieval import (
     LiveMemoryRetrievalService,
@@ -404,7 +404,6 @@ class WebSocketServer:
         hint_day: date | None = None,
     ) -> None:
         agent_config = self.config.character_config.agent_config
-        watch = WatchSettings.from_config(getattr(agent_config, "watch_together", None))
         self._idle_child_events = IdleChildEventWorker(
             days,
             history,
@@ -414,7 +413,7 @@ class WebSocketServer:
             self._announce_child_event_start,
             self._monitor_child_event_worker,
             self._report_child_event_launch_error,
-            watch_enabled=watch.enabled,
+            watch_enabled=watch_enabled(agent_config),
             hint_day=hint_day,
             event_writer_busy=lambda: any(
                 launch.process.poll() is None

@@ -61,7 +61,11 @@ class AgentFactory:
             )
             question_judge_llm = None
             judge_model = basic_memory_settings.get("question_judge_model")
-            if judge_model and judge_model.strip():
+            # "off" turns the check off; empty still means the older detector.
+            question_check_off = (judge_model or "").strip().lower() == "off"
+            if question_check_off:
+                logger.info("Repeated-question check is off")
+            elif judge_model and judge_model.strip():
                 from .semantic_question_guard import CHECK_SYSTEM
 
                 question_judge_llm = StatelessLLMFactory.create_llm(
@@ -106,6 +110,7 @@ class AgentFactory:
                 tool_executor=tool_executor,
                 mcp_prompt_string=mcp_prompt_string,
                 question_judge_llm=question_judge_llm,
+                question_check_off=question_check_off,
                 official_route_runtime=official_runtime,
                 relay_companion_tone_enabled=basic_memory_settings.get(
                     "relay_companion_tone_enabled", False

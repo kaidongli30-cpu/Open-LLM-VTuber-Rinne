@@ -507,6 +507,7 @@ class WebSocketHandler:
             websocket: The WebSocket connection
             client_uid: Unique identifier for the client
         """
+        video_check = None
         try:
             while True:
                 try:
@@ -514,7 +515,11 @@ class WebSocketHandler:
                     # Secret-bearing settings requests never enter generic
                     # payload handling/caches or its input-bearing error path.
                     if isinstance(data.get("type"), str) and data["type"].startswith("settings-"):
-                        await self._handle_settings(websocket, client_uid, data)
+                        if data["type"] == "settings-test-key" and data.get("target") == "gemini":
+                            if video_check is None or video_check.done():
+                                video_check = asyncio.create_task(self._handle_settings(websocket, client_uid, data))
+                        else:
+                            await self._handle_settings(websocket, client_uid, data)
                         continue
                     # Teaching requests have their own strict ID validator and
                     # are not replies to a generic message-handler waiter.
@@ -538,6 +543,10 @@ class WebSocketHandler:
         except Exception as e:
             logger.error(f"Fatal error in WebSocket communication: {error_text(e)}")
             raise
+        finally:
+            if video_check is not None:
+                video_check.cancel()
+                await asyncio.gather(video_check, return_exceptions=True)
 
     async def _route_message(
         self, websocket: WebSocket, client_uid: str, data: WSMessage

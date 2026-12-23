@@ -51,7 +51,6 @@ _NAMES = {
     "WATCH_EVENT_SEEK_BACKWARD",
     "WATCH_EVENT_ENDED",
     "WATCH_CHAT_HEADER",
-    "WATCH_TICK_TEXT",
 }
 _HEADINGS = {
     "【Layer 2当前背景与场景状态】",

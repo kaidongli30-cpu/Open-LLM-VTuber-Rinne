@@ -60,7 +60,7 @@ from .memory.diary_review import (
     sha256_file,
 )
 from .memory.diary_sources import history_days, history_files, pending_chat_diary_days
-from .video_analysis import _is_usable_api_key, _read_api_key_file
+from .video_analysis import _is_usable_api_key, resolve_gemini_connection
 
 RECENT_DAYS = 7
 SPACE_MARGIN = 200 * 1024 * 1024
@@ -92,7 +92,6 @@ SKIPPED_DIRECTORIES = frozenset(
 )
 SKIPPED_SUFFIXES = (".lock", ".tmp")
 OFFICIAL_ENVIRONMENT = ("RINNE_OFFICIAL_ANTHROPIC_KEY", "RINNE_OPENAI_API_KEY")
-MEDIA_KEY_ENVIRONMENT = ("RINNE_MEDIA_GEMINI_API_KEY", "RINNE_VIDEO_GEMINI_API_KEY")
 MEDIA_KEY = (*merge.MEDIA, "api_key")
 MEDIA_KEY_FILE = (*merge.MEDIA, "api_key_file")
 DEFAULT_MEDIA_KEY_FILE = "local_config/gemini_video_api_key.txt"
@@ -173,7 +172,12 @@ def _old_config(root: Path) -> dict:
         if local.is_file() and isinstance(config, dict):
             overlay = merge.load_plain(_read_text(local))
             if isinstance(overlay, Mapping):
+                media = merge._get(overlay, merge.MEDIA)
                 _overlay(config, overlay)
+                if isinstance(media, Mapping) and ("base_url" in media) != ("api_key" in media):
+                    # A partial overlay does not say that the inherited half
+                    # of the connection belongs with it.
+                    merge._get(config, merge.MEDIA)["api_key"] = ""
     except merge.ConfigMergeError:
         raise LegacyImportError("invalid_config") from None
     if not isinstance(config, dict) or not isinstance(
@@ -461,36 +465,35 @@ def _media_key_file(old: OldInstall) -> tuple[Path | None, str | None]:
     return path, f"local_config/{path.name}"
 
 
-def _video_key_outside_settings(
+def _keep_old_video_address(
     old: OldInstall,
     environment: Mapping[str, str],
     current: Mapping | None,
 ) -> bool:
-    """Whether the old version used a Gemini key that conf.yaml did not hold.
-
-    Such a key counts as filled in, so the old video address moves with it.
-    """
-
-    if any(
-        _is_usable_api_key(values.get(name, ""))
-        for values in (old.script_environment, environment)
-        for name in MEDIA_KEY_ENVIRONMENT
-    ):
+    """Preserve an address for a complete environment pair or manual key re-entry."""
+    media = merge._get(old.config, merge.MEDIA)
+    if isinstance(media, Mapping) and media.get("base_url") and resolve_gemini_connection(
+        media, environment=environment,
+    ).api_key:
         return True
-    # A key already typed into the new settings takes over from a key file.
+    # An archived file is only a reason to remember the endpoint. It is never
+    # a source of connection credentials for the new installation.
     typed = merge._get(current, MEDIA_KEY) if current is not None else ""
     if isinstance(typed, str) and typed.strip():
         return False
     path, _ = _media_key_file(old)
     if path is None:
-        # The user's own key file elsewhere: the new settings keep using it.
+        # The user's own key file can be outside the installation.
         configured = merge._get(old.config, MEDIA_KEY_FILE)
         if not isinstance(configured, str):
             return False
         path = Path(os.path.expandvars(configured)).expanduser()
         if not path.is_absolute():
             return False
-    return _is_usable_api_key(_read_api_key_file(str(path)))
+    try:
+        return path.stat().st_size <= 4096 and _is_usable_api_key(path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeError):
+        return False
 
 
 def _terminology(old: OldInstall, program_root: Path) -> Path | None:
@@ -703,7 +706,7 @@ def build_config(
             release=old.release,
             environment=environment,
             script_environment=old.script_environment,
-            media_key_elsewhere=_video_key_outside_settings(old, environment, current),
+            media_key_elsewhere=_keep_old_video_address(old, environment, current),
         )
         chosen, dropped = merge.drop_missing_assets(chosen, program_root)
         changes = {change.path: change for change in chosen}
@@ -722,17 +725,9 @@ def build_config(
             changes[MEDIA_KEY_FILE] = merge.Change(MEDIA_KEY_FILE, key_target, "media")
         _set_if_empty(changes, factory, merge.DEEPSEEK_KEY, old.code.deepseek, "code")
         _set_if_empty(changes, factory, merge.BOCHA_KEY, old.code.bocha, "code")
-        for name in MEDIA_KEY_ENVIRONMENT:
-            _set_if_empty(
-                changes,
-                factory,
-                MEDIA_KEY,
-                old.script_environment.get(name, ""),
-                "script",
-            )
         chosen = list(changes.values())
         if current is not None:
-            chosen = merge.carry_current_keys(factory, current, chosen)
+            chosen = merge.carry_current_keys(factory, current, chosen, environment=environment)
         if deepseek_key:
             chosen = [c for c in chosen if c.path != merge.DEEPSEEK_KEY]
             chosen.append(merge.Change(merge.DEEPSEEK_KEY, deepseek_key, "typed"))

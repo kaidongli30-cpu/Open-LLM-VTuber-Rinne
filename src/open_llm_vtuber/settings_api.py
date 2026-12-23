@@ -1,8 +1,7 @@
 """Local-only, write-only-secret settings messages.
 
-No chat/model generation occurs here. The sole network operation is an explicit
-GET /models. Reading configuration never performs environment substitution on
-the text that will be saved.
+Network checks run only for explicit settings test requests. Reading
+configuration never substitutes environment values in the text to be saved.
 """
 
 from __future__ import annotations
@@ -50,7 +49,7 @@ from .reply_language import REPLY_LANGUAGES, normalize_reply_language
 from .settings_yaml import parse, replace_value
 from .mcpp.server_names import search_enabled, set_search_enabled
 from .usage_today import _key
-from .video_analysis import _native_base_url, resolve_media_api_key
+from .video_analysis import resolve_gemini_connection, media_settings
 
 AGENT = ("character_config", "agent_config")
 BMA = AGENT + ("agent_settings", "basic_memory_agent")
@@ -123,8 +122,8 @@ def _resolved(value):
     return re.sub(r"\$\{(\w+)\}", lambda m: os.environ.get(m[1], ""), value)
 
 
-def _metadata(value):
-    value = _key(_resolved(value))
+def _metadata(value, *, expand=True):
+    value = _key(_resolved(value) if expand else value)
     result = {"filled": bool(value)}
     if len(value) >= 12:
         result["last4"] = value[-4:]
@@ -146,7 +145,8 @@ def _official_filled(name):
 
 
 def _gemini_key(data):
-    return resolve_media_api_key(_get(data, MEDIA + ("api_key",)), _get(data, MEDIA + ("api_key_file",)))
+    media = _get(data, MEDIA, {})
+    return resolve_gemini_connection(media if isinstance(media, dict) else {}).api_key
 
 
 def _host(url):
@@ -271,6 +271,17 @@ def _url(value):
     if parsed.port is not None and not 1 <= parsed.port <= 65535:
         raise ValueError("invalid_port")
     return value.rstrip("/")
+
+
+def _gemini_settings_url(value):
+    """Validate the literal address sent by Settings before resolving the draft."""
+    if not isinstance(value, str):
+        raise ValueError("https_address_required")
+    address = value.strip()
+    if not address.lower().startswith("https://") or "${" in address:
+        raise ValueError("https_address_required")
+    _url(address)
+    return address
 
 
 def _authority(value, *, ipv6=True, port_required=False):
@@ -476,6 +487,35 @@ class SettingsAPI:
             raise SettingsError("validation_failed")
         return raw, data
 
+    async def _test_video_connection(self, data, message):
+        from .watch_together.diagnostics import check_gemini
+        from .watch_together.perception import GeminiClient
+
+        media = _get(data, MEDIA, {})
+        if not isinstance(media, dict):
+            media = {}
+        try:
+            address = _gemini_settings_url(message["base_url"])
+        except ValueError:
+            return "https_address_required"
+        try:
+            key = _clean_key(message.get("key", ""))
+        except ValueError:
+            return "invalid_key"
+        model = message["model"]
+        if not isinstance(model, str):
+            return "model_missing"
+
+        connection = resolve_gemini_connection(
+            media, draft={"base_url": address, "model": model, "api_key": key},
+        )
+        if connection.status == "invalid_url":
+            return "https_address_required"
+        if connection.status != "ok":
+            return connection.status
+        settings = media_settings(media, connection)
+        return await check_gemini(GeminiClient(settings), settings.model)
+
     async def handle(self, websocket, context, message):
         """Own every exception, including send failures; never escape to generic logs."""
         refusal_reason = None
@@ -497,24 +537,29 @@ class SettingsAPI:
                 reply = await self._snapshot(raw, data, runtime)
             elif kind == "settings-test-key":
                 target = message.get("target")
-                if target not in {"deepseek", "relay"} and target not in MEMORY_TARGETS:
-                    raise SettingsError("invalid_value")
-                if target in MEMORY_TARGETS:
-                    self._check_memory_test(data, target, message)
-                try:
-                    _clean_key(message.get("key", ""))
-                    if target == "relay" and message.get("base_url") is not None:
-                        _url(message["base_url"])
-                except (TypeError, ValueError):
-                    raise SettingsError("invalid_value") from None
-                status = await asyncio.to_thread(
-                    test_key,
-                    data,
-                    target,
-                    message.get("key", ""),
-                    message.get("base_url"),
-                    message.get("model") if target in MEMORY_TARGETS else None,
-                )
+                if target == "gemini":
+                    if "base_url" not in message or "model" not in message:
+                        raise SettingsError("invalid_value")
+                    status = await self._test_video_connection(data, message)
+                else:
+                    if target not in {"deepseek", "relay"} and target not in MEMORY_TARGETS:
+                        raise SettingsError("invalid_value")
+                    if target in MEMORY_TARGETS:
+                        self._check_memory_test(data, target, message)
+                    try:
+                        _clean_key(message.get("key", ""))
+                        if target == "relay" and message.get("base_url") is not None:
+                            _url(message["base_url"])
+                    except (TypeError, ValueError):
+                        raise SettingsError("invalid_value") from None
+                    status = await asyncio.to_thread(
+                        test_key,
+                        data,
+                        target,
+                        message.get("key", ""),
+                        message.get("base_url"),
+                        message.get("model") if target in MEMORY_TARGETS else None,
+                    )
                 reply = {
                     "type": "settings-test-result",
                     "target": target,
@@ -692,7 +737,7 @@ class SettingsAPI:
             name: _metadata(_get(data, PATHS[name + "_key"], ""))
             for name in ("deepseek", "relay")
         }
-        keys["gemini"] = _metadata(_gemini_key(data))
+        keys["gemini"] = _metadata(_gemini_key(data), expand=False)
         for job in MEMORY_JOBS:
             keys["memory_" + job] = _metadata(
                 _get(data, PATHS["memory_" + job + "_key"], "")
@@ -779,10 +824,17 @@ class SettingsAPI:
                         or not 0 < value <= 100000
                     ):
                         raise ValueError("invalid_number")
+                elif field == "gemini_base_url":
+                    try:
+                        value = _gemini_settings_url(value)
+                    except ValueError:
+                        raise SettingsError("https_address_required", field) from None
+                elif field == "gemini_model":
+                    if not isinstance(value, str) or not value.strip():
+                        raise ValueError("invalid_value")
+                    value = value.strip()
                 elif field.endswith("_base_url"):
                     value = _url(value)
-                    if field == "gemini_base_url":
-                        value = _native_base_url(value)
                 elif field.endswith("_effort"):
                     value = None if value == "" else value
                     if value is not None and not isinstance(value, str):
@@ -809,6 +861,30 @@ class SettingsAPI:
                 raise
             except Exception:
                 raise SettingsError("invalid_value", field) from None
+        draft = {
+            PATHS[field][-1]: value
+            for field, value in normalized.items() if field.startswith("gemini_")
+        }
+        if draft:
+            media = _get(data, MEDIA, {})
+            if "api_key" in draft and "base_url" not in draft:
+                # A saved key needs its own saved address, even if a complete
+                # legacy environment pair currently works.
+                draft["base_url"] = media.get("base_url")
+            connection = resolve_gemini_connection(media, draft=draft)
+            if connection.status == "new_key_required":
+                raise SettingsError("new_key_required", "gemini_key")
+            if "base_url" in draft:
+                if connection.status == "invalid_url":
+                    code = "https_address_required" if "gemini_base_url" in normalized else "invalid_value"
+                    raise SettingsError(code, "gemini_base_url")
+            if "api_key" in draft and not connection.api_key:
+                raise SettingsError("invalid_value", "gemini_key")
+            if "model" in draft:
+                try:
+                    _model_name(connection.model)
+                except ValueError:
+                    raise SettingsError("invalid_value", "gemini_model") from None
         candidate, _ = parse(text)
         for field, value in normalized.items():
             actual = _get(candidate, PATHS[field])
@@ -858,8 +934,6 @@ class SettingsAPI:
                         raise ValueError("missing_model")
                 except Exception:
                     raise SettingsError("invalid_value", "llm_provider") from None
-        if normalized.get("media_enabled") and not _key(_gemini_key(candidate)):
-            raise SettingsError("invalid_value", "media_enabled")
         try:
             with _quiet_validation():
                 config_utils.validate_config(candidate)
