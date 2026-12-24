@@ -136,7 +136,28 @@ def _forced_tool_selection_payload(
     return {"question": question, "navigation_options": options}
 
 
+def _tool_call_extra(tool_call) -> dict[str, Any]:
+    """Provider data on a non-stream tool call (Google's thought signature)."""
+    extra = getattr(tool_call, "extra_content", None)
+    return {"extra_content": extra} if isinstance(extra, dict) and extra else {}
+
+
 class AsyncLLM(StatelessLLMInterface):
+    # Hooks for a client that needs more than the relay does (Google, MON-346).
+    # The defaults leave every other provider's request and reply unchanged.
+    raise_errors = False  # True: raise instead of yielding an error sentence.
+    finish_tool_calls_at_end = False  # True: read the whole stream first.
+    keeps_tool_call_extra = False  # True: send tool call ``extra_content`` back.
+
+    def _stream_request_kwargs(self) -> dict[str, Any]:
+        return {}
+
+    def _begin_response(self) -> None:
+        """Called before every upstream request."""
+
+    def _observe_response(self, response) -> None:
+        """Called with every stream chunk and non-stream response."""
+
     def __init__(
         self,
         model: str,
@@ -321,6 +342,17 @@ class AsyncLLM(StatelessLLMInterface):
                 }
             )
         return shape
+
+    @staticmethod
+    def _unindexed_tool_call(accumulated: dict, call_id: str | None) -> int:
+        """Which call an unindexed delta belongs to: same id, else a new one."""
+        if call_id:
+            for index, call in accumulated.items():
+                if call["id"] == call_id:
+                    return index
+        elif accumulated:
+            return max(accumulated)
+        return max(accumulated, default=-1) + 1
 
     async def _wait_for_upstream_stage(
         self,
@@ -718,6 +750,7 @@ class AsyncLLM(StatelessLLMInterface):
                         }
                     )
 
+                    self._begin_response()
                     (
                         stream,
                         stream_iterator,
@@ -732,6 +765,7 @@ class AsyncLLM(StatelessLLMInterface):
                             "tools": available_tools,
                             "tool_choice": tool_choice,
                             **self._thinking_request_kwargs(),
+                            **self._stream_request_kwargs(),
                         },
                         trace_request_id=trace_request_id,
                     )
@@ -743,6 +777,7 @@ class AsyncLLM(StatelessLLMInterface):
                         stream_iterator,
                         first_chunk,
                     ):
+                        self._observe_response(chunk)
                         finish_reason = (
                             chunk.choices[0].finish_reason if chunk.choices else None
                         )
@@ -777,6 +812,13 @@ class AsyncLLM(StatelessLLMInterface):
                                         if hasattr(tool_call, "index")
                                         else 0
                                     )
+                                    if index is None:
+                                        # Google sends no index; each call has
+                                        # its own id.
+                                        index = self._unindexed_tool_call(
+                                            accumulated_tool_calls,
+                                            getattr(tool_call, "id", None),
+                                        )
 
                                     # Initialize tool call for this index if needed
                                     if index not in accumulated_tool_calls:
@@ -799,6 +841,11 @@ class AsyncLLM(StatelessLLMInterface):
                                         accumulated_tool_calls[index]["type"] = (
                                             tool_call.type
                                         )
+                                    extra = getattr(tool_call, "extra_content", None)
+                                    if isinstance(extra, dict) and extra:
+                                        accumulated_tool_calls[index][
+                                            "extra_content"
+                                        ] = extra
 
                                     # Update function information
                                     if hasattr(tool_call, "function"):
@@ -820,7 +867,7 @@ class AsyncLLM(StatelessLLMInterface):
                                 continue
 
                             # If we were in a tool call but now we're not, yield the tool call result
-                            elif in_tool_call and not has_tool_calls:
+                            elif in_tool_call and not self.finish_tool_calls_at_end:
                                 in_tool_call = False
                                 # Convert accumulated tool calls to the required format and output
                                 logger.info(
@@ -919,6 +966,7 @@ class AsyncLLM(StatelessLLMInterface):
                         trace_protocol_recovery["selection_option_count"] = len(
                             selection_payload["navigation_options"]
                         )
+                        self._begin_response()
                         forced_response = await self.client.chat.completions.create(
                             messages=retry_messages,
                             model=self.model,
@@ -928,6 +976,7 @@ class AsyncLLM(StatelessLLMInterface):
                             tool_choice=NOT_GIVEN,
                             **self._thinking_request_kwargs(),
                         )
+                        self._observe_response(forced_response)
                         forced_usage = getattr(forced_response, "usage", None)
                         if forced_usage is not None:
                             trace_usage = (
@@ -974,6 +1023,7 @@ class AsyncLLM(StatelessLLMInterface):
                                                 "name": tool_call.function.name,
                                                 "arguments": tool_call.function.arguments,
                                             },
+                                            **_tool_call_extra(tool_call),
                                         }
                                     )
                                     for index, tool_call in enumerate(forced_tool_calls)
@@ -1062,6 +1112,7 @@ class AsyncLLM(StatelessLLMInterface):
                             "trace_request_id": trace_request_id,
                             "request_index": trace_request_index,
                         })
+                        self._begin_response()
                         fallback_response = await self.client.chat.completions.create(
                             messages=messages_with_system,
                             model=self.model,
@@ -1071,6 +1122,7 @@ class AsyncLLM(StatelessLLMInterface):
                             tool_choice=tool_choice,
                             **self._thinking_request_kwargs(),
                         )
+                        self._observe_response(fallback_response)
                         fallback_usage = getattr(fallback_response, "usage", None)
                         if fallback_usage is not None:
                             trace_usage = (
@@ -1099,6 +1151,7 @@ class AsyncLLM(StatelessLLMInterface):
                                                 "name": tool_call.function.name,
                                                 "arguments": tool_call.function.arguments,
                                             },
+                                            **_tool_call_extra(tool_call),
                                         }
                                     )
                                     for index, tool_call in enumerate(
@@ -1170,6 +1223,8 @@ class AsyncLLM(StatelessLLMInterface):
                 trace_request_id,
                 received_meaningful_output,
             )
+            if self.raise_errors:
+                raise
             if not received_meaningful_output:
                 attempt_count = len(trace_upstream_attempts) or int(
                     getattr(self, "upstream_max_attempts", 2)
@@ -1200,6 +1255,8 @@ class AsyncLLM(StatelessLLMInterface):
                     "elapsed_seconds": round(time.perf_counter() - trace_started, 3),
                 }
             )
+            if self.raise_errors:
+                raise
             logger.error(
                 f"Error calling the chat endpoint: Connection error. Failed to connect to the LLM API. \nCheck the configurations and the reachability of the LLM backend. \nSee the logs for details. \nTroubleshooting with documentation: https://open-llm-vtuber.github.io/docs/faq#%E9%81%87%E5%88%B0-error-calling-the-chat-endpoint-%E9%94%99%E8%AF%AF%E6%80%8E%E4%B9%88%E5%8A%9E \n{e.__cause__}"
             )
@@ -1216,6 +1273,8 @@ class AsyncLLM(StatelessLLMInterface):
                     "elapsed_seconds": round(time.perf_counter() - trace_started, 3),
                 }
             )
+            if self.raise_errors:
+                raise
             logger.error(
                 f"Error calling the chat endpoint: Rate limit exceeded: {e.response}"
             )
@@ -1232,6 +1291,8 @@ class AsyncLLM(StatelessLLMInterface):
                     "elapsed_seconds": round(time.perf_counter() - trace_started, 3),
                 }
             )
+            if self.raise_errors:
+                raise
             if "does not support tools" in str(e):
                 self.support_tools = False
                 logger.warning(

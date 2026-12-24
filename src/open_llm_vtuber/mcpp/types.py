@@ -74,6 +74,8 @@ class ToolCallObject:
     type: str = "function"
     index: int = 0
     function: ToolCallFunctionObject = field(default_factory=ToolCallFunctionObject)
+    # Provider data that must go back with the call (Google's thought signature).
+    extra_content: Optional[dict[str, Any]] = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "ToolCallObject":
@@ -89,5 +91,9 @@ class ToolCallObject:
             name=data["function"]["name"], arguments=data["function"]["arguments"]
         )
         return cls(
-            id=data["id"], type=data["type"], index=data["index"], function=function
+            id=data["id"],
+            type=data["type"],
+            index=data["index"],
+            function=function,
+            extra_content=data.get("extra_content"),
         )

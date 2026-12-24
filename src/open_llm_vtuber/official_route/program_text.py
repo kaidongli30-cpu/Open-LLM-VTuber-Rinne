@@ -20,11 +20,13 @@ from ..prompt_locale import conversation_prompt
 PROGRAM_TEXT_VERSION = "official-program-templates-v6"
 
 _NAMES = {
+    "REMINDER_TURN_TEXT",
     "QQ_STICKER_RULE",
     "QQ_STICKER_PICK_HEADER",
     "QQ_WAITED_REMINDER",
     "QQ_PROACTIVE_FOLLOWUP_CUE",
     "QQ_PROACTIVE_NEW_TOPIC_CUE",
+    "QQ_REMINDER_CUE",
     "QQ_PROACTIVE_STICKER_CLAUSE",
     "OFFICIAL_ASSISTANT_FIRST_PLACEHOLDER",
     "QQ_TEXTING_SYSTEM_INSTRUCTION",
@@ -170,6 +172,7 @@ def fixed_literals():
         root / "rinne_renderer_profile.py",
         root / "memory/recent_memory_context.py",
         root / "watch_together/prompts.py",
+        root / "timed_reminder/prompts.py",
         Path(__file__).with_name("clean_view.py"),
     ]
     values = set(_HEADINGS) | _memory_tool_literals(root)

@@ -84,7 +84,7 @@ class OfficialRouteConfig(I18nMixin, BaseModel):
     """Shared official-route controls; credentials are never stored here."""
 
     enabled: bool = False
-    route: Literal["anthropic", "openai", "apinebula"] = "anthropic"
+    route: Literal["anthropic", "openai", "google", "apinebula"] = "anthropic"
     model: str = "claude-opus-4-6"
     thinking: bool = True
     effort: Optional[str] = None
@@ -104,7 +104,7 @@ class OfficialRouteConfig(I18nMixin, BaseModel):
         "model": Description(en="Official dialogue model", zh="官方通道大脑型号"),
         "route": Description(
             en="Selected provider; the latest configuration/menu change wins",
-            zh="选择 Anthropic、OpenAI 或中转站；配置与菜单最后改的算数",
+            zh="选择 Anthropic、OpenAI、Google 或中转站；配置与菜单最后改的算数",
         ),
         "effort": Description(
             en="Model-specific effort; null preserves the official default",
@@ -194,6 +194,7 @@ class BasicMemoryAgentConfig(I18nMixin, BaseModel):
     scene_memory_enabled: bool = Field(False, alias="scene_memory_enabled")
     response_reminder_enabled: bool = Field(False, alias="response_reminder_enabled")
     scene_card_enabled: bool = Field(False, alias="scene_card_enabled")
+    timed_reminder_enabled: bool = Field(False, alias="timed_reminder_enabled")
     scene_card_position: Literal["end", "start"] = Field(
         "end", alias="scene_card_position"
     )
@@ -248,6 +249,10 @@ class BasicMemoryAgentConfig(I18nMixin, BaseModel):
         "scene_card_enabled": Description(
             en="Write and reuse a private assistant-authored scene card",
             zh="让模型撰写并在下一轮读取私有场景卡片（默认关闭）",
+        ),
+        "timed_reminder_enabled": Description(
+            en="Remember times agreed on in chat and let her speak first when they arrive",
+            zh="记住聊天里约好的时间，到点由她先开口（默认关闭）",
         ),
         "scene_card_position": Description(
             en="Write the private scene card at the end or start of the reply",

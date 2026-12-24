@@ -5,13 +5,20 @@ from pathlib import Path
 
 from .runtime import OfficialRouteRuntime
 from .full_context import FullContextChecker
+from .google_route import google_settings, settings_fingerprint
 from ..data_paths import character_history_root
 
 _RUNTIMES = {}
 
 
 def create_official_route(
-    config, relay_llm, llm_provider, llm_config, conf_uid="rinne_01"
+    config,
+    relay_llm,
+    llm_provider,
+    llm_config,
+    conf_uid="rinne_01",
+    *,
+    google_config=None,
 ):
     values = (
         config.model_dump() if hasattr(config, "model_dump") else dict(config or {})
@@ -42,6 +49,7 @@ def create_official_route(
     if os.environ.get("RINNE_DATA_ROOT"):
         # Test data roots always win over a literal production data_dir.
         data_dir = (root / "official_route").resolve()
+    google = google_settings(google_config)
     cache_key = (
         str(data_dir),
         values.get("model"),
@@ -52,10 +60,11 @@ def create_official_route(
         values.get("effort"),
         values.get("first_text_timeout_seconds", 40),
         str(values.get("openai", {})),
+        settings_fingerprint(google),
     )
     if cache_key in _RUNTIMES:
         return _RUNTIMES[cache_key]
     checker = FullContextChecker(data_dir / "content_delivery_full_context.jsonl")
-    runtime = OfficialRouteRuntime(values, data_dir, relay_llm, checker)
+    runtime = OfficialRouteRuntime(values, data_dir, relay_llm, checker, google=google)
     _RUNTIMES[cache_key] = runtime
     return runtime

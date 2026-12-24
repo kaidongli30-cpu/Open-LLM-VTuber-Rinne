@@ -39,6 +39,13 @@ from .memory.memory_llm_fallback import (
     normalize_memory_base_url,
     official_host,
 )
+from .official_route.google_route import (
+    DEFAULT_BASE_URL,
+    MODEL_EFFORTS,
+    REASONING_EFFORTS,
+    UNLISTED_MODEL_EFFORTS,
+    filled_value,
+)
 from .official_route.model_profiles import (
     MODEL_PROFILES,
     OPENAI_MODEL_PROFILES,
@@ -72,6 +79,10 @@ PATHS = {
     "anthropic_effort": OFFICIAL + ("effort",),
     "openai_model": OFFICIAL + ("openai", "model"),
     "openai_effort": OFFICIAL + ("openai", "effort"),
+    # The Google chat route; gemini_key above is the separate video-watching one.
+    "google_key": LLMS + ("gemini_llm", "llm_api_key"),
+    "google_model": LLMS + ("gemini_llm", "model"),
+    "google_effort": LLMS + ("gemini_llm", "reasoning_effort"),
     "media_enabled": MEDIA + ("enabled",),
     "gemini_base_url": MEDIA + ("base_url",),
     "gemini_model": MEDIA + ("model",),
@@ -250,6 +261,40 @@ def _test_memory_model(config_data, job, key, base_url, model):
         response.close()
 
 
+def _test_google(config_data, key, model):
+    """List Google's models with the chat route's key. Free of charge."""
+    section = _get(config_data, LLMS + ("gemini_llm",), {})
+    section = section if isinstance(section, dict) else {}
+    secret = _clean_key(key) or filled_value(
+        _resolved(section.get("llm_api_key", ""))
+    )
+    if not secret:
+        return "invalid_key"
+    base = _url(str(section.get("base_url") or "").strip() or DEFAULT_BASE_URL)
+    model = filled_value(model if model is not None else section.get("model"))
+    kwargs = dict(
+        headers={"Authorization": "Bearer " + secret},
+        timeout=(5, 10),
+        allow_redirects=False,
+    )
+    if section.get("proxy_url"):
+        proxy = section["proxy_url"]
+        kwargs["proxies"] = {"http": proxy, "https": proxy}
+    response = requests.get(base + "/models", **kwargs)
+    try:
+        # Google answers a wrong key with 400 as well as 401 and 403.
+        if response.status_code in {400, 401, 403}:
+            return "invalid_key"
+        if response.status_code != 200:
+            return "error"
+        names = _listed_models(response)
+        if not model or names is None or model.removeprefix("models/") in names:
+            return "ok"
+        return "model_missing"
+    finally:
+        response.close()
+
+
 def _url(value):
     if not isinstance(value, str) or any(c.isspace() or ord(c) < 32 for c in value):
         raise ValueError("invalid_url")
@@ -400,6 +445,8 @@ def test_key(
             return _test_memory_model(
                 config_data, MEMORY_TARGETS[target], key, base_url, model
             )
+        if target == "google":
+            return _test_google(config_data, key, model)
         if target not in {"deepseek", "relay"}:
             raise SettingsError("invalid_value")
         key = _clean_key(key)
@@ -542,7 +589,10 @@ class SettingsAPI:
                         raise SettingsError("invalid_value")
                     status = await self._test_video_connection(data, message)
                 else:
-                    if target not in {"deepseek", "relay"} and target not in MEMORY_TARGETS:
+                    if (
+                        target not in {"deepseek", "relay", "google"}
+                        and target not in MEMORY_TARGETS
+                    ):
                         raise SettingsError("invalid_value")
                     if target in MEMORY_TARGETS:
                         self._check_memory_test(data, target, message)
@@ -558,7 +608,9 @@ class SettingsAPI:
                         target,
                         message.get("key", ""),
                         message.get("base_url"),
-                        message.get("model") if target in MEMORY_TARGETS else None,
+                        message.get("model")
+                        if target in MEMORY_TARGETS or target == "google"
+                        else None,
                     )
                 reply = {
                     "type": "settings-test-result",
@@ -738,6 +790,13 @@ class SettingsAPI:
             for name in ("deepseek", "relay")
         }
         keys["gemini"] = _metadata(_gemini_key(data), expand=False)
+        # Template placeholder text counts as not filled in.
+        keys["google"] = _metadata(
+            filled_value(_resolved(_get(data, PATHS["google_key"], ""))), expand=False
+        )
+        values["google_model"] = filled_value(values["google_model"])
+        if values["google_effort"] not in REASONING_EFFORTS:
+            values["google_effort"] = None
         for job in MEMORY_JOBS:
             keys["memory_" + job] = _metadata(
                 _get(data, PATHS["memory_" + job + "_key"], "")
@@ -768,6 +827,14 @@ class SettingsAPI:
                     {"id": name, "efforts": sorted(p.efforts)}
                     for name, p in OPENAI_MODEL_PROFILES.items()
                 ],
+                # Lowest first; "*" stands for a model name not listed here.
+                "google": [
+                    {"id": name, "efforts": list(efforts)}
+                    for name, efforts in (
+                        *MODEL_EFFORTS.items(),
+                        ("*", UNLISTED_MODEL_EFFORTS),
+                    )
+                ],
             },
         }
 
@@ -783,10 +850,13 @@ class SettingsAPI:
                 if field == "route":
                     if not official:
                         raise SettingsError("official_route_off", field)
-                    if value not in ("anthropic", "openai", "apinebula"):
+                    if value not in ("anthropic", "openai", "google", "apinebula"):
                         raise ValueError("invalid_route")
                     continue
-                if field.startswith(("anthropic_", "openai_")) and not official:
+                if (
+                    field.startswith(("anthropic_", "openai_", "google_"))
+                    and not official
+                ):
                     raise SettingsError("official_route_off", field)
                 memory = field.startswith("memory_")
                 # Require the actual source parent even for a blank/no-op key.
@@ -839,6 +909,11 @@ class SettingsAPI:
                     value = None if value == "" else value
                     if value is not None and not isinstance(value, str):
                         raise ValueError("invalid_effort")
+                    if field == "google_effort" and value not in (
+                        None,
+                        *REASONING_EFFORTS,
+                    ):
+                        raise ValueError("invalid_effort")
                 elif field.endswith("_model"):
                     _model_name(value)
                 elif field == "llm_provider":
@@ -854,7 +929,10 @@ class SettingsAPI:
                     PATHS[field],
                     value,
                     search=field == "search_enabled",
-                    create_parents=memory,
+                    # Their parents exist; this only keeps a new line above the
+                    # next section's comments.
+                    create_parents=memory
+                    or field == "google_effort",
                 )
                 normalized[field] = value
             except SettingsError:
@@ -1000,7 +1078,12 @@ class SettingsAPI:
                     for method in ("set_manual", "render_status", "snapshot")
                 ):
                     raise TypeError("invalid_runtime")
-                if selected not in {"anthropic", "openai", "apinebula"}:
+                if selected not in {
+                    "anthropic",
+                    "openai",
+                    "google",
+                    "apinebula",
+                }:
                     raise ValueError("invalid_route")
         except Exception as exc:
             logger.warning("[设置] route preflight error type={}", type(exc).__name__)

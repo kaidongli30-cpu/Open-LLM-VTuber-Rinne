@@ -26,6 +26,7 @@ from .clean_view import (
 )
 from .content_check import CheckRecord, fingerprint, CheckBudgetExceeded
 from .gate import RequestGate
+from .google_route import LEDGER_NAME, GoogleLLM
 from .state import OfficialRouteState, estimate_turn_reserve
 from .request_budget import RequestBudget, safe_decisions
 from .record_storage import append_row
@@ -145,14 +146,21 @@ class _LocalCheckRouteState(OfficialRouteState):
         return super()._decision(view, expected, now)
 
     def for_provider(self, provider):
-        view = type(self)(self.root_config, self.data_dir, provider=provider)
+        view = type(self)(
+            self.root_config,
+            self.data_dir,
+            provider=provider,
+            google_model=self.google_model,
+        )
         view.local_keyword_checks = getattr(self, "local_keyword_checks", False)
         view.preserve_full_context = getattr(self, "preserve_full_context", False)
         return view
 
 
 class OfficialRouteRuntime:
-    def __init__(self, config, data_dir, relay_llm, checker, official_factory=None):
+    def __init__(
+        self, config, data_dir, relay_llm, checker, official_factory=None, google=None
+    ):
         self.config = (
             config.model_dump() if hasattr(config, "model_dump") else dict(config)
         )
@@ -164,7 +172,11 @@ class OfficialRouteRuntime:
         self.gate = RequestGate(
             checker, model=self.config.get("model", "claude-opus-4-6")
         )
-        self.state = _LocalCheckRouteState(self.config, self.data_dir)
+        # Google's connection from gemini_llm; None until key and model are filled.
+        self.google = google
+        self.state = _LocalCheckRouteState(
+            self.config, self.data_dir, google_model=(google or {}).get("model", "")
+        )
         self.state.local_keyword_checks = bool(getattr(checker, "keyword_only", False))
         self.state.preserve_full_context = bool(
             getattr(checker, "preserve_full_context", False)
@@ -194,9 +206,16 @@ class OfficialRouteRuntime:
             return None
         if mode == "invalid":
             return localized_text(
-                language, "⚙ 没有这个指令。可用：/anthropic、/openai、/relay，/official 回到上次的官方通道",
-                "⚙ Unknown command. Use /anthropic, /openai, or /relay (/apinebula). Use /official to return to the last official route.",
-                "⚙ このコマンドはありません。/anthropic、/openai、/relay（/apinebula）が使えます。/official で前回の公式ルートに戻ります。",
+                language, "⚙ 没有这个指令。可用：/anthropic、/openai、/google、/relay，/official 回到上次的 Anthropic 或 OpenAI",
+                "⚙ Unknown command. Use /anthropic, /openai, /google or /relay (/apinebula). Use /official to return to the last Anthropic or OpenAI route.",
+                "⚙ このコマンドはありません。/anthropic、/openai、/google、/relay（/apinebula）が使えます。/official で前回の Anthropic か OpenAI に戻ります。",
+            )
+        if mode == "google" and self.google is None:
+            return localized_text(
+                language,
+                "⚙ Google 的钥匙和型号还没填好，保持当前通道不变。填完重启后再切。",
+                "⚙ The Google key and model are not filled in yet; current route unchanged. Fill them in, restart, then switch.",
+                "⚙ Google のキーとモデルが未入力のため、現在のルートを維持します。入力して再起動してから切り替えてください。",
             )
         await self.state.set_manual(mode, now=_now(metadata))
         await self.state.render_status(now=_now(metadata))
@@ -204,9 +223,15 @@ class OfficialRouteRuntime:
         original = {
             "anthropic": "⚙ 已切到 Anthropic",
             "openai": "⚙ 已切到 OpenAI",
+            "google": "⚙ 已切到 Google",
             "apinebula": "⚙ 已切到中转站",
         }[selected]
-        name = {"anthropic": "Anthropic", "openai": "OpenAI", "apinebula": "APINebula"}[selected]
+        name = {
+            "anthropic": "Anthropic",
+            "openai": "OpenAI",
+            "google": "Google",
+            "apinebula": "APINebula",
+        }[selected]
         return localized_text(language, original, f"⚙ Switched to {name}", f"⚙ {name} に切り替えました")
 
     def _history(self, agent, current_text=None):
@@ -416,7 +441,8 @@ class OfficialRouteRuntime:
             return
         metadata = input_data.metadata or {}
         now = _now(metadata)
-        if (await self.state.snapshot(now)).get("effective_route") == "apinebula":
+        route = (await self.state.snapshot(now)).get("effective_route")
+        if route in {"apinebula", "google"}:
             return
         backgrounds = self._backgrounds(agent, metadata)
         for name, text, options in backgrounds:
@@ -1012,9 +1038,70 @@ class OfficialRouteRuntime:
                 now=_now(input_data.metadata),
                 input_text=user_text,
             )
+        if selected == "google":
+            return await self._prepare_google_turn(input_data, messages, user_text)
         return await self._choose_provider(
             selected, agent, input_data, messages, user_text, active_capabilities, tools
         )
+
+    async def _prepare_google_turn(self, input_data, messages, user_text):
+        """Google uses the relay's prompt and history; only the client differs."""
+        now = _now(input_data.metadata)
+        view = self.state.for_provider("google")
+        choice = RouteChoice(
+            provider_state=view,
+            messages=messages,
+            client=self.relay_llm,
+            now=now,
+            input_text=user_text,
+        )
+        if self.google is None:
+            choice.reason = "missing_key"
+            return choice
+        decision = await view.preflight(0.0, now)
+        if not decision["allow"]:
+            choice.reason = decision["reason"]
+            return choice
+        choice.route = choice.provider = "google"
+        choice.reason = "official"
+        choice.client = GoogleLLM(self.google, self.data_dir / LEDGER_NAME)
+        return choice
+
+    async def _finish_google_turn(self, choice, metadata, reply, error, attempt_only):
+        state = choice.provider_state or self.state.for_provider("google")
+        rows = list(getattr(choice.client, "usage_rows", []))
+        amount = sum(row.get("estimated_usd", 0) for row in rows)
+        ttft = next(
+            (r["ttft_seconds"] for r in rows if r.get("ttft_seconds") is not None),
+            None,
+        )
+        if error == "timeout":
+            metadata["official_wait_error"] = "timeout"
+        elif error and error != "cancelled":
+            await state.note_error(error, choice.now)
+        route = "relay" if metadata.get("route") == "relay" else "official"
+        await state.finish(
+            None,
+            route=route,
+            reason=metadata.get("route_reason", choice.reason),
+            official_usd=amount,
+            ttft_seconds=ttft,
+            now=choice.now,
+            attempt_only=attempt_only,
+        )
+        metadata.update(
+            budget_decisions=[],
+            official_usd=amount,
+            gate_lines=0,
+            official_request_sha256="",
+            official_check_seconds=0.0,
+            provider="google" if route == "official" else "",
+            fallback_from=None,
+            fallback_reason=None,
+        )
+        close = getattr(getattr(choice.client, "client", None), "close", None)
+        if close:
+            await close()
 
     def _note_budget(self, choice, decision, phase, estimate=None):
         details = dict(decision.get("budget", {}), **(estimate or {}))
@@ -1148,6 +1235,9 @@ class OfficialRouteRuntime:
     async def finish_turn(
         self, choice, metadata, reply="", error=None, *, attempt_only=False
     ):
+        if choice.route == "google":
+            await self._finish_google_turn(choice, metadata, reply, error, attempt_only)
+            return
         state = choice.provider_state or self.state
         usage = (
             getattr(choice.client, "usage_rows", [])

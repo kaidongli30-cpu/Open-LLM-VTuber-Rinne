@@ -1,6 +1,5 @@
 """Localized metadata for tools shipped with Rinne and fixed MCP messages."""
 
-import json
 from os.path import abspath
 from pathlib import Path
 
@@ -16,8 +15,6 @@ def mcp_text(zh: str, en: str, ja: str, *, language: object = None) -> str:
 
 
 _BUNDLED_SCRIPTS = {
-    "audio-player": "mcp_tools/audio-player-mcp/src/audio_player_mcp/player.py",
-    "sing-server": "mcp_tools/sing-mcp/src/player.py",
     "rinne-library": "mcp_tools/rinne-library-mcp/server.py",
 }
 
@@ -34,26 +31,6 @@ def is_bundled_server(server: MCPServer | None) -> bool:
 
 
 _DESCRIPTIONS = {
-    ("audio-player", "list_audio_files"): (
-        "Call this tool when the user wants to hear a song, requests a specific song, or asks what can be played or sung. It returns the filenames of all playable songs.",
-        "曲を聴きたいとき、曲をリクエストされたとき、再生または歌唱できる曲を聞かれたときは、必ずこのツールを呼び出してください。再生可能な全曲のファイル名を返します。",
-    ),
-    ("audio-player", "play_audio"): (
-        "Always call this tool to play a particular song. Pass a valid filename returned by list_audio_files, including its extension such as .mp3.",
-        "特定の曲を再生するときは、必ずこのツールを呼び出してください。filename には list_audio_files が返した有効なファイル名を、.mp3 などの拡張子も含めて指定してください。",
-    ),
-    ("audio-player", "stop_playback"): (
-        "Pause or stop music playback. Always call this tool when you want to stop the current song.",
-        "曲の再生を一時停止または停止します。再生中の曲を止めるときは、必ずこのツールを呼び出してください。",
-    ),
-    ("sing-server", "sing"): (
-        "Sing the preset song. Always call this tool when the user asks for a song or wants to hear you sing. Say that you have started singing. A [sing] tag in the reply alone does not play the song.",
-        "決まった曲を歌います。「歌って」と頼まれたときや、歌を聴きたいと言われたときは、必ずこのツールを呼び出してください。歌い始めたことを伝えてください。返答に [sing] を書くだけでは曲は流れません。",
-    ),
-    ("sing-server", "stop_singing"): (
-        "Stop singing. Call this tool when the user asks you to stop singing.",
-        "歌唱を停止します。「もう歌わないで」や「歌うのをやめて」と言われたときは、このツールを呼び出してください。",
-    ),
     ("rinne-library", "library_list_files"): (
         "List files in Rinne’s local library. Filter by filename, folder, or file type. File contents are outside the search scope. kind accepts all, document, image, or video. Use paths relative to documents/, images/, or videos/ for folder.",
         "凜祢のローカル資料庫のファイルを一覧表示します。ファイル名・フォルダ・種類で絞り込み、本文は検索しません。kind は all、document、image、video から選びます。folder には documents/、images/、videos/ 以下の相対パスを指定してください。",
@@ -113,46 +90,3 @@ def localize_tool_metadata(
         if name in _PARAMETERS else schema
         for name, schema in properties.items()
     }
-
-
-_SINGING_RECEIPTS = {
-    ("sing", "成功开始唱歌"): ("Started singing.", "歌い始めました。"),
-    ("stop_singing", "当前没有在唱歌"): ("No song is playing.", "現在、歌唱中ではありません。"),
-    ("stop_singing", "已停止唱歌"): ("Stopped singing.", "歌唱を停止しました。"),
-}
-_SINGING_ERROR_PREFIXES = {
-    "sing": (
-        ("Error: 歌曲文件不存在：", "Error: Song file not found: ", "Error: 曲のファイルが見つかりません："),
-        ("Error: 唱歌失败：", "Error: Could not sing: ", "Error: 歌唱に失敗しました："),
-    ),
-    "stop_singing": (
-        ("Error: 停止失败：", "Error: Could not stop singing: ", "Error: 歌唱を停止できませんでした："),
-    ),
-}
-
-
-def localize_bundled_receipt(
-    server_name: str, tool_name: str, text: str, *, language: ReplyLanguage,
-) -> str:
-    if language == "zh":
-        return text
-    if server_name == "audio-player" and tool_name == "stop_playback" and language == "ja":
-        # Replace only the built-in status message, preserving JSON serialization.
-        original = "Audio system not initialized"
-        if original in text:
-            try:
-                payload = json.loads(text)
-            except ValueError:
-                return text
-            if payload == {"status": "not_initialized", "message": original}:
-                return text.replace(original, "オーディオシステムが初期化されていません", 1)
-        return text
-    if server_name != "sing-server":
-        return text
-    translation = _SINGING_RECEIPTS.get((tool_name, text))
-    if translation is not None:
-        return mcp_text(text, *translation, language=language)
-    for prefix, en, ja in _SINGING_ERROR_PREFIXES.get(tool_name, ()):
-        if text.startswith(prefix):
-            return mcp_text(prefix, en, ja, language=language) + text.removeprefix(prefix)
-    return text

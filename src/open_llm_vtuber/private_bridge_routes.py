@@ -76,7 +76,7 @@ class PrivateSessionEndPayload(BaseModel):
 
 class PrivateProactiveDraftPayload(BaseModel):
     sender_id: str = Field(min_length=1, max_length=128)
-    kind: str = Field(pattern="^(followup|new_topic)$")
+    kind: str = Field(pattern="^(followup|new_topic|reminder)$")
     minutes: int = Field(default=0, ge=0, le=525600, strict=True)
     hours: int = Field(default=0, ge=0, le=87600, strict=True)
     now_text: str = Field(default="", max_length=128)
