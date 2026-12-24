@@ -40,7 +40,7 @@ from .memory_status_report import (
 MAX_ATTEMPTS = 3
 # Tries written by a release with another value here are kept in attempts.json but
 # no longer count, so a new release can give every reader a fresh start.
-RETRY_GENERATION = "2026-12-20"
+RETRY_GENERATION = "2026-12-24"
 ORIGIN = "v1_background"
 EVIDENCE_KIND = "旧个人背景"
 RESTORE = """怎么退回旧版
