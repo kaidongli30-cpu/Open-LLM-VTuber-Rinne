@@ -16,14 +16,14 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-3.0.6-8c344e" alt="Version 3.0.6">
+  <img src="https://img.shields.io/badge/version-3.1.0-8c344e" alt="Version 3.1.0">
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-c2607a" alt="Windows 10/11">
   <img src="https://img.shields.io/badge/license-MIT-d98ba0" alt="MIT">
   <a href="https://youtu.be/xyvJ_vjGfuU"><img src="https://img.shields.io/badge/YouTube-promo%20video-ff0000?logo=youtube&logoColor=white" alt="Promo video on YouTube"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.6"><b>Download (GitHub)</b></a> ·
+  <a href="https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.1.0"><b>Download (GitHub)</b></a> ·
   <a href="https://www.modelscope.cn/models/MoneShizuka/rinne-desktop">Download (ModelScope)</a> ·
   <a href="https://youtu.be/xyvJ_vjGfuU">Promo video</a> ·
   <a href="#quick-start">Quick start</a> ·
@@ -92,7 +92,7 @@ Choose Chinese, English, or Japanese during installation. The interface and writ
 <p align="center">
   <img src="docs/images/readme/wardrobe-en.jpg" alt="Six of Rinne's outfits: summer uniform, winter uniform, cardigan, pajamas, sailor uniform and coat" width="100%">
   <br>
-  <sub>6 of her 9 outfits. The three on the left come from the game; the three on the right are the author's original designs (CC BY-NC 4.0). Change outfits in Settings › Appearance & outfits; she changes once she has finished speaking.</sub>
+  <sub>6 of her 9 outfits. The three on the left come from the game; the three on the right are the author's original designs (CC BY-NC 4.0). Change outfits in Settings › Appearance; she changes once she has finished speaking.</sub>
 </p>
 
 <p align="center">
@@ -174,9 +174,9 @@ Ways to support Rinne:
 <a id="quick-start"></a>
 ## Quick start
 
-1. Download the installer (about 0.4 GB) from [GitHub](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.6) or [ModelScope](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop) and double-click it. GitHub downloads are faster outside China. The installer isn't code-signed, so Windows may show "Windows protected your PC": click "More info", then "Run anyway".
+1. Download the installer (about 0.4 GB) from [GitHub](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.1.0) or [ModelScope](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop) and double-click it. GitHub downloads are faster outside China. The installer isn't code-signed, so Windows may show "Windows protected your PC": click "More info", then "Run anyway".
 2. On first launch, pick a folder for Rinne's files with a short path, such as `D:\Rinne` (63 characters at most), and wait while she downloads what she needs (about 5 GB).
-3. Open **Settings › Models & keys**, fill in **DeepSeek key**, save, and restart when prompted. Then you can talk to her. You can create a key at <https://platform.deepseek.com/api_keys> after a small top-up.
+3. Open **Settings › Models**, fill in **DeepSeek key**, save, and restart when prompted. Then you can talk to her. You can create a key at <https://platform.deepseek.com/api_keys> after a small top-up.
 
 See the [desktop guide](#guide) for setup and everyday use. The promo video also includes a short install tutorial:
 
@@ -193,6 +193,7 @@ This is the full guide to installing and using the Windows desktop client. Butto
 
 | Version | Released | Main changes |
 | --- | --- | --- |
+| [3.1.0](CHANGELOG.md#310---2026-12-24) | 2026-12-24 | Chat can use the official Google API. Watching together is calmer: Rinne speaks less, talks about the music and remembers characters from earlier episodes. Settings has a new Watch together page, errors are explained in plain words, and the old music and singing tools are gone. |
 | [3.0.6](CHANGELOG.md#306---2026-12-20) | 2026-12-20 | Adds English and Japanese to the interface and written replies. Diaries and memories follow the reply language, and Rinne always speaks Japanese. Ko-fi joins the English and Japanese support pages. The local-model hint is removed from Settings. |
 | [3.0.5](CHANGELOG.md#305---2026-12-16) | 2026-12-16 | Fixes speech recognition not starting after a first install, the key field not accepting input after a reinstall, and garbled unpacking errors. Errors during installation and startup now explain themselves in plain words. |
 | [3.0.4](CHANGELOG.md#304---2026-12-13) | 2026-12-13 | Adds "Support the developer" to Settings and to the pet's right-click menu. Shows a notice when Windows Smart App Control is on. |
@@ -205,7 +206,7 @@ This is the full guide to installing and using the Windows desktop client. Butto
 | [2.1.2](CHANGELOG.md#212---2026-10-20) | 2026-10-20 | Improves how she dates past events, library search and reading feedback, repeated replies and interruptions. Corrects the version number shown in the client. |
 | [2.1.1](CHANGELOG.md#211---2026-09-30) | 2026-09-30 | Fixes failed upgrades from older versions and a flood of mistaken selection boxes. Improves how settings are kept, update downloads, weekly and monthly summaries, and long-term memory. |
 
-[Full changelog (in Chinese)](CHANGELOG.md) · [Download 3.0.6 (GitHub)](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.6) · [Download 3.0.6 (ModelScope)](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop) · [Coming from 2.x? Start here](#upgrade)
+[Full changelog (in Chinese)](CHANGELOG.md) · [Download 3.1.0 (GitHub)](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.1.0) · [Download 3.1.0 (ModelScope)](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop) · [Coming from 2.x? Start here](#upgrade)
 
 <a id="requirements"></a>
 ### System requirements
@@ -223,12 +224,12 @@ There is no strict processor requirement. The faster it is, the shorter the wait
 <a id="prepare"></a>
 ### 1. Download and install
 
-The 3.0.6 installer is for 64-bit Windows 10/11 only and is about 0.4 GB. Both download pages have the same file. GitHub is usually faster outside China, and ModelScope inside China.
+The 3.1.0 installer is for 64-bit Windows 10/11 only and is about 0.4 GB. Both download pages have the same file. GitHub is usually faster outside China, and ModelScope inside China.
 
-- GitHub: <https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.6>
+- GitHub: <https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.1.0>
 - ModelScope: <https://www.modelscope.cn/models/MoneShizuka/rinne-desktop>
 
-On either page, download `open-llm-vtuber-3.0.6-setup.exe`.
+On either page, download `open-llm-vtuber-3.1.0-setup.exe`.
 
 Double-click it to install, and choose English when it asks for a language. You don't need to install anything else first. The installer isn't code-signed, so Windows may show "Windows protected your PC": click "More info", then "Run anyway".
 
@@ -246,7 +247,7 @@ Files come from ModelScope first. If that is slow or unavailable, the app switch
 <a id="keys"></a>
 ### 3. Add your DeepSeek key
 
-Open **Settings › Models & keys** and enter your own key under **DeepSeek key**. You can press **Test** to check it, then press **Save**. If you don't have a key, sign up and create one at <https://platform.deepseek.com/api_keys> (you need to add a little credit first).
+Open **Settings › Models** and enter your own key under **DeepSeek key**. You can press **Test** to check it, then press **Save**. If you don't have a key, sign up and create one at <https://platform.deepseek.com/api_keys> (you need to add a little credit first).
 
 This one key covers chat, translation, memory work and web search, and DeepSeek charges by usage. Background work such as diaries and memory usually costs well under 1 CNY a day; chat is extra and depends on how much you talk. Settings shows what you have spent today and lets you set a daily reminder line. When you reach the line she reminds you, and chat keeps working.
 
@@ -254,15 +255,15 @@ After saving, restart Rinne when prompted. The key takes effect after the restar
 
 ### 4. What she can do
 
-The defaults and locations below come from the 3.0.6 settings window and `conf.yaml`.
+The defaults and locations below come from the 3.1.0 settings window and `conf.yaml`.
 
 - **Chat**: DeepSeek by default, with its thinking mode off, so replies are quick and cheap.
 - **Talking and voice**: click the microphone in the input bar and speak, or press F8 to start and F8 again to send. Speech recognition and Rinne's voice both run on your own computer and are downloaded on first launch.
 - **Pet and window**: switch between **Pet mode** and **Window mode** from the tray menu. Window mode has a game-style dialogue box and 67 game scene backgrounds, and you can use your own pictures too.
-- **Outfits**: **Settings › Appearance & outfits** has 9 outfits, 5 from the game and 4 made by the author (pajamas, coat, sailor uniform and swimsuit). She changes once she has finished speaking.
-- **Web search**: she searches the web when she needs to, through DeepSeek's search API (same key, a small charge per search). The **Web search** switch is in **Settings › Models & keys** and is on by default.
+- **Outfits**: **Settings › Appearance** has 9 outfits, 5 from the game and 4 made by the author (pajamas, coat, sailor uniform and swimsuit). She changes once she has finished speaking.
+- **Web search**: she searches the web when she needs to, through DeepSeek's search API (same key, a small charge per search). The **Web search** switch is in **Settings › Models** and is on by default.
 - **Diary and memory**: each time you start the app, she first drafts a diary for the day before. It enters her memory only after you confirm or edit it in the startup window. She then updates **Personal background** and sorts **Events** every day, and writes weekly and monthly summaries in the background once diaries are confirmed. While chatting, she looks up older events when needed. You can read and edit all of this in **Settings › Memory**, and it all uses the same DeepSeek key.
-- **Photos and files**: **Settings › Photos & files** manages the photos, videos and files she has received or saved. She can look through them when she needs to.
+- **Photos and files**: **Settings › Library** manages the photos, videos and files she has received or saved. She can look through them when she needs to.
 - **Custom instructions**: in **Settings › Memory › Custom instructions**, write rules you want her to always follow. She may not follow them every time.
 - **Today's spending**: the client shows how much you have spent today, and you can set a daily reminder line.
 - **Pictures, screen, videos and watching together**: the input bar has camera and screen-sharing buttons. Watching videos and **Watch together** need your own Gemini key, and Watch together also needs PotPlayer.
@@ -270,13 +271,14 @@ The defaults and locations below come from the 3.0.6 settings window and `conf.y
 
 ### 5. Advanced settings (optional)
 
-In **Settings › Models & keys › Advanced** you can:
+In **Settings › Models › Advanced** you can:
 
-- **Change the chat service**: use a relay (any OpenAI-compatible service; fill in the address, model and key), or the official Anthropic or OpenAI API. The official routes are off by default. Their keys are read only from the Windows user environment variables `RINNE_OFFICIAL_ANTHROPIC_KEY` and `RINNE_OPENAI_API_KEY`. The window only shows whether each key is set, so enter them in Windows.
-- **Let her watch videos**: open **Gemini settings**, fill in the key, address and model, then turn on **Video understanding**.
+- **Change the chat service**: use a relay (any OpenAI-compatible service; fill in the address, model and key), or the official Anthropic, OpenAI or Google API. The official routes are off by default. Enter the Google key and model right in the window. The Anthropic and OpenAI keys are read only from the Windows user environment variables `RINNE_OFFICIAL_ANTHROPIC_KEY` and `RINNE_OPENAI_API_KEY`. The window only shows whether each key is set, so enter them in Windows.
 - **Choose memory models**: under **Memory models**, the diary, personal background and daily events can each use a different model.
 
 Bocha search is also optional and is used only if you put a Bocha key in `conf.yaml`. It dates from before DeepSeek had a search API. It is now retired, and the feature is simply kept.
+
+Watching videos and watching together are set up in **Settings › Watch together**: fill in the Gemini key, address and model, then turn the switch on.
 
 Changes to `conf.yaml` take effect after you save the file and restart Rinne. You'll find `conf.yaml` in the `data` folder inside the location you chose.
 

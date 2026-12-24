@@ -26,7 +26,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-3.0.6-8c344e" alt="版本 3.0.6">
+  <img src="https://img.shields.io/badge/version-3.1.0-8c344e" alt="版本 3.1.0">
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-c2607a" alt="Windows 10/11">
   <img src="https://img.shields.io/badge/license-MIT-d98ba0" alt="MIT">
   <a href="https://www.bilibili.com/video/BV141CyzaECP"><img src="https://img.shields.io/badge/bilibili-%E5%AE%A3%E4%BC%A0%E8%A7%86%E9%A2%91-fb7299" alt="哔哩哔哩宣传视频"></a>
@@ -34,7 +34,7 @@
 
 <p align="center">
   <a href="https://www.modelscope.cn/models/MoneShizuka/rinne-desktop"><b>下载（魔搭）</b></a> ·
-  <a href="https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.6">下载（GitHub）</a> ·
+  <a href="https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.1.0">下载（GitHub）</a> ·
   <a href="https://www.bilibili.com/video/BV141CyzaECP">看宣传视频</a> ·
   <a href="#quick-start">三步装好</a> ·
   <a href="#memory">记忆系统</a> ·
@@ -100,7 +100,7 @@
 <p align="center">
   <img src="docs/images/readme/wardrobe.jpg" alt="凛祢的六套衣服：夏季校服、冬季校服、红色开衫、粉色睡衣、藏青水手服、牛角扣棉服" width="100%">
   <br>
-  <sub>9 套衣服里的 6 套。左边三套是游戏里的衣服，右边三套是作者原创（按 CC BY-NC 4.0 授权）。衣服在「设置 › 形象与换装」里换，她说完话才会换。</sub>
+  <sub>9 套衣服里的 6 套。左边三套是游戏里的衣服，右边三套是作者原创（按 CC BY-NC 4.0 授权）。衣服在「设置 › 形象场景」里换，她说完话才会换。</sub>
 </p>
 
 <p align="center">
@@ -182,9 +182,9 @@
 <a id="quick-start"></a>
 ## 三步装好
 
-1. 从[魔搭](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop)或 [GitHub](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.6) 下载安装包（约 0.4 GB），双击安装。
+1. 从[魔搭](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop)或 [GitHub](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.1.0) 下载安装包（约 0.4 GB），双击安装。
 2. 第一次打开时选一个放凛祢文件的位置，比如 `D:\Rinne`，等她自己下载准备好（约 5 GB）。
-3. 在「设置 › 模型与密钥」填入你的 DeepSeek 密钥，保存后重启，就可以和她说话了。
+3. 在「设置 › 模型密钥」填入你的 DeepSeek 密钥，保存后重启，就可以和她说话了。
 
 每一步的细节、常见问题和进阶设置，都在下面的使用说明里。不想看文字的话，宣传视频里有超简单的安装教程：
 
@@ -214,6 +214,7 @@ Voice synthesis (GPT-SoVITS), speech recognition (SenseVoice) and memory retriev
 
 | 版本 | 发布日期 | 主要变化 |
 | --- | --- | --- |
+| [3.1.0](CHANGELOG.md#310---2026-12-24) | 2026-12-24 | 聊天可选 Google 官方通道；陪看话更少，会聊配乐，认得前几集的人物；设置新增「视频陪看」一页；报错改成能看懂的话；去掉旧的放歌、唱歌工具。 |
 | [3.0.6](CHANGELOG.md#306---2026-12-20) | 2026-12-20 | 新增英文、日文界面和回复。日记和记忆按所选回复语言撰写，语音始终是日语。英日支持页新增 Ko-fi，移除设置里的本地模型提示。 |
 | [3.0.5](CHANGELOG.md#305---2026-12-16) | 2026-12-16 | 修好第一次安装后语音识别起不来、卸载重装后填不了密钥、解压报错乱码；安装和启动时的报错改成能看懂的说明。 |
 | [3.0.4](CHANGELOG.md#304---2026-12-13) | 2026-12-13 | 设置和桌宠右键菜单新增「支持开发者」。Windows 智能应用控制开启时会提示。 |
@@ -226,7 +227,7 @@ Voice synthesis (GPT-SoVITS), speech recognition (SenseVoice) and memory retriev
 | [2.1.2](CHANGELOG.md#212---2026-10-20) | 2026-10-20 | 改进旧事日期判断、资料库查找与读取反馈、重复回复和对话打断处理；修正客户端版本显示。 |
 | [2.1.1](CHANGELOG.md#211---2026-09-30) | 2026-09-30 | 修复旧版升级失败和大量误报选择框，改善设置保留、更新下载、周记月记与长期记忆。 |
 
-[查看完整更新日志](CHANGELOG.md) · [下载 3.0.6（魔搭）](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop) · [下载 3.0.6（GitHub）](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.6) · [2.x 用户请看这里](#upgrade)
+[查看完整更新日志](CHANGELOG.md) · [下载 3.1.0（魔搭）](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop) · [下载 3.1.0（GitHub）](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.1.0) · [2.x 用户请看这里](#upgrade)
 
 <a id="requirements"></a>
 ### 建议配置
@@ -244,10 +245,10 @@ Voice synthesis (GPT-SoVITS), speech recognition (SenseVoice) and memory retriev
 <a id="prepare"></a>
 ### 1. 下载和安装
 
-3.0.6 只有 Windows 10/11 64 位的安装包，大小约 0.4 GB。两个下载地址内容一样，国内一般魔搭更快：
+3.1.0 只有 Windows 10/11 64 位的安装包，大小约 0.4 GB。两个下载地址内容一样，国内一般魔搭更快：
 
-- 魔搭：<https://www.modelscope.cn/models/MoneShizuka/rinne-desktop>，下载 `open-llm-vtuber-3.0.6-setup.exe`。
-- GitHub：<https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.6>。
+- 魔搭：<https://www.modelscope.cn/models/MoneShizuka/rinne-desktop>，下载 `open-llm-vtuber-3.1.0-setup.exe`。
+- GitHub：<https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.1.0>。
 
 双击安装即可，不需要先装别的软件。安装包没有做代码签名，Windows 可能弹出“已保护你的电脑”：点“更多信息”，再点“仍要运行”。
 
@@ -265,7 +266,7 @@ Voice synthesis (GPT-SoVITS), speech recognition (SenseVoice) and memory retriev
 <a id="keys"></a>
 ### 3. 填 DeepSeek 密钥
 
-打开「设置 › 模型与密钥」，填入自己的 DeepSeek 密钥，可以先点「测试」，再点「保存」。没有密钥的话，去 <https://platform.deepseek.com/api_keys> 注册并创建一把（要先充一点钱）。
+打开「设置 › 模型密钥」，填入自己的 DeepSeek 密钥，可以先点「测试」，再点「保存」。没有密钥的话，去 <https://platform.deepseek.com/api_keys> 注册并创建一把（要先充一点钱）。
 
 这一把密钥管聊天、翻译、记忆整理和联网搜索，按用量计费：日记、记忆整理这些后台的活每天大约几毛钱，聊天按聊多少另算；设置里能看今天花了多少，也能设每天的提醒线，到了会提醒你，不会替你拦下。
 
@@ -273,15 +274,15 @@ Voice synthesis (GPT-SoVITS), speech recognition (SenseVoice) and memory retriev
 
 ### 4. 能做什么
 
-下面的默认值和位置都来自 3.0.6 的设置窗口和 `conf.yaml`。
+下面的默认值和位置都来自 3.1.0 的设置窗口和 `conf.yaml`。
 
 - **聊天**：默认用 DeepSeek，聊天时关思考，回得快也省钱。
 - **说话和声音**：点输入栏的麦克风说话，或按 F8 开始、再按 F8 提交；识别和凛祢的声音都在你自己的电脑上运行，第一次打开时自动下载。
 - **桌宠和窗口**：托盘菜单里切「桌宠模式」和「窗口模式」（窗口模式有游戏样式的对话框和 67 张游戏场景背景，也能选自己的图）。
-- **换装**：「设置 › 形象与换装」里有 9 套衣服，5 套游戏服装、4 套作者自制（睡衣、棉服、水手服、泳装）；她说完话才会换。
-- **联网搜索**：她需要时会上网搜，走 DeepSeek 的搜索接口（用同一把密钥，按次收一点钱）；「设置 › 模型与密钥」里有开关，默认开。
+- **换装**：「设置 › 形象场景」里有 9 套衣服，5 套游戏服装、4 套作者自制（睡衣、棉服、水手服、泳装）；她说完话才会换。
+- **联网搜索**：她需要时会上网搜，走 DeepSeek 的搜索接口（用同一把密钥，按次收一点钱）；「设置 › 模型密钥」里有开关，默认开。
 - **日记和记忆**：每次启动先为前一天写日记初稿，你在启动窗口确认或修改后才进入记忆；之后每天更新「个人背景」、整理「事件」，日记确认后在后台补写周记和月记；聊天时按需找旧事。这些都能在「设置 › 记忆」里看和改，用的都是同一把 DeepSeek 密钥。
-- **相册和文件**：「设置 › 相册和文件」管理她收到和保存的照片、视频和文件，她需要时能翻找。
+- **相册和文件**：「设置 › 相册文件」管理她收到和保存的照片、视频和文件，她需要时能翻找。
 - **自定义指令**：「设置 › 记忆 › 自定义指令」写你希望她始终遵循的规则，不保证一定遵守。
 - **今日花费**：客户端显示今天花了多少，可以设每天的提醒线。
 - **看图、看屏幕、看视频、陪看**：输入栏有摄像头和屏幕共享按钮；看视频和陪看需要你自己的 Gemini 密钥，陪看还要装 PotPlayer。
@@ -289,12 +290,13 @@ Voice synthesis (GPT-SoVITS), speech recognition (SenseVoice) and memory retriev
 
 ### 5. 进阶设置 （可选）
 
-「设置 › 模型与密钥 › 高级」里可以：
+「设置 › 模型密钥 › 高级」里可以：
 
-- **换聊天服务**：中转站（任何 OpenAI 兼容服务，填地址、模型和密钥），或者 Anthropic 官方、OpenAI 官方。官方通道默认关；官方密钥只从 Windows 用户环境变量 `RINNE_OFFICIAL_ANTHROPIC_KEY`、`RINNE_OPENAI_API_KEY` 读取，窗口里只显示“已填”还是“未填”，不能在那里输入。
-- **看视频**：展开「Gemini 设置」，填密钥、地址和模型，再打开「看视频」。
+- **换聊天服务**：中转站（任何 OpenAI 兼容服务，填地址、模型和密钥），或者 Anthropic、OpenAI、Google 官方。官方通道默认关。Google 的密钥和型号直接在窗口里填；Anthropic 和 OpenAI 的密钥只从 Windows 用户环境变量 `RINNE_OFFICIAL_ANTHROPIC_KEY`、`RINNE_OPENAI_API_KEY` 读取，窗口里只显示“已填”还是“未填”，不能在那里输入。
 - **记忆系统模型**：日记、个人背景、每日事件可以各自换模型。
 - **博查搜索**：可选，在 `conf.yaml` 里填博查密钥才会用。博查是以前 Deepseek 还没有搜索 API 的时候用的，现在已经弃用，只是曾经的功能保存了下来。
+
+看视频和陪看在「设置 › 视频陪看」里：填 Gemini 密钥、地址和模型，再打开开关。
 
 修改 `conf.yaml` 要保存并重启凛祢才生效。`conf.yaml` 在你选的位置里的 `data` 文件夹中。
 
