@@ -21,7 +21,7 @@ from .web_search import (
 )
 from .types import ToolCallObject
 from .mcp_client import MCPClient
-from .tool_locale import is_bundled_server, localize_bundled_receipt, mcp_text
+from .tool_locale import mcp_text
 from .tool_manager import ToolManager
 from ..memory.memory_llm_fallback import is_usable_api_key
 from ..privacy_logging import mapping_log_fields
@@ -717,25 +717,6 @@ class ToolExecutor:
 
                 metadata = result_dict.get("metadata", {})
                 content_items = result_dict.get("content_items", [])
-                language = self._effective_language()
-                if language != "zh" and tool_info.related_server in {"sing-server", "audio-player"}:
-                    registry = getattr(self._mcp_client, "server_registery", None)
-                    if registry and is_bundled_server(
-                        registry.get_server(tool_info.related_server)
-                    ):
-                        content_items = [
-                            {
-                                **item,
-                                "text": localize_bundled_receipt(
-                                    tool_info.related_server, tool_name, item["text"],
-                                    language=language,
-                                ),
-                            }
-                            if item.get("type") in {"text", "error"}
-                            and isinstance(item.get("text"), str)
-                            else item
-                            for item in content_items
-                        ]
                 if is_teaching_mutation:
                     # Error metadata and JSON error messages can contain raw
                     # server details, even when the transport itself succeeded.

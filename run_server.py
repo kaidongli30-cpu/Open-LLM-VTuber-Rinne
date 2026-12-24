@@ -51,6 +51,7 @@ from src.open_llm_vtuber.config_merge import (
     fill_missing_settings_file,
     rename_default_user_file,
     replace_default_angry_reference,
+    update_old_video_defaults,
 )
 from src.open_llm_vtuber.memory import memory_status_report as memory_report
 from src.open_llm_vtuber.memory.memory_notification_locale import with_memory_notification_locales
@@ -762,6 +763,11 @@ def fill_new_settings_for_client() -> None:
             logger.info("[配置] 已更新旧出厂的接口默认设置；改之前的文件备份在 conf_backups。")
     except Exception as exc:
         logger.warning("[配置] 没能更新旧出厂的接口默认设置（{}），沿用原来的设置。", type(exc).__name__)
+    try:
+        if update_old_video_defaults(default_config_path()):
+            logger.info("[配置] 已更新看视频和陪看的旧出厂设置；改之前的文件备份在 conf_backups。")
+    except Exception as exc:
+        logger.warning("[配置] 没能更新看视频和陪看的旧出厂设置（{}），沿用原来的设置。", type(exc).__name__)
     try:
         if replace_default_angry_reference(default_config_path(), factory):
             logger.info("[配置] 已更新出厂的生气参考音；改之前的文件备份在 conf_backups。")

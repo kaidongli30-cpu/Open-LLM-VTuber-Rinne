@@ -36,6 +36,7 @@ class _Draft:
     usage: dict
     status: str = "draft"
     memory_entry: Any = None
+    reminders: tuple = ()
 
 
 class QqProactiveDrafts:
@@ -72,9 +73,37 @@ class QqProactiveDrafts:
             draft.raw_text = ""
         return draft
 
+    def _reminder_service(self):
+        from ..timed_reminder.runtime import qq_service
+        return qq_service(self.bridge._context)
+
     async def draft(self, *, sender_id, kind, minutes, hours, now_text):
+        """Agreed times (kind “reminder”) have their own switch, not “proactive”."""
+        if kind != "reminder":
+            return await self._draft(sender_id=sender_id, kind=kind, minutes=minutes,
+                                     hours=hours, now_text=now_text)
+        service = self._reminder_service()
+        taken = []
+
+        def take():
+            taken.extend(service.take_due() if service is not None else ())
+            return tuple(taken)
+
+        try:
+            result = await self._draft(sender_id=sender_id, kind=kind, minutes=minutes,
+                                       hours=hours, now_text=now_text, take=take)
+        except BaseException:
+            if taken:
+                service.give_back(taken)
+            raise
+        if taken and result["status"] == "skip":
+            service.finish(taken)  # She saw that it is already done.
+        return result
+
+    async def _draft(self, *, sender_id, kind, minutes, hours, now_text, take=None):
         async def execute():
-            self._enabled()
+            if take is None:
+                self._enabled()
             # Bound private raw-text retention without touching history.
             now = self.clock()
             for key, item in list(self._drafts.items()):
@@ -82,6 +111,10 @@ class QqProactiveDrafts:
                     del self._drafts[key]
             if len(self._drafts) >= 1024:
                 raise ProactiveDraftError("proactive_draft_capacity")
+            reminders = take() if take is not None else ()
+            if take is not None and not reminders:
+                return {"status": "skip", "draft_id": None, "events": [], "usage": safe_usage(None)}
+            extra = {"reminders": reminders} if reminders else {}
             generator = self.generator
             if generator is None:
                 from .qq_proactive_brain import generate_proactive_draft
@@ -89,7 +122,7 @@ class QqProactiveDrafts:
             try:
                 response = await generator(
                     self.bridge._context, kind=kind, minutes=minutes, hours=hours,
-                    now_text=now_text, sticker_store=self.store,
+                    now_text=now_text, sticker_store=self.store, **extra,
                 )
                 usage = safe_usage(response)
                 raw = response.get("raw_text", "")
@@ -120,14 +153,16 @@ class QqProactiveDrafts:
                     "proactive_generation_failed", status_code=502, usage=usage,
                 ) from None
             draft_id = uuid4().hex
-            self._drafts[draft_id] = _Draft(sender_id, self.clock() + 300, raw, usage)
+            self._drafts[draft_id] = _Draft(sender_id, self.clock() + 300, raw, usage,
+                                            reminders=reminders)
             return {"status": "draft", "draft_id": draft_id, "events": events, "usage": usage}
         return await self._run(execute)
 
     async def commit(self, *, sender_id, draft_id):
         async def execute():
-            self._enabled()
             draft = self._lookup(sender_id, draft_id)
+            if not draft.reminders:
+                self._enabled()
             if draft.status == "committed":
                 return {"status": "committed"}
             if draft.status != "draft":
@@ -140,6 +175,8 @@ class QqProactiveDrafts:
                 raise ProactiveDraftError("proactive_commit_failed", status_code=500, usage=draft.usage) from None
             draft.memory_entry = handle.get("memory_entry") if isinstance(handle, dict) else None
             draft.status = "committed"
+            if draft.reminders:
+                self._reminder_service().finish(list(draft.reminders))
             draft.raw_text = ""
             return {"status": "committed"}
         return await self._run(execute)
@@ -159,6 +196,8 @@ class QqProactiveDrafts:
             except Exception:
                 raise ProactiveDraftError("proactive_retract_failed", status_code=500, usage=draft.usage) from None
             draft.status = "retracted"
+            if draft.reminders:
+                self._reminder_service().give_back(list(draft.reminders))
             draft.memory_entry = None
             return {"status": "retracted", "removed": bool(removed)}
         return await self._run(execute)
@@ -168,6 +207,8 @@ class QqProactiveDrafts:
             draft = self._lookup(sender_id, draft_id)
             if draft.status == "committed":
                 raise ProactiveDraftError("proactive_committed", usage=draft.usage)
+            if draft.reminders and draft.status == "draft":
+                self._reminder_service().give_back(list(draft.reminders), failed=False)
             draft.status = "discarded"
             draft.raw_text = ""
             return {"status": "discarded"}

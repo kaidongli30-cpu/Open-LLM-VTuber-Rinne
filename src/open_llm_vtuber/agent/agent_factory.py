@@ -90,8 +90,14 @@ class AgentFactory:
             official_settings = basic_memory_settings.get("official_route") or {}
             if official_settings.get("enabled", False):
                 from ..official_route.runtime_factory import create_official_route
-                official_runtime = create_official_route(official_settings, llm, llm_provider, llm_config,
-                    kwargs.get("conf_uid", "rinne_01"))
+                official_runtime = create_official_route(
+                    official_settings,
+                    llm,
+                    llm_provider,
+                    llm_config,
+                    kwargs.get("conf_uid", "rinne_01"),
+                    google_config=llm_configs.get("gemini_llm"),
+                )
 
             # Create the agent with the LLM and live2d_model
             agent = BasicMemoryAgent(

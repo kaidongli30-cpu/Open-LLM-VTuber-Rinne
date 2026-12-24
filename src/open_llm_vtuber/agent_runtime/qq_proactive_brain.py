@@ -38,7 +38,7 @@ from ..watch_together.brain import make_relay_llm, time_notification
 from ..watch_together.usage import relay_opus_rmb, relay_usage_tokens, estimate_tokens_from_chars
 from .text_turn import (
     QQ_PROACTIVE_FOLLOWUP_CUE, QQ_PROACTIVE_NEW_TOPIC_CUE,
-    QQ_PROACTIVE_STICKER_CLAUSE, qq_channel_instruction, qq_sticker_pick_hint,
+    QQ_PROACTIVE_STICKER_CLAUSE, QQ_REMINDER_CUE, qq_channel_instruction, qq_sticker_pick_hint,
     normalize_qq_response_text,
 )
 
@@ -130,7 +130,8 @@ async def read_background(context, now):
     return agent, metadata
 
 
-def build_request(agent, metadata, *, kind, minutes=0, hours=0, now_text="", now=None, sticker_store):
+def build_request(agent, metadata, *, kind, minutes=0, hours=0, now_text="", now=None, sticker_store,
+                  reminders=()):
     """Use exactly the normal history loop, relay tone composer and finalizer."""
     now = now or datetime.now().astimezone()
     view = copy(agent)
@@ -182,6 +183,9 @@ def build_request(agent, metadata, *, kind, minutes=0, hours=0, now_text="", now
         cue = QQ_PROACTIVE_FOLLOWUP_CUE.format(minutes=int(minutes), sticker_clause=clause)
     elif kind == "new_topic":
         cue = QQ_PROACTIVE_NEW_TOPIC_CUE.format(hours=int(hours), now_text=now_text, sticker_clause=clause)
+    elif kind == "reminder" and reminders:
+        from ..timed_reminder.prompts import turn_text
+        cue = turn_text(reminders, now, QQ_REMINDER_CUE)
     else:
         raise ValueError("invalid_proactive_kind")
     content = [{"type": "text", "text": time_notification(now)}]
@@ -375,11 +379,13 @@ async def run_request(request, relay, judge, *, record_usage=None):
     return {"raw_text": raw, **usage}
 
 
-async def generate_proactive_draft(context, *, kind, minutes=0, hours=0, now_text="", sticker_store):
+async def generate_proactive_draft(context, *, kind, minutes=0, hours=0, now_text="", sticker_store,
+                                   reminders=()):
     now = datetime.now().astimezone()
     agent, metadata = await read_background(context, now)
     request = build_request(agent, metadata, kind=kind, minutes=minutes, hours=hours,
-                            now_text=now_text, now=now, sticker_store=sticker_store)
+                            now_text=now_text, now=now, sticker_store=sticker_store,
+                            reminders=reminders)
     relay = make_relay_llm(context.character_config.agent_config)
     from ..usage_today import get_usage_meter
     meter = get_usage_meter()

@@ -506,6 +506,42 @@ def clear_old_client_endpoints(config_path: str | Path) -> list[str]:
     return [".".join(change.path) for change in changes]
 
 
+_OLD_WATCH_PACE = {"budget_refill_seconds": 150, "budget_max": 3}
+_NEW_WATCH_PACE = {"budget_refill_seconds": 720, "budget_max": 2}
+_OLD_MEDIA_KEY_FILE = "local_config/gemini_video_api_key.txt"
+
+
+def update_old_video_defaults(config_path: str | Path) -> list[str]:
+    """Move untouched watch-together pacing and the retired key file to the new defaults.
+
+    The two pacing values move only as a pair, so any pace the user set stays. The
+    key file setting is cleared only while the file it names does not exist.
+    """
+    config_path = Path(config_path)
+    if (config_path.parent / "run_server.py").exists():
+        return []
+    raw = config_path.read_bytes()
+    text, bom, newline = decode_config(raw)
+    data = load_plain(text)
+    changes = []
+    if all(_get(data, (*WATCH, field)) == value for field, value in _OLD_WATCH_PACE.items()):
+        changes += [
+            Change((*WATCH, field), value, "old_client_default")
+            for field, value in _NEW_WATCH_PACE.items()
+        ]
+    key_file = (*MEDIA, "api_key_file")
+    if (
+        _get(data, key_file) == _OLD_MEDIA_KEY_FILE
+        and not (config_path.parent / _OLD_MEDIA_KEY_FILE).exists()
+    ):
+        changes.append(Change(key_file, None, "old_client_default"))
+    if changes:
+        updated = apply_changes(text, changes)
+        backup_config(config_path, raw, "before-video-defaults")
+        write_atomic(config_path, encode_config(updated, bom, newline))
+    return [".".join(change.path) for change in changes]
+
+
 def replace_default_angry_reference(
     config_path: str | Path, factory_path: str | Path
 ) -> bool:

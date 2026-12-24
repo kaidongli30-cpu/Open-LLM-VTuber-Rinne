@@ -278,10 +278,12 @@ class OfficialRouteState:
         data_dir: str | Path | None = None,
         *,
         provider: str = "anthropic",
+        google_model: str = "",
     ):
-        if provider not in {"anthropic", "openai"}:
-            raise ValueError("provider_must_be_anthropic_or_openai")
+        if provider not in {"anthropic", "openai", "google"}:
+            raise ValueError("provider_must_be_anthropic_openai_or_google")
         self.provider = provider
+        self.google_model = google_model
         self.root_config = (
             config
             if isinstance(config, OfficialRouteConfig)
@@ -291,6 +293,16 @@ class OfficialRouteState:
         if provider == "openai":
             self.config = self.root_config.model_copy(
                 update={**self.root_config.openai.model_dump(), "thinking": True}
+            )
+        elif provider == "google":
+            # Model and timeout come from gemini_llm and the client, not here.
+            self.config = self.root_config.model_copy(
+                update=dict(
+                    model=google_model,
+                    effort=None,
+                    thinking=True,
+                    first_text_timeout_seconds=90,
+                )
             )
         self.data_dir = (
             Path(
@@ -302,8 +314,13 @@ class OfficialRouteState:
             .resolve()
         )
         self.state_path = self.data_dir / "state.json"
-        self.usage_path = self.data_dir / (
-            "openai_usage.jsonl" if provider == "openai" else "usage.jsonl"
+        self.usage_path = (
+            self.data_dir
+            / {
+                "anthropic": "usage.jsonl",
+                "openai": "openai_usage.jsonl",
+                "google": "google_usage.jsonl",
+            }[provider]
         )
         self.status_path = self.data_dir / "状态.html"
         self._key = os.path.normcase(str(self.data_dir))
@@ -325,7 +342,12 @@ class OfficialRouteState:
         config is flattened to that provider's model/effort/timeout settings.
         Selection, cooldown, check state, history and locking remain shared.
         """
-        return OfficialRouteState(self.root_config, self.data_dir, provider=provider)
+        return OfficialRouteState(
+            self.root_config,
+            self.data_dir,
+            provider=provider,
+            google_model=self.google_model,
+        )
 
     @staticmethod
     def _new_provider_state():
@@ -341,7 +363,12 @@ class OfficialRouteState:
 
     def _provider_state(self, state):
         # Anthropic fields stay at the root for old code's rollback compatibility.
-        return state if self.provider == "anthropic" else state["providers"]["openai"]
+        if self.provider == "anthropic":
+            return state
+        if self.provider == "openai":
+            return state["providers"]["openai"]
+        # Created on first use, so older state files stay as they were.
+        return state["providers"].setdefault("google", self._new_provider_state())
 
     def _read_state(self):
         state = self._read_legacy_state()
@@ -368,14 +395,16 @@ class OfficialRouteState:
                 if name not in budget:
                     raise ValueError()
             configured = self.root_config.route
-            routes = {"anthropic", "openai", "apinebula"}
+            routes = {"anthropic", "openai", "apinebula", "google"}
             if "route" not in state:
                 state["route"] = (
                     "apinebula" if state["manual_mode"] == "relay" else configured
                 )
                 state["route_conf_seen"] = configured
                 state["last_official"] = (
-                    state["route"] if state["route"] != "apinebula" else "anthropic"
+                    state["route"]
+                    if state["route"] in {"anthropic", "openai"}
+                    else "anthropic"
                 )
             if (
                 state["route"] not in routes
@@ -387,7 +416,7 @@ class OfficialRouteState:
             if state["route_conf_seen"] != configured:
                 state["route"] = configured
                 state["route_conf_seen"] = configured
-                if configured != "apinebula":
+                if configured in {"anthropic", "openai"}:
                     state["last_official"] = configured
             state["manual_mode"] = "relay" if state["route"] == "apinebula" else "auto"
             return state
@@ -399,7 +428,7 @@ class OfficialRouteState:
         command = re.fullmatch(r"[/／、]([A-Za-z]+)", text.strip())
         if command:
             name = command[1].casefold()
-            if name in {"anthropic", "openai", "apinebula"}:
+            if name in {"anthropic", "openai", "google", "apinebula"}:
                 return name
             if name in {"relay", "official"}:
                 return "relay" if name == "relay" else "auto"
@@ -525,14 +554,15 @@ class OfficialRouteState:
             _money(r["usd"]) for r in reservations.values() if r["memory_day"] == day
         )
         stats = state["day_stats"].get(day, {})
-        issue = configuration_issue(self.config, self.provider)
+        google = self.provider == "google"
+        issue = None if google else configuration_issue(self.config, self.provider)
         # Check-model validity is shared, even when the provider's model is bad.
         shared_issue = configuration_issue(
             self.root_config.model_copy(
                 update={"model": "claude-opus-4-6", "effort": None}
             )
         )
-        issue = shared_issue or issue
+        issue = None if google else shared_issue or issue
         profiles = (
             OPENAI_MODEL_PROFILES if self.provider == "openai" else MODEL_PROFILES
         )
@@ -541,7 +571,9 @@ class OfficialRouteState:
             profile and profile.effective_thinking(self.config.thinking)
         )
         thinking_status = (
-            "不可用（模型不在价目表里）"
+            "按型号默认"
+            if google
+            else "不可用（模型不在价目表里）"
             if profile is None
             else "开（此模型关不掉思考）"
             if profile.always_thinking
@@ -604,7 +636,14 @@ class OfficialRouteState:
 
     def _snapshot(self, state, now):
         providers = {}
-        for provider in ("anthropic", "openai"):
+        names = ["anthropic", "openai"]
+        if (
+            self.provider == "google"
+            or state["route"] == "google"
+            or "google" in state["providers"]
+        ):
+            names.append("google")
+        for provider in names:
             view = self if self.provider == provider else self.for_provider(provider)
             providers[provider] = view._provider_snapshot(state, now)
             providers[provider]["availability_reason"] = view._decision(
@@ -632,12 +671,14 @@ class OfficialRouteState:
             reason = "manual_relay"
         elif (
             not self._explicit_only
+            and self.provider != "google"
             and snapshot["cooldown_until"]
             and _timestamp(snapshot["cooldown_until"]) > now
         ):
             reason = "cooldown"
         elif (
             not self._explicit_only
+            and self.provider != "google"
             and snapshot["checks_paused_until"]
             and _timestamp(snapshot["checks_paused_until"]) > now
         ):
@@ -688,7 +729,14 @@ class OfficialRouteState:
         return await self._transaction(reserve, now)
 
     async def set_manual(self, mode, now=None):
-        if mode not in {"relay", "auto", "anthropic", "openai", "apinebula"}:
+        if mode not in {
+            "relay",
+            "auto",
+            "anthropic",
+            "openai",
+            "google",
+            "apinebula",
+        }:
             raise ValueError("invalid_manual_route")
 
         def update(state, snapshot, stamp):
@@ -701,7 +749,7 @@ class OfficialRouteState:
             )
             state["route"] = route
             state["route_conf_seen"] = self.root_config.route
-            if route != "apinebula":
+            if route in {"anthropic", "openai"}:
                 state["last_official"] = route
             state["manual_mode"] = "relay" if route == "apinebula" else "auto"
             _atomic_write(self.status_path, _status_html(self._snapshot(state, stamp)))

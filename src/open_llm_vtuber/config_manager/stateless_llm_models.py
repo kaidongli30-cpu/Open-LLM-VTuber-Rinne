@@ -1,5 +1,5 @@
 # config_manager/stateless_llm_models.py
-from typing import ClassVar, Literal
+from typing import Any, ClassVar, Literal
 
 from pydantic import BaseModel, Field
 
@@ -239,6 +239,9 @@ class GeminiConfig(OpenAICompatibleConfig):
     video_analysis_max_output_tokens: int = Field(
         4096, ge=512, le=32768, alias="video_analysis_max_output_tokens"
     )
+    # Only the Google chat route reads this, and it ignores a wrong value with a
+    # warning, so any type passes here and startup never fails on it.
+    reasoning_effort: Any = Field(None, alias="reasoning_effort")
     interrupt_method: Literal["system", "user"] = Field(
         "user", alias="interrupt_method"
     )

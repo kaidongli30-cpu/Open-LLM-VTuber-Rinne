@@ -370,6 +370,28 @@ class WatchBrain:
             choice.route == "official" or choice.check_audit
         )
         try:
+            if choice.route == "google":
+                # Google answers the relay's prompt on its own client.
+                finish.update(route="official")
+                parts = []
+                try:
+                    async for item in choice.client.chat_completion(
+                        request.messages, system=request.system
+                    ):
+                        if isinstance(item, str):
+                            parts.append(item)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    error = getattr(exc, "category", "provider_error")
+                    finish.update(route="relay", route_reason=_relay_reason(error))
+                    result.reason = finish["route_reason"]
+                    await self._relay(request, result, kind)
+                    return
+                result.reply = "".join(parts)
+                result.route, result.reason = "official", "official"
+                result.provider = choice.provider
+                return
             if choice.route != "official":
                 result.reason = choice.reason
                 await self._relay(request, result, kind)

@@ -61,6 +61,7 @@ from ..memory.scene_state import SceneStateStore, correct_scene_conflicts
 from ..memory.trial_log import write_memory_trial_record
 from ..memory.flash_recall import RecallDecision, recall_for_turn
 from ..privacy_logging import mapping_log_fields, text_log_fields
+from ..timed_reminder import runtime as reminder_runtime
 from ..video_analysis import analyze_video_attachments, settings_from_character_config
 
 # Import necessary types from agent outputs
@@ -502,7 +503,12 @@ async def process_single_conversation(
                     metadata["scene_card_previous_text"] = render_previous_card(
                         previous_card["card_lines"], card_injected_written_at
                     )
-                metadata["scene_card_instruction"] = scene_card_instruction(scene_card_position)
+                metadata["scene_card_instruction"] = reminder_runtime.card_instruction(
+                    context,
+                    metadata,
+                    scene_card_instruction(scene_card_position),
+                    datetime.fromisoformat(request_received_at).astimezone(),
+                )
         retrieval_config = context.character_config.agent_config.agent_settings.basic_memory_agent.long_term_memory_retrieval
         trial_log_enabled = bool(retrieval_config.trial_logging)
         llm = getattr(context.agent_engine, "_llm", None)
@@ -1011,6 +1017,10 @@ async def process_single_conversation(
         await monitored_websocket_send(json.dumps({"type": "error", "message": message}))
         raise
     finally:
+        reminder_runtime.turn_finished(
+            context, client_uid, metadata, input_text, full_response, request_received_at
+        )
+
         if traced_llm is not None:
             try:
                 reset_trace_sink = getattr(traced_llm, "reset_trace_sink", None)

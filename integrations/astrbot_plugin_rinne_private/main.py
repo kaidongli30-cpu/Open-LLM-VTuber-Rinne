@@ -189,7 +189,7 @@ class RinnePrivatePlugin(Star):
                 self._proactive = QQProactiveScheduler(
                     store=self._companion_store, controller=self._controller,
                     bridge=self._bridge_client, sender_id=self.allowed_sender_id,
-                    visibility=desktop_visible, send=self._send_proactive,
+                    visibility=desktop_visible, send=self._send_proactive, reminders=True,
                     online=lambda: qq_online(data_root),
                 )
             except (OSError, ValueError):

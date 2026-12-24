@@ -45,6 +45,10 @@ _CANONICAL_CARD_LABEL = {
     for labels in _CARD_LABELS.values()
     for canonical, label in zip(CARD_LABELS, labels)
 }
+# Only written while timed reminders are on (MON-338); it is read by the program
+# and never kept in the card file, whose five lines go back to her next turn.
+CALL_LABEL = "到点叫他"
+_CANONICAL_CARD_LABEL[CALL_LABEL] = CALL_LABEL
 _LABEL = re.compile(r"^\s*(" + "|".join(_CANONICAL_CARD_LABEL) + r")\s*[：:]\s*(.*?)\s*$")
 
 
@@ -134,9 +138,23 @@ def _normalize_card(block: str) -> str | None:
         match = _LABEL.match(line)
         if match:
             values[_CANONICAL_CARD_LABEL[match[1]]] = match[2].strip()
-    if len(values) < 3:
+    if sum(label in values for label in CARD_LABELS) < 3:
         return None
-    return "\n".join(f"{label}：{values[label]}" for label in CARD_LABELS if label in values)
+    labels = (*CARD_LABELS, CALL_LABEL)
+    return "\n".join(f"{label}：{values[label]}" for label in labels if label in values)
+
+
+def split_call_line(card: str) -> tuple[str, str | None]:
+    """The five ordinary lines, and what she wrote after 到点叫他 (None if absent)."""
+
+    kept, call = [], None
+    for line in card.splitlines():
+        match = _LABEL.match(line)
+        if match and match[1] == CALL_LABEL:
+            call = match[2]
+        else:
+            kept.append(line)
+    return "\n".join(kept), call
 
 
 def extract_scene_card(text: str) -> tuple[str, str | None, str]:
@@ -180,7 +198,8 @@ def extract_scene_card(text: str) -> tuple[str, str | None, str]:
         visible = "\n".join(lines)
     card = _normalize_card(candidate) if candidate is not None else None
     if blocks and len(blocks) == 1:
-        status = "ok" if card and len(card.splitlines()) == 5 else "partial" if card else "malformed"
+        lines = split_call_line(card)[0].splitlines() if card else ()
+        status = "ok" if len(lines) == 5 else "partial" if card else "malformed"
     visible = re.sub(r"\n[ \t]*\n(?:[ \t]*\n)+", "\n\n", visible).strip()
     return visible, card, status
 
@@ -238,6 +257,7 @@ class SceneCardStore:
         temporary = None
         try:
             stamp = written_at.astimezone()
+            card_lines, _ = split_call_line(card_lines)
             payload = dict(version=1, card_lines=card_lines, written_at=stamp.isoformat(), memory_day=memory_day_for_timestamp(stamp).isoformat(), source_channel=source_channel)
             self.path.parent.mkdir(parents=True, exist_ok=True)
             temporary = self.path.with_name(f".{self.path.name}.{uuid.uuid4().hex}.tmp")

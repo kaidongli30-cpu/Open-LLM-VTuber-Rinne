@@ -55,7 +55,13 @@ RELEASES = {
         "66c3526ebaebf6a40170b7bbba80594657781dc2",
     ),
     "2.2": ("d9b0664367fa5ad36481fc2f5208c7dd639ac914",),
-    "3.0": ("e99d9c9ba873f4222355653aad53bb6773c0a9d2",),
+    # 3.0.0, 3.0.3 to 3.0.5, 3.0.6 and 3.1.0. The installed packages all declare 3.0.0.
+    "3.0": (
+        "e99d9c9ba873f4222355653aad53bb6773c0a9d2",
+        "c2b87ce313a8f076ca5b16aa1c0d83580591819d",
+        "ff740afc79b2948593aec1ba68391eddd4d01e60",
+        "764b31fe7488e59bd96dc659226bbd3a33a1e565",
+    ),
 }
 # The public branch around 3.0.0; its history holds every public build.
 PUBLIC_HISTORY = "8d3424e6877e8d7a461a3f8d54a8f0cb470ec2d9"

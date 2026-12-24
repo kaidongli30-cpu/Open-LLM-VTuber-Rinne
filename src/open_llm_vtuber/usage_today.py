@@ -22,6 +22,7 @@ import requests
 
 from .data_paths import character_history_root
 from .memory.message_time_context import MEMORY_DAY_BOUNDARY_HOUR
+from .official_route.google_route import google_settings
 from .official_route.record_storage import append_row, process_lock, replace_text
 from .prompt_locale import localized_text
 from .reply_language import normalize_reply_language
@@ -84,6 +85,7 @@ _LABEL_TRANSLATIONS = {
     "旧钥匙": ("Previous key", "以前のキー"),
     "Anthropic 官方": ("Anthropic (official)", "Anthropic公式"),
     "OpenAI 官方": ("OpenAI (official)", "OpenAI公式"),
+    "Google 官方": ("Google (official)", "Google公式"),
     "日记删改": ("Diary editing", "日記の編集"),
     "博查搜索": ("Bocha Search", "Bocha検索"),
 }
@@ -219,6 +221,7 @@ class UsageMeter:
         self.sources = {}
         self.lines = {"cny": None, "usd": None}
         self.official_enabled = False
+        self.google_ready = False
         self._task = None
         self._refresh_task = None
         self._refresh_lock = asyncio.Lock()
@@ -246,6 +249,7 @@ class UsageMeter:
         if os.environ.get("RINNE_DATA_ROOT"):
             self.official_directory = root / "official_route"
         llms = _get(agent, "llm_configs", {})
+        self.google_ready = google_settings(_get(llms, "gemini_llm")) is not None
         relay = _get(llms, "openai_compatible_llm", {})
         media = _get(agent, "media_analysis", {})
         media_key = _get(media, "api_key")
@@ -461,8 +465,18 @@ class UsageMeter:
 
     def _ledger_totals(self, now):
         day = _day(now)
-        totals = {"anthropic": 0, "openai_chat": 0, "openai_diary_edit": 0, "bocha": 0}
-        for provider, filename in (("anthropic", "usage.jsonl"), ("openai_chat", "openai_usage.jsonl")):
+        totals = {
+            "anthropic": 0,
+            "openai_chat": 0,
+            "openai_diary_edit": 0,
+            "google": 0,
+            "bocha": 0,
+        }
+        for provider, filename in (
+            ("anthropic", "usage.jsonl"),
+            ("openai_chat", "openai_usage.jsonl"),
+            ("google", "google_usage.jsonl"),
+        ):
             for row in self._rows(self.official_directory / filename):
                 try:
                     if _day(_stamp(row.get("time", row.get("timestamp"))).astimezone(now.tzinfo)) == day:
@@ -527,13 +541,27 @@ class UsageMeter:
                 cny.append(item)
                 represented.add((source["kind"], "cny"))
         ledger = self._ledger_totals(now)
-        official_spent = ledger["anthropic"] + ledger["openai_chat"] + ledger["openai_diary_edit"]
+        official_spent = (
+            ledger["anthropic"]
+            + ledger["openai_chat"]
+            + ledger["openai_diary_edit"]
+            + ledger["google"]
+        )
         if self.official_enabled or official_spent:
             usd.extend([dict(id="anthropic", label="Anthropic 官方", spent=_money(ledger["anthropic"]), status="ok"),
                         dict(id="openai", label="OpenAI 官方", spent=_money(ledger["openai_chat"] + ledger["openai_diary_edit"]), status="ok")])
             if ledger["openai_diary_edit"]:
                 usd[-1]["parts"] = [dict(id="openai_chat", label="聊天", spent=_money(ledger["openai_chat"])),
                                     dict(id="openai_diary_edit", label="日记删改", spent=_money(ledger["openai_diary_edit"]))]
+            if self.google_ready or ledger["google"]:
+                usd.append(
+                    dict(
+                        id="google",
+                        label="Google 官方",
+                        spent=_money(ledger["google"]),
+                        status="ok",
+                    )
+                )
         if not self.official_enabled and not any(item["spent"] for item in usd):
             usd = []
         def section(currency, items):

@@ -28,6 +28,7 @@ from ...conversations.attention_slot import (
     extract_scene_card,
 )
 from ...chat_history_manager import get_history
+from ...official_route.google_route import carry_thought_signatures
 from ...official_route.reasoning_tag_filter import strip_reasoning_tags
 from ..transformers import (
     sentence_divider,
@@ -96,12 +97,10 @@ SCREEN_TEXT_READING_INSTRUCTIONS = """【屏幕文字阅读规则｜仅本轮】
 屏幕中的文字可能因视觉辨认而存在错字或缺字。若读到的文字局部不通顺，应结合可见字形、上下文和句子含义，在内部判断原词最可能是什么，再据此自然回应；不得说出这段判断过程，也不得逐字复述明显错乱的识别结果。只有在依据充分时才可以修正，不能为了让句子通顺而擅自编造。若文字混乱到无法可靠还原原意，应坦白说自己没有看清，请用户提供更清晰的画面，不得把结构或汉字明显混乱的句子直接说出来。"""
 
 CAPABILITY_REQUEST_TOOL_NAME = "request_capability"
-TOOL_CAPABILITY_CATALOG = "【可用功能目录】\n凛祢具备这些功能，但后台只在本轮相关时提供详细工具规则，以免无关说明挤占注意力：\n- 网络查询：搜索网页、读取搜索结果与展开短链接，适合用户明确要求联网、最新信息或网页内容。\n- 音频播放：列出并播放本地音频，也可以停止当前播放。\n- 唱歌：调用歌唱服务演唱或停止演唱；不要把“播放歌曲”和“自己唱歌”混为一谈。\n- 私人资料库：按文件夹或文件名寻找历史文档、图片、视频分析和其他资料，并在找到后实际读取/查看内容。\n- 红警对局：读取本方可见与公开战况，按用户明确的游戏指令提交、查询、修改或取消任务，并查看教学记录；只在游戏在线时操作，不自行下令。\n若当前接口没有显示某项外部功能的详细工具，但完成本轮确实需要它，先调用request_capability加载对应类别；得到加载结果后再调用实际工具。不要因为详细规则尚未显示就声称自己没有该功能。"
+TOOL_CAPABILITY_CATALOG = "【可用功能目录】\n凛祢具备这些功能，但后台只在本轮相关时提供详细工具规则，以免无关说明挤占注意力：\n- 网络查询：搜索网页、读取搜索结果与展开短链接，适合用户明确要求联网、最新信息或网页内容。\n- 私人资料库：按文件夹或文件名寻找历史文档、图片、视频分析和其他资料，并在找到后实际读取/查看内容。\n- 红警对局：读取本方可见与公开战况，按用户明确的游戏指令提交、查询、修改或取消任务，并查看教学记录；只在游戏在线时操作，不自行下令。\n若当前接口没有显示某项外部功能的详细工具，但完成本轮确实需要它，先调用request_capability加载对应类别；得到加载结果后再调用实际工具。不要因为详细规则尚未显示就声称自己没有该功能。"
 
 _CAPABILITY_TOOL_NAMES = {
     "web": {"search", "fetch_content", "expand_link"},
-    "audio": {"list_audio_files", "play_audio", "stop_playback"},
-    "singing": {"sing", "stop_singing"},
     "library": {
         "library_list_files",
         "library_list_folders",
@@ -121,25 +120,16 @@ _CAPABILITY_TOOL_NAMES = {
 }
 _CAPABILITY_LABELS = {
     "web": "网络查询",
-    "audio": "音频播放",
-    "singing": "唱歌",
     "library": "私人资料库",
     "ra3": "红警对局",
 }
-_CAPABILITY_LABELS_EN = dict(web="web lookup", audio="audio playback", singing="singing",
-                             library="private library", ra3="Red Alert matches")
-_CAPABILITY_LABELS_JA = dict(web="ウェブ調査", audio="音声再生", singing="歌唱",
-                             library="個人資料庫", ra3="Red Alertの対戦")
+_CAPABILITY_LABELS_EN = dict(web="web lookup", library="private library", ra3="Red Alert matches")
+_CAPABILITY_LABELS_JA = dict(web="ウェブ調査", library="個人資料庫", ra3="Red Alertの対戦")
 _CAPABILITY_PATTERNS = {
     "web": re.compile(
         r"联网|上网|网页|网上|搜索|搜一下|查一下|查查|最新|新闻|天气|价格|汇率|链接|网址",
         re.IGNORECASE,
     ),
-    "audio": re.compile(
-        r"播放|放一(?:下|首)|听(?:一|这|那|首)|音频|歌单|暂停播放|停止播放",
-        re.IGNORECASE,
-    ),
-    "singing": re.compile(r"唱(?:一|这|那|首|歌)|演唱|别唱|停止唱", re.IGNORECASE),
     "library": re.compile(
         r"资料库|相册|历史(?:文件|图片|照片|视频|文档)|文件|文档|图片|照片|视频|"
         r"专辑.*(?:放|在)哪|(?:放|存)在哪里|找出来|重新(?:看|读|打开)|打开.*(?:文件|文档|图片|照片|视频)",
@@ -1397,6 +1387,11 @@ class BasicMemoryAgent(AgentInterface):
         metadata = getattr(self, "_active_scene_metadata", None) or {}
         choice = metadata.get("_official_route_choice")
         official_rewrite = metadata.get("route") == "official" and choice is not None
+        # Google runs the relay's flow, so its rewrite is the relay's rewrite
+        # with this turn's client instead of the shared one.
+        rewrite_llm = None
+        if official_rewrite and getattr(choice, "route", "") == "google":
+            official_rewrite, rewrite_llm = False, choice.client
 
         async def collect_rewrite() -> None:
             async for event in stream:
@@ -1411,7 +1406,7 @@ class BasicMemoryAgent(AgentInterface):
 
         try:
             counters = getattr(self, "_relay_calls_this_reply", None)
-            if counters is not None and not official_rewrite:
+            if counters is not None and not official_rewrite and not rewrite_llm:
                 counters["rewrite"] += 1
             if official_rewrite:
                 # Keep the bound system, tool schemas and all prior messages.
@@ -1429,7 +1424,7 @@ class BasicMemoryAgent(AgentInterface):
                     **({"cache_ttl": cache_ttl} if cache_ttl is not None else {}),
                 )
             else:
-                stream = self._llm.chat_completion(
+                stream = (rewrite_llm or self._llm).chat_completion(
                     messages,
                     self._library_evidence_prompt(f"{system_prompt}\n\n{instruction}"),
                 )
@@ -1735,7 +1730,9 @@ class BasicMemoryAgent(AgentInterface):
         )
         return localized_text(language, "[gentle]我在听，用户。", "[gentle]I’m listening.", "[gentle]聞いてるよ。")
 
-    async def _build_forced_search_query(self, current_user_text: str) -> str:
+    async def _build_forced_search_query(
+        self, current_user_text: str, llm: Any | None = None
+    ) -> str:
         """Rewrite a spoken request into a concise query, with a local fallback."""
         fallback_query = extract_search_query(current_user_text)
         if not fallback_query:
@@ -1790,7 +1787,9 @@ class BasicMemoryAgent(AgentInterface):
         response_parts: List[str] = []
 
         async def collect_rewrite() -> None:
-            stream = self._llm.chat_completion(rewrite_messages, rewrite_system)
+            stream = (llm or self._llm).chat_completion(
+                rewrite_messages, rewrite_system
+            )
             try:
                 async for event in stream:
                     if isinstance(event, str):
@@ -1827,10 +1826,12 @@ class BasicMemoryAgent(AgentInterface):
         return rewritten_query
 
     async def _run_forced_search(
-        self, current_user_text: str
+        self, current_user_text: str, llm: Any | None = None
     ) -> Optional[Dict[str, str]]:
         """Execute the mandatory search and build the reference message."""
-        search_query = await self._build_forced_search_query(current_user_text)
+        search_query = await self._build_forced_search_query(
+            current_user_text, **({"llm": llm} if llm else {})
+        )
         logger.info("强制搜索触发: query={}", text_log_fields(search_query))
 
         is_error, text_content, _, _ = await self._tool_executor.run_single_tool(
@@ -2634,9 +2635,9 @@ class BasicMemoryAgent(AgentInterface):
                             caller_mode,
                             tool_id,
                             localized_text(
-                                language, "功能类别无效；只能选择 web、audio、singing、library 或 ra3。",
-                                "Invalid capability category. Choose web, audio, singing, library, or ra3.",
-                                "機能の分類が無効です。web、audio、singing、library、ra3 のいずれかを選んでください。",
+                                language, "功能类别无效；只能选择 web、library 或 ra3。",
+                                "Invalid capability category. Choose web, library, or ra3.",
+                                "機能の分類が無効です。web、library、ra3 のいずれかを選んでください。",
                             ),
                             True,
                         )
@@ -3351,8 +3352,10 @@ class BasicMemoryAgent(AgentInterface):
         internal_memory_tool: Any | None = None,
         recent_diary_tool: Any | None = None,
         active_capabilities: set[str] | None = None,
+        llm: Any | None = None,
     ) -> AsyncIterator[Union[str, Dict[str, Any]]]:
         """Handle OpenAI interaction with tool support."""
+        active_llm = llm or self._llm
         messages = initial_messages.copy()
         current_turn_text = ""
         pending_tool_calls: Union[List[ToolCallObject], List[Dict[str, Any]]] = []
@@ -3508,7 +3511,7 @@ class BasicMemoryAgent(AgentInterface):
                     )
                 if not tools_for_api:
                     tools_for_api = None
-                force_tool = getattr(self._llm, "force_tool_once", None)
+                force_tool = getattr(active_llm, "force_tool_once", None)
                 if (
                     callable(force_tool)
                     and internal_memory_tool is not None
@@ -3526,7 +3529,7 @@ class BasicMemoryAgent(AgentInterface):
             current_system_prompt = self._finalize_request_system_prompt(
                 current_system_prompt
             )
-            stream = self._llm.chat_completion(
+            stream = active_llm.chat_completion(
                 messages, current_system_prompt, tools=tools_for_api
             )
             pending_tool_calls.clear()
@@ -3589,7 +3592,7 @@ class BasicMemoryAgent(AgentInterface):
                             break
                         elif event == "__API_NOT_SUPPORT_TOOLS__":
                             logger.warning(
-                                f"LLM {getattr(self._llm, 'model', '')} has no native tool support. Switching to prompt mode."
+                                f"LLM {getattr(active_llm, 'model', '')} has no native tool support. Switching to prompt mode."
                             )
                             self.prompt_mode_flag = True
                             if self._tool_manager:
@@ -3751,6 +3754,10 @@ class BasicMemoryAgent(AgentInterface):
                     0,
                     MAX_ORDINARY_EXTERNAL_TOOL_CALLS - ordinary_external_tool_calls,
                 )
+                if getattr(active_llm, "keeps_tool_call_extra", False):
+                    carry_thought_signatures(
+                        assistant_message_for_api["tool_calls"], pending_tool_calls
+                    )
                 messages.append(assistant_message_for_api)
                 if current_turn_text:
                     logger.debug(
@@ -3851,6 +3858,113 @@ class BasicMemoryAgent(AgentInterface):
                     self._add_message(fallback_text, "assistant")
                 return
 
+    async def _google_route_turn(
+        self,
+        client: Any,
+        messages: List[Dict[str, Any]],
+        input_data: BatchInput,
+        current_user_text: str,
+        active_capabilities: set[str] | None,
+        internal_memory_tool: Any | None,
+        recent_diary_tool: Any | None,
+        handoff: dict[str, Any],
+    ) -> AsyncIterator[Union[str, Dict[str, Any]]]:
+        """The relay's prompt, history and tools on Google's own client.
+
+        ``self._llm`` is shared with other conversations and stays untouched.
+        When the relay should take over, ``handoff["category"]`` says why.
+        """
+        metadata = input_data.metadata
+        proactive = bool(metadata.get("proactive_speak"))
+        request_messages = self._prepare_relay_history(list(messages), input_data)
+        if (
+            self._tool_executor
+            and self._use_mcpp
+            and should_force_search(current_user_text)
+        ):
+            search_result = await self._run_forced_search(current_user_text, llm=client)
+            if search_result:
+                # The relay reuses it if it has to take over.
+                request_messages.append(search_result)
+                messages.append(search_result)
+                handoff["searched"] = True
+
+        tools = None
+        if not proactive and (
+            (self._use_mcpp and self._tool_manager)
+            or internal_memory_tool
+            or recent_diary_tool
+        ):
+            tools = list(self._formatted_tools_openai)
+            if self._use_mcpp:
+                tools.append(_capability_request_schema("OpenAI"))
+            if internal_memory_tool is not None:
+                tools.append(internal_memory_tool.openai_schema)
+            if recent_diary_tool is not None:
+                tools.append(recent_diary_tool.openai_schema)
+
+        async def simple_reply() -> AsyncIterator[str]:
+            system = self._finalize_request_system_prompt(
+                self._relay_request_system_prompt()
+            )
+
+            async def text_chunks() -> AsyncIterator[str]:
+                async for event in client.chat_completion(request_messages, system):
+                    if isinstance(event, str) and event:
+                        yield event
+
+            reply = ""
+            async for chunk in _strip_message_time_context_stream(
+                self._visible_scene_stream(text_chunks(), metadata)
+            ):
+                if isinstance(chunk, str):
+                    reply += chunk
+            reply = await self._rewrite_repetitive_final_response(
+                reply, request_messages, system
+            )
+            if not reply.strip():
+                reply = self._build_missing_final_reply_message()
+                logger.warning("[Google] 回复没有正文，给出提示语")
+            yield reply
+            self._add_message(reply, "assistant")
+
+        if tools is None:
+            stream = simple_reply()
+        else:
+            stream = _strip_message_time_context_stream(
+                self._visible_scene_stream(
+                    self._openai_tool_interaction_loop(
+                        request_messages,
+                        tools,
+                        internal_memory_tool=internal_memory_tool,
+                        recent_diary_tool=recent_diary_tool,
+                        active_capabilities=active_capabilities,
+                        llm=client,
+                    ),
+                    metadata,
+                )
+            )
+        said_something = False
+        try:
+            async for output in stream:
+                if isinstance(output, str) and output.strip():
+                    said_something = True
+                yield output
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            category = getattr(exc, "category", "provider_error")
+            metadata["_official_route_error"] = category
+            if category == "timeout":
+                # It may still be billed; never pay for a second request.
+                logger.warning("[Google] 等待超时，保持 Google 通道，不切换中转")
+                yield _official_retry_message()
+            elif said_something:
+                yield self._build_missing_final_reply_message()
+            else:
+                logger.warning("[Google] 本轮改走中转站：{}", category)
+                handoff["category"] = category
+
     async def _visible_scene_stream(
         self,
         stream: AsyncIterator[Union[str, Dict[str, Any]]],
@@ -3950,6 +4064,7 @@ class BasicMemoryAgent(AgentInterface):
                     return
 
             messages = self._to_messages(input_data)
+            searched_already = False
             current_user_text = self._to_text_prompt(input_data)
             is_proactive_speak = bool(
                 (input_data.metadata or {}).get("proactive_speak")
@@ -4017,11 +4132,14 @@ class BasicMemoryAgent(AgentInterface):
                     official_tools,
                 )
                 input_data.metadata["_official_route_choice"] = choice
-                input_data.metadata["route"] = choice.route
+                # Google is an official API: replies and QQ status say "official".
+                input_data.metadata["route"] = (
+                    "official" if choice.route == "google" else choice.route
+                )
                 input_data.metadata["route_reason"] = choice.reason
                 input_data.metadata["provider"] = (
                     getattr(choice, "provider", "")
-                    if choice.route == "official"
+                    if choice.route in {"official", "google"}
                     else ""
                 )
                 if choice.route != "official" and choice.reason in {
@@ -4034,6 +4152,44 @@ class BasicMemoryAgent(AgentInterface):
                     input_data.metadata["_official_route_error"] = choice.reason
                     yield _official_retry_message()
                     return
+                if choice.route == "google":
+                    self._record_official_tools = True
+                    handoff: dict[str, Any] = {}
+                    async for output in self._google_route_turn(
+                        choice.client,
+                        messages,
+                        input_data,
+                        current_user_text,
+                        active_capabilities,
+                        internal_memory_tool,
+                        recent_diary_tool,
+                        handoff,
+                    ):
+                        yield output
+                    if "category" not in handoff:
+                        return
+                    # Nothing was said yet: the relay takes over this turn.
+                    input_data.metadata["route"] = "relay"
+                    input_data.metadata["route_reason"] = "official_error"
+                    input_data.metadata["provider"] = ""
+                    self._replaying_official_tools = True
+                    self._record_official_tools = False
+                    self.prompt_mode_flag = False
+                    for memory_tool in (internal_memory_tool, recent_diary_tool):
+                        result = getattr(memory_tool, "_result", None)
+                        content = getattr(result, "content", "")
+                        if getattr(memory_tool, "called", False) and content:
+                            messages.append(
+                                {
+                                    "role": "user",
+                                    "content": (
+                                        "[系统提示：以下是本轮切换前已取回的记忆工具结果，请依据证据续接。]\n"
+                                        + content
+                                    ),
+                                }
+                            )
+                    messages.extend(self._official_receipt_messages())
+                    searched_already = handoff.get("searched", False)
                 if choice.route == "official":
                     self._record_official_tools = True
                     required_tool_names = set()
@@ -4200,7 +4356,7 @@ class BasicMemoryAgent(AgentInterface):
 
             # “是否必须联网”与“拿什么词搜索”分开处理：
             # 关键词规则只负责强制触发，查询改写器负责提炼搜索主题。
-            if self._tool_executor and self._use_mcpp:
+            if self._tool_executor and self._use_mcpp and not searched_already:
                 if should_force_search(current_user_text) and not any(
                     receipt["name"] == "search"
                     for receipt in getattr(

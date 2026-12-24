@@ -44,6 +44,7 @@ from .usage_today import get_usage_meter, localize_usage_snapshot
 from .settings_api import SettingsAPI, log_settings_refusal
 from .watch_together import hooks as watch_hooks
 from .watch_together import runtime as watch_runtime
+from .timed_reminder import runtime as reminder_runtime
 from .client_files_api import ClientFilesAPI, MESSAGE_TYPES as CLIENT_FILES_MESSAGES
 
 
@@ -192,6 +193,9 @@ class WebSocketHandler:
 
             # MON-98: watching PotPlayer together; it only logs when it cannot start.
             await watch_runtime.start_for_connection(
+                self, websocket, client_uid, session_service_context
+            )
+            await reminder_runtime.start_for_connection(
                 self, websocket, client_uid, session_service_context
             )
 
@@ -583,6 +587,7 @@ class WebSocketHandler:
     ) -> None:
         """MON-98: the user pressed F8 and started talking; a watch line waits."""
         watch_hooks.manual_audio_start(client_uid)
+        reminder_runtime.recording(client_uid, True)
 
     async def _handle_watch_together_menu(
         self, websocket: WebSocket, client_uid: str, data: WSMessage
@@ -635,6 +640,7 @@ class WebSocketHandler:
         self.ra3_teaching.discard(client_uid)
         # Before the context closes: the watch record still needs the agent.
         await watch_runtime.stop_for_connection(client_uid)
+        await reminder_runtime.stop_for_connection(client_uid)
         group = self.chat_group_manager.get_client_group(client_uid)
         if group:
             await handle_group_interrupt(
@@ -676,6 +682,7 @@ class WebSocketHandler:
         """Clean up failed connection data"""
         self.ra3_teaching.discard(client_uid)
         await watch_runtime.stop_for_connection(client_uid)
+        await reminder_runtime.stop_for_connection(client_uid)
         context = self.client_contexts.pop(client_uid, None)
         self.client_connections.pop(client_uid, None)
         self.received_data_buffers.pop(client_uid, None)
@@ -878,6 +885,7 @@ class WebSocketHandler:
         """Transcribe one manual F8 segment without starting an LLM turn."""
         # MON-98: the user finished talking; a waiting watch line may go after her reply.
         watch_hooks.manual_audio_end(client_uid)
+        reminder_runtime.recording(client_uid, False)
         segment_id = data.get("segment_id")
         if not segment_id:
             return
