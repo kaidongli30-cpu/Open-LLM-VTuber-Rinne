@@ -28,6 +28,19 @@ from .file_library import (
 from .video_media import VideoMediaError, prepare_ordinary_video, probe_video
 
 
+def _file_inside(root: str, relative_path: str) -> str | None:
+    """Return the file's full path, or None when it is missing or outside root.
+
+    The check is on the path text alone, so an address that points elsewhere
+    (``..``, a drive, a network share) is refused before the disk is touched.
+    """
+    base = os.path.abspath(root)
+    full_path = os.path.abspath(os.path.join(base, relative_path))
+    if not full_path.startswith(base + os.sep):
+        return None
+    return full_path if os.path.isfile(full_path) else None
+
+
 def _load_live2d_models_from_model_dict() -> list[dict]:
     """Load Live2D model metadata from model_dict.json when available."""
     model_dict_path = "model_dict.json"
@@ -374,13 +387,12 @@ def init_webtool_routes(default_context_cache: ServiceContext) -> APIRouter:
         """
         # 文件名中的 undefined.model3.json 需要映射为 rinne.model3.json
         actual_path = file_path.replace("undefined.model3.json", "rinne.model3.json")
-        full_path = os.path.join("live2d-models", "rinne", actual_path)
-
-        if os.path.isfile(full_path):
+        full_path = _file_inside(os.path.join("live2d-models", "rinne"), actual_path)
+        if full_path is not None:
             logger.debug(f"[Mobile Live2D] {file_path} -> {full_path}")
             return FileResponse(full_path)
 
-        logger.warning(f"[Mobile Live2D] 文件未找到: {full_path} (原始请求: {file_path})")
+        logger.warning(f"[Mobile Live2D] 文件未找到: {file_path}")
         return Response(status_code=404)
 
     @router.get("/models/{file_path:path}")
@@ -388,11 +400,11 @@ def init_webtool_routes(default_context_cache: ServiceContext) -> APIRouter:
         """
         处理手机端将 /live2d-models/ 错误请求为 /models/ 的情况
         """
-        full_path = os.path.join("live2d-models", file_path)
-        if os.path.isfile(full_path):
+        full_path = _file_inside("live2d-models", file_path)
+        if full_path is not None:
             logger.debug(f"[Mobile Live2D /models] {file_path} -> {full_path}")
             return FileResponse(full_path)
-        logger.warning(f"[Mobile Live2D /models] 文件未找到: {full_path}")
+        logger.warning(f"[Mobile Live2D /models] 文件未找到: {file_path}")
         return Response(status_code=404)
 
     @router.get("/live2d-models/info")
