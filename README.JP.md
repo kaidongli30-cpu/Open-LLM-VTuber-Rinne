@@ -1,4 +1,8 @@
-<p align="center"><a href="README.md">中文</a> | <a href="README_en.md">English</a> | <b>日本語</b></p>
+<p align="center">
+  <a href="README.md"><img src="https://img.shields.io/badge/%E4%B8%AD%E6%96%87-c2607a?style=for-the-badge" alt="中文" height="32"></a>
+  <a href="README_en.md"><img src="https://img.shields.io/badge/English-c2607a?style=for-the-badge" alt="English" height="32"></a>
+  <a href="README.JP.md"><img src="https://img.shields.io/badge/%E6%97%A5%E6%9C%AC%E8%AA%9E-9a9a9a?style=for-the-badge" alt="日本語" height="32"></a>
+</p>
 
 <p align="center">
   <img src="docs/images/readme/banner-ja.png" alt="Rinne's Eden：あなたのことを覚えているデスクトップマスコット" width="100%">

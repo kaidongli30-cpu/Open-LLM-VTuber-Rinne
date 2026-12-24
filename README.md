@@ -1,4 +1,18 @@
-<p align="center"><b>中文</b> | <a href="README_en.md">English</a> | <a href="README.JP.md">日本語</a></p>
+<p align="center">
+  <a href="README.md"><img src="https://img.shields.io/badge/%E4%B8%AD%E6%96%87-9a9a9a?style=for-the-badge" alt="中文" height="32"></a>
+  <a href="README_en.md"><img src="https://img.shields.io/badge/English-c2607a?style=for-the-badge" alt="English" height="32"></a>
+  <a href="README.JP.md"><img src="https://img.shields.io/badge/%E6%97%A5%E6%9C%AC%E8%AA%9E-c2607a?style=for-the-badge" alt="日本語" height="32"></a>
+</p>
+
+<p align="center">
+  <b>Rinne's Eden</b> is a free, open-source desktop companion for Windows. She chats with you, talks out loud, and remembers your days together.<br>
+  <a href="README_en.md"><b>Read this page in English →</b></a>
+</p>
+
+<p align="center">
+  <b>Rinne's Eden</b> は、無料・オープンソースの Windows 用デスクトップマスコットです。凜祢があなたとおしゃべりし、声に出して話し、一緒に過ごした日々を覚えていきます。<br>
+  <a href="README.JP.md"><b>このページを日本語で読む →</b></a>
+</p>
 
 <p align="center">
   <img src="docs/images/readme/banner.png" alt="凛祢桌宠 Rinne's Eden：一个会记住你的桌宠" width="100%">
