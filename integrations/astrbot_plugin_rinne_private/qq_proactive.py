@@ -180,10 +180,12 @@ async def deliver_events(events, on_first_sent, *, bot, sender_id, store,
 
 class QQProactiveScheduler:
     def __init__(self, *, store, controller, bridge, sender_id, visibility, send,
-                 clock=time.time, randint=random.randint, sleep=asyncio.sleep, online=None):
+                 clock=time.time, randint=random.randint, sleep=asyncio.sleep, online=None,
+                 reminders=False):
         self.store, self.controller, self.bridge = store, controller, bridge
         # Optional "is QQ logged in?" check (sync or async); None means no check.
         self.online = online
+        self.reminders = reminders  # agreed times (MON-338)
         self.sender_id, self.visibility, self.send = str(sender_id or "").strip(), visibility, send
         self.clock, self.randint, self.sleep = clock, randint, sleep
         self.path = Path(store.root) / "runtime/qq_proactive_state.json"
@@ -341,10 +343,87 @@ class QQProactiveScheduler:
         async with self._tick_lock:
             await self._tick()
 
+    def _reminder_blocked(self, own_lock=False):
+        """An agreed time also counts at night, and whatever today's tally is."""
+        controls = self.controller.proactive_blockers(self.sender_id)
+        return bool(not self.sender_id or self.state.desktop_visible or self.receiving
+                    or controls.get("typing") or controls.get("pending")
+                    or (controls.get("busy") and not own_lock))
+
+    async def _remind(self):
+        """Say what the two of them agreed on, when the pet is not there to say it."""
+        if self._reminder_blocked() or await self._qq_offline():
+            return
+        revision = self.state.revision
+        draft_id, commit_started, sent = None, False, False
+        result, why, usage = "error", "draft_failed", {}
+        try:
+            try:
+                draft = await self.bridge.proactive_draft(self.sender_id, kind="reminder")
+            except Exception as exc:
+                usage = clean_usage(getattr(exc, "usage", None))
+                if getattr(exc, "status", None) in (409, 422):
+                    result = ""  # Busy, or a backend without reminders: ask again later.
+                    return
+                raise
+            usage = clean_usage(draft.get("usage"))
+            if draft.get("status") == "skip":
+                result, why = ("skip", "model_skip") if usage["tokens"] else ("", "")
+                return
+            draft_id = draft["draft_id"]
+            events = validate_events(draft.get("events"))
+            offline = await self._qq_offline()
+            self._desktop(self.clock())
+            lock = self.controller.sender_lock(self.sender_id)
+            if (offline or lock.locked() or self._reminder_blocked()
+                    or self.state.revision != revision):
+                result, why = "discarded", "not_now"
+                return
+            async with lock:
+                if self._reminder_blocked(own_lock=True) or self.state.revision != revision:
+                    result, why = "discarded", "not_now"
+                    return
+                commit_started, why = True, "commit_failed"
+                await self.bridge.proactive_commit(self.sender_id, draft_id)
+
+                def first_sent():
+                    nonlocal sent
+                    sent = True
+                    self._activity(self.clock())
+                    self._save()
+
+                why = "send_failed"
+                try:
+                    await self.send(events, first_sent)
+                except BaseException:
+                    if not sent:
+                        await self._retract(draft_id)
+                    raise
+                result, why = "sent", ""
+        except asyncio.CancelledError:
+            why = "cancelled"
+            raise
+        except Exception as exc:
+            self.store.log("proactive_error", {"kind": "reminder", "reason": why,
+                                             "error_type": type(exc).__name__})
+        finally:
+            if draft_id and not commit_started:
+                await self._discard(draft_id)
+            if result:
+                self.state.tokens += usage.get("tokens", 0)
+                self.state.estimated_cny += usage.get("estimated_cny", 0.0)
+                self._save()
+                self.store.log("proactive_attempt", {"kind": "reminder", "result": result,
+                                                    "reason": why, **usage, "sticker": ""})
+
     async def _tick(self):
         now = self.clock()
         roll_day(self.state, now)
         self._desktop(now)
+        if self.reminders:
+            await self._remind()
+        now = self.clock()
+        roll_day(self.state, now)
         reason = self._blocked(now)
         if not self.sender_id:
             reason = "no_recipient"

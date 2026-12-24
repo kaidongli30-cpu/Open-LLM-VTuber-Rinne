@@ -141,9 +141,12 @@ character_config:
         scene_card_enabled: True
         # Write the card at end or start of the reply.
         scene_card_position: start
+        # Remember times agreed on in chat and let her speak first when they arrive.
+        # Works only while the reply language is Chinese.
+        timed_reminder_enabled: False
         official_route:
           enabled: false # true turns it on; false sends everything to llm_provider below
-          route: anthropic # startup default: anthropic / openai / apinebula (apinebula means llm_provider below); the latest change between this file and chat commands wins
+          route: anthropic # startup default: anthropic / openai / google / apinebula (apinebula means llm_provider below); the latest change between this file and chat commands wins
           chat_check_mode: explicit_only # one Sonnet explicit-risk check per turn; a failed check affects that turn only
           model: claude-opus-4-6 # Anthropic chat model; must be in the code price table
           thinking: true # whether to enable thinking
@@ -182,7 +185,7 @@ character_config:
         # Use MCP (Model Context Protocol) Plus to let the LLM have the ability to use tools
         # 'Plus' means that it has the ability to call tools by using OpenAI API.
         use_mcpp: True
-        mcp_enabled_servers: ["deepseek-search", "audio-player", "sing-server", "rinne-library"] # Enabled MCP servers
+        mcp_enabled_servers: ["deepseek-search", "rinne-library"] # Enabled MCP servers
         usage_today: # Daily spending reminder lines; null turns one off. Reminder only: never blocks or switches routes.
           cny_reminder_line: 30 # CNY daily reminder line
           usd_reminder_line: 4 # USD daily reminder line (official route)
@@ -295,9 +298,13 @@ character_config:
         temperature: 1.0 # value between 0 to 2
         max_concurrent_requests: 1 # set to 1 if your backend only allows one request at a time
 
+      # Also the Google chat route: fill the key and model, then pick Google in the menu.
       gemini_llm:
         llm_api_key: ''
         model: 'gemini-3.6-flash'
+        # Google chat route only: less thinking is faster and cheaper. minimal, low, medium,
+        # high or xhigh, depending on the model; leave empty for Google's default.
+        reasoning_effort: ''
         temperature: 1.0 # value between 0 to 2
         max_concurrent_requests: 1 # set to 1 if your backend only allows one request at a time
 
