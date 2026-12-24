@@ -187,27 +187,150 @@ See the [desktop guide](#guide) for setup and everyday use. The promo video also
 <a id="guide"></a>
 ## Desktop guide
 
-### Install and set up
+This is the full guide to installing and using the Windows desktop client. Button names are the ones you see when the interface is in English.
 
-- Download `open-llm-vtuber-3.0.6-setup.exe` from [GitHub](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.6) or [ModelScope](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop). GitHub downloads are faster outside China.
-- Choose English when the installer asks for a language. On first launch, choose a folder for Rinne's files, such as `D:\Rinne`. The app downloads about 5 GB on first launch, and the initial setup needs about 20 GB of free space.
-- Open **Settings › Models & keys**. Enter your **DeepSeek key**, use **Test** to check it, and save. Restart Rinne when prompted.
+### Recent updates
 
-### Use Rinne
-
-- Switch between **Window mode** and **Pet mode** from the tray menu.
-- To change clothes, open **Settings › Appearance & outfits** and select **Choose an outfit**.
-- Open **Settings › Memory** for **Personal background**, **Events**, and **Custom instructions**. Use **Photos & files** for photos and files.
-- Under **Models & keys**, you can toggle **Web search**. For video, go to **Advanced**, add a key under **Gemini settings**, and turn on **Video understanding**.
-- If you have a 2.x installation, select **Choose the old folder** during first launch, or open **General › Advanced › Import from an older version** later.
-
-## Release history
-
-| Version | Date | Highlights |
+| Version | Released | Main changes |
 | --- | --- | --- |
-| [3.0.6](CHANGELOG.md#306---2026-12-20) | 2026-12-20 | Adds English and Japanese to the interface and written replies. Diaries and memories follow the reply language, and Rinne always speaks Japanese. Ko-fi joins the English and Japanese support pages. The local-model hint is removed. |
+| [3.0.6](CHANGELOG.md#306---2026-12-20) | 2026-12-20 | Adds English and Japanese to the interface and written replies. Diaries and memories follow the reply language, and Rinne always speaks Japanese. Ko-fi joins the English and Japanese support pages. The local-model hint is removed from Settings. |
+| [3.0.5](CHANGELOG.md#305---2026-12-16) | 2026-12-16 | Fixes speech recognition not starting after a first install, the key field not accepting input after a reinstall, and garbled unpacking errors. Errors during installation and startup now explain themselves in plain words. |
+| [3.0.4](CHANGELOG.md#304---2026-12-13) | 2026-12-13 | Adds "Support the developer" to Settings and to the pet's right-click menu. Shows a notice when Windows Smart App Control is on. |
+| [3.0.3](CHANGELOG.md#303---2026-12-12) | 2026-12-12 | Asks again during an update whether to import old data, and lets you start an import from the Memory page. The desktop shortcut and the installed-apps list both show Rinne's Eden. |
+| [3.0.2](CHANGELOG.md#302---2026-12-11) | 2026-12-11 | Pre-release. Brings over chats, diaries, memories, the album and settings from 2.x. With no key set, the app stops sending requests and Settings explains what is unavailable. Downloads no longer give up on slow connections. Chat with a local Ollama model starts again. |
+| [3.0.1](CHANGELOG.md#301---2026-12-11) | 2026-12-11 | Pre-release. Fixes the key field on first launch, which couldn't be typed or pasted into. Only the client changed; the backend and runtime files stayed the same. |
+| [3.0.0](CHANGELOG.md#300---2026-12-10) | 2026-12-10 | Pre-release. Git, uv, Ollama and 7-Zip are no longer needed: run the installer and the first launch prepares everything. One DeepSeek key covers chat, web search and memory. New memory system, settings window and automatic updates. |
+| [2.2.0](CHANGELOG.md#220---2026-11-01) | 2026-11-01 | Adds 67 game scene backgrounds for Live Mode and official Anthropic and OpenAI routes (off by default). Fewer model calls per turn, and shorter replies on QQ. The client interface is the same as the previous version. |
+| [2.1.3](CHANGELOG.md#213---2026-10-26) | 2026-10-26 | Fixes same-day memory after starting a new chat, repeated questions, time markers showing up in replies, and the handling of interrupted videos. The client interface is the same as the previous version. |
+| [2.1.2](CHANGELOG.md#212---2026-10-20) | 2026-10-20 | Improves how she dates past events, library search and reading feedback, repeated replies and interruptions. Corrects the version number shown in the client. |
+| [2.1.1](CHANGELOG.md#211---2026-09-30) | 2026-09-30 | Fixes failed upgrades from older versions and a flood of mistaken selection boxes. Improves how settings are kept, update downloads, weekly and monthly summaries, and long-term memory. |
 
-[Full changelog](CHANGELOG.md) · [Download 3.0.6 (GitHub)](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.6) · [Download 3.0.6 (ModelScope)](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop)
+[Full changelog (in Chinese)](CHANGELOG.md) · [Download 3.0.6 (GitHub)](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.6) · [Download 3.0.6 (ModelScope)](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop) · [Coming from 2.x? Start here](#upgrade)
+
+<a id="requirements"></a>
+### System requirements
+
+| | Minimum | Recommended |
+|---|---|---|
+| System | Windows 10/11, 64-bit | Same |
+| Disk | 20 GB free | 30 GB free |
+| Memory | 16 GB | 32 GB |
+| Graphics card | Not needed | NVIDIA with 4 GB or more (with the GPU voice setup, she speaks about 3 times faster) |
+| Network | About 5 GB to download on first launch; chat needs a connection to DeepSeek | Same |
+
+There is no strict processor requirement. The faster it is, the shorter the wait before she starts talking.
+
+<a id="prepare"></a>
+### 1. Download and install
+
+The 3.0.6 installer is for 64-bit Windows 10/11 only and is about 0.4 GB. Both download pages have the same file. GitHub is usually faster outside China, and ModelScope inside China.
+
+- GitHub: <https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.0.6>
+- ModelScope: <https://www.modelscope.cn/models/MoneShizuka/rinne-desktop>
+
+On either page, download `open-llm-vtuber-3.0.6-setup.exe`.
+
+Double-click it to install, and choose English when it asks for a language. You don't need to install anything else first. The installer isn't code-signed, so Windows may show "Windows protected your PC": click "More info", then "Run anyway".
+
+<a id="daily-start"></a>
+### 2. First launch
+
+On first launch, the app asks where to put Rinne's files. The shorter the path the better, with **a limit of 63 characters**. A folder at the root of a drive works best, such as `D:\Rinne`. Avoid Desktop, Downloads, Documents and any folder synced to the cloud. Once you choose, the app downloads and checks the files it needs:
+
+- First, about 3.5 GB: the Python environment, Rinne's voice, speech recognition, the search tool and the default summer uniform.
+- Then, in the background, about 1.6 GB: the memory retrieval models and 4 more outfits.
+- When everything is installed, the folder takes up about 13 GB, plus some temporary space while downloading, so keep at least 20 GB free. If you pick the root of a drive or a folder that already has other files in it, the app creates a `RinneEden` folder inside.
+
+Files come from ModelScope first. If that is slow or unavailable, the app switches to other sources (GitHub and others) by itself. If a download is cut off, open the app again and it picks up where it stopped. When the download is done, the app tells you that only the DeepSeek key is missing.
+
+<a id="keys"></a>
+### 3. Add your DeepSeek key
+
+Open **Settings › Models & keys** and enter your own key under **DeepSeek key**. You can press **Test** to check it, then press **Save**. If you don't have a key, sign up and create one at <https://platform.deepseek.com/api_keys> (you need to add a little credit first).
+
+This one key covers chat, translation, memory work and web search, and DeepSeek charges by usage. Background work such as diaries and memory usually costs well under 1 CNY a day; chat is extra and depends on how much you talk. Settings shows what you have spent today and lets you set a daily reminder line. When you reach the line she reminds you, and chat keeps working.
+
+After saving, restart Rinne when prompted. The key takes effect after the restart.
+
+### 4. What she can do
+
+The defaults and locations below come from the 3.0.6 settings window and `conf.yaml`.
+
+- **Chat**: DeepSeek by default, with its thinking mode off, so replies are quick and cheap.
+- **Talking and voice**: click the microphone in the input bar and speak, or press F8 to start and F8 again to send. Speech recognition and Rinne's voice both run on your own computer and are downloaded on first launch.
+- **Pet and window**: switch between **Pet mode** and **Window mode** from the tray menu. Window mode has a game-style dialogue box and 67 game scene backgrounds, and you can use your own pictures too.
+- **Outfits**: **Settings › Appearance & outfits** has 9 outfits, 5 from the game and 4 made by the author (pajamas, coat, sailor uniform and swimsuit). She changes once she has finished speaking.
+- **Web search**: she searches the web when she needs to, through DeepSeek's search API (same key, a small charge per search). The **Web search** switch is in **Settings › Models & keys** and is on by default.
+- **Diary and memory**: each time you start the app, she first drafts a diary for the day before. It enters her memory only after you confirm or edit it in the startup window. She then updates **Personal background** and sorts **Events** every day, and writes weekly and monthly summaries in the background once diaries are confirmed. While chatting, she looks up older events when needed. You can read and edit all of this in **Settings › Memory**, and it all uses the same DeepSeek key.
+- **Photos and files**: **Settings › Photos & files** manages the photos, videos and files she has received or saved. She can look through them when she needs to.
+- **Custom instructions**: in **Settings › Memory › Custom instructions**, write rules you want her to always follow. She may not follow them every time.
+- **Today's spending**: the client shows how much you have spent today, and you can set a daily reminder line.
+- **Pictures, screen, videos and watching together**: the input bar has camera and screen-sharing buttons. Watching videos and **Watch together** need your own Gemini key, and Watch together also needs PotPlayer.
+- **QQ chat**: optional. Connect an official QQ bot, or a spare personal account through NapCat. See the [QQ guide (in Chinese)](public_docs/QQ_SETUP.md). This isn't part of the installer.
+
+### 5. Advanced settings (optional)
+
+In **Settings › Models & keys › Advanced** you can:
+
+- **Change the chat service**: use a relay (any OpenAI-compatible service; fill in the address, model and key), or the official Anthropic or OpenAI API. The official routes are off by default. Their keys are read only from the Windows user environment variables `RINNE_OFFICIAL_ANTHROPIC_KEY` and `RINNE_OPENAI_API_KEY`. The window only shows whether each key is set, so enter them in Windows.
+- **Let her watch videos**: open **Gemini settings**, fill in the key, address and model, then turn on **Video understanding**.
+- **Choose memory models**: under **Memory models**, the diary, personal background and daily events can each use a different model.
+
+Bocha search is also optional and is used only if you put a Bocha key in `conf.yaml`. It dates from before DeepSeek had a search API. It is now retired, and the feature is simply kept.
+
+Changes to `conf.yaml` take effect after you save the file and restart Rinne. You'll find `conf.yaml` in the `data` folder inside the location you chose.
+
+<a id="voice"></a>
+### 6. Use your graphics card for her voice (optional)
+
+Her voice is synthesized on the CPU by default, which works without a graphics card but is a bit slower. If you have an NVIDIA card with at least 2 GB of free video memory, you can switch to it. Measured on the author's RTX 4060 laptop: a sentence of about 3 seconds takes about 3.8 seconds on the CPU and 1.3 seconds on the graphics card; about 10 seconds of speech takes about 12 seconds on the CPU and 4 seconds on the graphics card. It uses about 1.9 GB more video memory.
+
+In these steps, `D:\Rinne` stands for the location you chose:
+
+1. Close Rinne (choose **Exit** in the tray menu).
+2. Run this line in PowerShell. It downloads about 2.6 GB. If your connection drops partway, run it again:
+
+   ```powershell
+   D:\Rinne\runtime\voice\runtime\python.exe -m pip install --no-deps --timeout 600 torch==2.0.0+cu118 torchvision==0.15.1+cu118 torchaudio==2.0.0+cu118 --index-url https://download.pytorch.org/whl/cu118
+   ```
+
+3. Open `D:\Rinne\runtime\voice\GPT_SoVITS\configs\tts_infer.yaml` in Notepad. Under `custom:` at the very top, change `device: cpu` to `device: cuda` and `is_half: false` to `is_half: true`, then save.
+4. Open Rinne again.
+
+To go back to the CPU, undo the two changes from step 3. If a later update downloads the voice package again, repeat these steps.
+
+### 7. Developer options and troubleshooting
+
+- Turn on **Developer options** in **Settings › General › Advanced** and **Open backend window** appears. It opens a command window that shows the backend's output live. Closing that window doesn't affect Rinne.
+- Logs: backend logs are in `data\logs\` inside the location you chose, client logs are in `data\logs\client\`, and the first-install log is `%APPDATA%\open-llm-vtuber\logs\first-run.log`.
+
+<a id="upgrade"></a>
+### 8. Coming from 2.x
+
+Download and install the new version as in section 1. On first launch, choose **Choose the old folder** and pick your old Rinne folder. Your chats, diaries and memories are brought over. You can also start this later from **Settings › Memory**, or from **Settings › General › Advanced › Import from an older version**.
+
+<a id="faq"></a>
+### 9. FAQ
+
+- **The download is slow or fails**: the app switches sources by itself. If that doesn't help, open it again to continue the download, or try again through a proxy.
+- **My antivirus blocks it**: the installer isn't signed, so some antivirus programs stop it. Compare its SHA-256 with the one in `rinne-update.json` on the ModelScope `rinne-desktop` page, and allow it once they match.
+- **Not enough video memory**: by default her voice runs on the CPU and uses no video memory. If you switched to the graphics card and it runs out, switch back to the CPU.
+- **How do I uninstall it?** Uninstall the app in Windows under "Settings › Apps". The runtime files in the location you chose (about 13 GB) and your chats, diaries and memories stay. If you no longer want the runtime files, delete the `runtime`, `downloads` and `updates` folders there. `data` holds your chats and memories, so think carefully before deleting it.
+- **Where is my data?** In the `data` folder inside the location you chose on first launch.
+- **How do I report a problem?** Open an [issue](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne/issues) and say which version you use, what you did and what you saw.
+
+### 10. Run from source
+
+If you want to change the code yourself:
+
+```text
+git clone --recurse-submodules https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne.git
+cd Open-LLM-VTuber-Rinne
+uv sync
+uv run run_server.py
+```
+
+The desktop client's source code is in the `source` folder of the [frontend repository](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend); its README explains how to develop it. More documents about this project are in `public_docs`. Most of these are in Chinese.
 
 <a id="license"></a>
 ## License and credits
