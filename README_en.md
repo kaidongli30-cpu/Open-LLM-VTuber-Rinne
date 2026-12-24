@@ -16,14 +16,14 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-3.1.0-8c344e" alt="Version 3.1.0">
+  <img src="https://img.shields.io/badge/version-3.1.1-8c344e" alt="Version 3.1.1">
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-c2607a" alt="Windows 10/11">
   <img src="https://img.shields.io/badge/license-MIT-d98ba0" alt="MIT">
   <a href="https://youtu.be/xyvJ_vjGfuU"><img src="https://img.shields.io/badge/YouTube-promo%20video-ff0000?logo=youtube&logoColor=white" alt="Promo video on YouTube"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.1.0"><b>Download (GitHub)</b></a> ·
+  <a href="https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.1.1"><b>Download (GitHub)</b></a> ·
   <a href="https://www.modelscope.cn/models/MoneShizuka/rinne-desktop">Download (ModelScope)</a> ·
   <a href="https://youtu.be/xyvJ_vjGfuU">Promo video</a> ·
   <a href="#quick-start">Quick start</a> ·
@@ -174,7 +174,7 @@ Ways to support Rinne:
 <a id="quick-start"></a>
 ## Quick start
 
-1. Download the installer (about 0.4 GB) from [GitHub](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.1.0) or [ModelScope](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop) and double-click it. GitHub downloads are faster outside China. The installer isn't code-signed, so Windows may show "Windows protected your PC": click "More info", then "Run anyway".
+1. Download the installer (about 0.4 GB) from [GitHub](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.1.1) or [ModelScope](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop) and double-click it. GitHub downloads are faster outside China. The installer isn't code-signed, so Windows may show "Windows protected your PC": click "More info", then "Run anyway".
 2. On first launch, pick a folder for Rinne's files with a short path, such as `D:\Rinne` (63 characters at most), and wait while she downloads what she needs (about 5 GB).
 3. Open **Settings › Models**, fill in **DeepSeek key**, save, and restart when prompted. Then you can talk to her. You can create a key at <https://platform.deepseek.com/api_keys> after a small top-up.
 
@@ -193,6 +193,7 @@ This is the full guide to installing and using the Windows desktop client. Butto
 
 | Version | Released | Main changes |
 | --- | --- | --- |
+| [3.1.1](CHANGELOG.md#311---2026-12-24) | 2026-12-24 | Fixes a security issue. All 3.x users should update soon. |
 | [3.1.0](CHANGELOG.md#310---2026-12-24) | 2026-12-24 | Chat can use the official Google API. Watching together is calmer: Rinne speaks less, talks about the music and remembers characters from earlier episodes. Settings has a new Watch together page, errors are explained in plain words, and the old music and singing tools are gone. |
 | [3.0.6](CHANGELOG.md#306---2026-12-20) | 2026-12-20 | Adds English and Japanese to the interface and written replies. Diaries and memories follow the reply language, and Rinne always speaks Japanese. Ko-fi joins the English and Japanese support pages. The local-model hint is removed from Settings. |
 | [3.0.5](CHANGELOG.md#305---2026-12-16) | 2026-12-16 | Fixes speech recognition not starting after a first install, the key field not accepting input after a reinstall, and garbled unpacking errors. Errors during installation and startup now explain themselves in plain words. |
@@ -206,7 +207,7 @@ This is the full guide to installing and using the Windows desktop client. Butto
 | [2.1.2](CHANGELOG.md#212---2026-10-20) | 2026-10-20 | Improves how she dates past events, library search and reading feedback, repeated replies and interruptions. Corrects the version number shown in the client. |
 | [2.1.1](CHANGELOG.md#211---2026-09-30) | 2026-09-30 | Fixes failed upgrades from older versions and a flood of mistaken selection boxes. Improves how settings are kept, update downloads, weekly and monthly summaries, and long-term memory. |
 
-[Full changelog (in Chinese)](CHANGELOG.md) · [Download 3.1.0 (GitHub)](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.1.0) · [Download 3.1.0 (ModelScope)](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop) · [Coming from 2.x? Start here](#upgrade)
+[Full changelog (in Chinese)](CHANGELOG.md) · [Download 3.1.1 (GitHub)](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.1.1) · [Download 3.1.1 (ModelScope)](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop) · [Coming from 2.x? Start here](#upgrade)
 
 <a id="requirements"></a>
 ### System requirements
@@ -224,12 +225,12 @@ There is no strict processor requirement. The faster it is, the shorter the wait
 <a id="prepare"></a>
 ### 1. Download and install
 
-The 3.1.0 installer is for 64-bit Windows 10/11 only and is about 0.4 GB. Both download pages have the same file. GitHub is usually faster outside China, and ModelScope inside China.
+The 3.1.1 installer is for 64-bit Windows 10/11 only and is about 0.4 GB. Both download pages have the same file. GitHub is usually faster outside China, and ModelScope inside China.
 
-- GitHub: <https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.1.0>
+- GitHub: <https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.1.1>
 - ModelScope: <https://www.modelscope.cn/models/MoneShizuka/rinne-desktop>
 
-On either page, download `open-llm-vtuber-3.1.0-setup.exe`.
+On either page, download `open-llm-vtuber-3.1.1-setup.exe`.
 
 Double-click it to install, and choose English when it asks for a language. You don't need to install anything else first. The installer isn't code-signed, so Windows may show "Windows protected your PC": click "More info", then "Run anyway".
 
@@ -255,7 +256,7 @@ After saving, restart Rinne when prompted. The key takes effect after the restar
 
 ### 4. What she can do
 
-The defaults and locations below come from the 3.1.0 settings window and `conf.yaml`.
+The defaults and locations below come from the 3.1.1 settings window and `conf.yaml`.
 
 - **Chat**: DeepSeek by default, with its thinking mode off, so replies are quick and cheap.
 - **Talking and voice**: click the microphone in the input bar and speak, or press F8 to start and F8 again to send. Speech recognition and Rinne's voice both run on your own computer and are downloaded on first launch.
