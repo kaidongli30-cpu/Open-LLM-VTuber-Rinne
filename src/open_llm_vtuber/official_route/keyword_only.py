@@ -13,9 +13,7 @@ class KeywordOnlyChecker(ContentChecker):
     POLICY_VERSION = "official-local-keyword-policy-v2"
     keyword_only = True
     # Enable the gate's complete wire/schema validation, not model review.
-    # No memory_checks is provided, so clients cannot enter model projection.
     runtime_two_pass = True
-    single_safety_pass = False
     schema_texts = staticmethod(schema_texts)
 
     def __init__(self, keyword_path, record_path, *, match_policy=None):

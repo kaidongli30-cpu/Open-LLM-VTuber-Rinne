@@ -16,9 +16,7 @@ from typing import Any
 
 from .checks_deadline import check_deadline, is_pending, check_scope
 from .clean_view import (
-    BACKGROUND_PENDING,
     OFFICIAL_ASSISTANT_FIRST_PLACEHOLDER,
-    BACKGROUND_PLACEHOLDER,
     background_parts,
     clean_background,
     clean_history,
@@ -291,45 +289,10 @@ class OfficialRouteRuntime:
             # it once in background, then only reuse its A record at send.
             ("wire_protocol", "stream", {}),
         ]
-        approved = getattr(self.checker, "approved_memory", None)
-        if approved is None or not approved.enabled:
-            return backgrounds
-        return [
-            (
-                name,
-                approved.project(
-                    text,
-                    name,
-                    background_parts(
-                        text, **{k: v for k, v in options.items() if k != "recent"}
-                    ),
-                )
-                if name in {"layer2", "recent", "rules"} and text
-                else text,
-                options,
-            )
-            for name, text, options in backgrounds
-        ]
+        return backgrounds
 
     def _key(self, texts, kind, contexts):
         return fingerprint(json.dumps([kind, texts, contexts], ensure_ascii=False))
-
-    def _wire_protocol_entries(self, tools):
-        """Use the native serializer for protocol fields without opening a client."""
-        from ..agent.stateless_llm.claude_official_llm import AsyncLLM
-
-        serializer = AsyncLLM.__new__(AsyncLLM)
-        serializer.model = self.config.get("model", "claude-opus-4-6")
-        serializer.thinking = self.config.get("thinking", True)
-        serializer.effort = self.config.get("effort")
-        serializer.system = None
-        serializer.stable_system_prefix = None
-        serializer._forced_tool_name_once = None
-        wire = serializer.build_wire_request([], "", tools)
-        extra = self.gate._metadata(
-            {k: v for k, v in wire.items() if k not in {"system", "messages", "tools"}}
-        )
-        return [(text, "line", ()) for text in self.checker.schema_texts(extra)]
 
     def _spawn(self, coro):
         # Background retries must not inherit a finished foreground deadline.
@@ -446,11 +409,6 @@ class OfficialRouteRuntime:
             return
         backgrounds = self._backgrounds(agent, metadata)
         for name, text, options in backgrounds:
-            if getattr(self.checker, "single_safety_pass", False) and name not in {
-                "layer2",
-                "recent",
-            }:
-                continue
             if not isinstance(text, str) or not text.strip():
                 continue
             parts = background_parts(text, **options)
@@ -467,7 +425,7 @@ class OfficialRouteRuntime:
         texts = [_turn_text(t) for t in history]
         contexts = [tuple(texts[max(0, i - 3) : i]) for i in range(len(texts))]
         await self._cached_cooldown(history, texts, contexts, now)
-        if tools and not getattr(self.checker, "single_safety_pass", False):
+        if tools:
             self._schedule(
                 list(dict.fromkeys(self.checker.schema_texts(tools))),
                 kind="line",
@@ -485,8 +443,6 @@ class OfficialRouteRuntime:
             raise self._check_budget_error
 
     async def _cached_cooldown(self, history, texts, contexts, now):
-        if getattr(self.checker, "single_safety_pass", False):
-            return
         timestamps = []
         for turn, text, context in zip(history, texts, contexts):
             record = self.checker.cached(text, "turn", context=context)
@@ -502,11 +458,6 @@ class OfficialRouteRuntime:
 
     async def _background_ready(self, agent, metadata, now):
         for name, text, options in self._backgrounds(agent, metadata):
-            if getattr(self.checker, "single_safety_pass", False) and name not in {
-                "layer2",
-                "recent",
-            }:
-                continue
             if not isinstance(text, str) or not text.strip():
                 continue
             values = [
@@ -515,18 +466,6 @@ class OfficialRouteRuntime:
                 if not p["protected"] and p["text"].strip()
             ]
             kind = "memory_" + name if name in {"layer2", "recent"} else "segment"
-            memory = getattr(self.checker, "memory_checks", None)
-            if (
-                name in {"layer2", "recent"}
-                and memory is not None
-                and memory.recovery_blocked
-                and any(
-                    memory.project_unit(t, kind)
-                    in {BACKGROUND_PENDING, BACKGROUND_PLACEHOLDER}
-                    for t in values
-                )
-            ):
-                return False
             missing = [t for t in values if self.checker.cached(t, kind) is None]
             signature = fingerprint(name + "\n" + text)
             key = self._background_versions.get(signature)
@@ -554,14 +493,9 @@ class OfficialRouteRuntime:
         for name, text, options in self._backgrounds(agent, metadata):
             if text:
                 memory_kind = "memory_" + name if name in {"layer2", "recent"} else None
-                if memory_kind and hasattr(self.checker, "memory_checks"):
-                    view = self.checker.memory_checks.clean_view(
-                        text, memory_kind, options
-                    )
-                else:
-                    view = await clean_background(
-                        text, _CachedOnly(self.checker, memory_kind), **options
-                    )
+                view = await clean_background(
+                    text, _CachedOnly(self.checker, memory_kind), **options
+                )
                 cleaned[name] = view.text
                 manifests += view.manifest
             else:
@@ -789,30 +723,6 @@ class OfficialRouteRuntime:
                     for i in official_parts
                 ]
                 entries += [(text, "segment", ()) for text in small]
-                single_safety = getattr(self.checker, "single_safety_pass", False)
-                if single_safety:
-                    # Stable backgrounds, scenes, schemas and this turn share
-                    # one Sonnet request. Memory keeps its independent Opus path.
-                    for name, text, options in self._backgrounds(agent, metadata):
-                        if name in {"layer2", "recent"} or not text:
-                            continue
-                        entries.extend(
-                            (part["text"], "segment", ())
-                            for part in background_parts(text, **options)
-                            if not part["protected"] and part["text"].strip()
-                        )
-                    entries.extend(
-                        (m["content"], "segment", ())
-                        for m in getattr(agent, "_memory", [])
-                        if m.get("role") == "system"
-                        and isinstance(m.get("content"), str)
-                    )
-                    if tools:
-                        entries.extend(
-                            (text, "line", ())
-                            for text in self.checker.schema_texts(tools)
-                        )
-                    entries.extend(self._wire_protocol_entries(tools))
                 entries.append(current_entry)
                 # Keep the newest unchecked items in a single <=16-item request.
                 selected = [
@@ -820,31 +730,20 @@ class OfficialRouteRuntime:
                     for entry in entries
                     if self.checker.cached(entry[0], entry[1], context=entry[2]) is None
                 ]
-                if single_safety:
-                    selected = list(dict.fromkeys(selected))
-                    previous_entries = [
-                        (history_texts[i], "turn", contexts[i]) for i in relay_turns
-                    ]
-                    combined = await asyncio.wait_for(
-                        self.checker.check_segments([*selected, *previous_entries]),
-                        max(0, deadline - monotonic()),
-                    )
-                    results = [combined[: len(selected)], combined[len(selected) :]]
-                else:
-                    selected = selected[-16:]
-                    work = [self.checker.check_segments(selected)]
-                    if relay_turns:
-                        work.append(
-                            self.checker.check_many(
-                                [history_texts[i] for i in relay_turns],
-                                kind="turn",
-                                contexts=[contexts[i] for i in relay_turns],
-                            )
+                selected = selected[-16:]
+                work = [self.checker.check_segments(selected)]
+                if relay_turns:
+                    work.append(
+                        self.checker.check_many(
+                            [history_texts[i] for i in relay_turns],
+                            kind="turn",
+                            contexts=[contexts[i] for i in relay_turns],
                         )
-                    results = await asyncio.wait_for(
-                        asyncio.gather(*work, return_exceptions=True),
-                        max(0, deadline - monotonic()),
                     )
+                results = await asyncio.wait_for(
+                    asyncio.gather(*work, return_exceptions=True),
+                    max(0, deadline - monotonic()),
+                )
                 for result in results:
                     if isinstance(result, BaseException):
                         raise result
@@ -888,8 +787,6 @@ class OfficialRouteRuntime:
                 turn_gate = copy(self.gate)
                 turn_gate._official_thinking = set()
                 turn_gate._tool_specs = {}
-                if single_safety:
-                    turn_gate.cache_only = True
                 client = factory(
                     gate=turn_gate,
                     ledger_path=self.data_dir / "usage.jsonl",
@@ -936,9 +833,7 @@ class OfficialRouteRuntime:
                 )
                 with check_scope(phase="route_gate"):
                     gate = await asyncio.wait_for(
-                        turn_gate.check(payload, cached_only=True)
-                        if single_safety
-                        else turn_gate.check(payload),
+                        turn_gate.check(payload),
                         max(0, deadline - monotonic()),
                     )
                 if not gate.allowed:

@@ -220,18 +220,14 @@ class GuardedOfficialClient(OfficialAsyncLLM):
             raise OfficialRouteFailure("gate_blocked")
         additions = deepcopy(messages[len(self._raw_prefix) :])
         self._set_tool_result_kinds(messages)
-        if self._uses_tool_projection():
-            await self._prepare_tool_additions(additions)
-        else:
-            structures = []
-            for message in additions:
-                if message.get("role") not in ("user", "assistant"):
-                    raise OfficialRouteFailure("gate_blocked")
-                message["content"] = await self._clean_content(
-                    message.get("content", ""), structures=structures
-                )
-            # Legacy/synthetic checkers retain their existing contracts.
-            await self._check_structure(structures)
+        structures = []
+        for message in additions:
+            if message.get("role") not in ("user", "assistant"):
+                raise OfficialRouteFailure("gate_blocked")
+            message["content"] = await self._clean_content(
+                message.get("content", ""), structures=structures
+            )
+        await self._check_structure(structures)
         prepared = [*deepcopy(self._safe_prefix), *additions]
         self._raw_prefix = deepcopy(messages)
         self._safe_prefix = deepcopy(prepared)
@@ -331,127 +327,6 @@ class GuardedOfficialClient(OfficialAsyncLLM):
         for text, record in zip(texts, records):
             self.checker.record_lines(text, record)
 
-    def _uses_tool_projection(self):
-        return getattr(self.checker, "runtime_two_pass", False) and hasattr(
-            self.checker, "memory_checks"
-        )
-
-    def _collect_tool_content(
-        self, owner, field, texts, slots, structures, *, tool_result=False
-    ):
-        """Collect mutable result slots without changing speech or protocol data."""
-        content = owner.get(field, "")
-        if isinstance(content, str):
-            if tool_result:
-                if tool_result == "external":
-                    structures.append(content)
-                else:
-                    texts.append(content)
-                    slots.append((owner, field))
-            return
-        if not isinstance(content, list):
-            raise OfficialRouteFailure("content_blocked")
-        for block in content:
-            if not isinstance(block, dict):
-                raise OfficialRouteFailure("content_blocked")
-            kind = block.get("type")
-            if kind in ("thinking", "redacted_thinking"):
-                # The final gate still requires exact provider-emitted blocks.
-                continue
-            if kind == "tool_result":
-                self._collect_tool_content(
-                    block,
-                    "content",
-                    texts,
-                    slots,
-                    structures,
-                    tool_result="external"
-                    if block.get("tool_use_id")
-                    in getattr(self, "_external_result_ids", set())
-                    else True,
-                )
-                structures.append(self.gate._block_metadata(block, kind))
-            elif kind == "text":
-                if not isinstance(block.get("text", ""), str):
-                    raise OfficialRouteFailure("content_blocked")
-                if tool_result:
-                    if tool_result == "external":
-                        structures.append(block.get("text", ""))
-                    else:
-                        texts.append(block.get("text", ""))
-                        slots.append((block, "text"))
-                structures.append(self.gate._block_metadata(block, kind))
-            elif kind == "tool_use":
-                structures.extend(
-                    value if key.startswith("argument:") else {key: value}
-                    for key, value in self.gate._block_metadata(block, kind).items()
-                )
-            elif kind in {"image", "image_url"}:
-                try:
-                    image = native_image(block)
-                except (ValueError, TypeError):
-                    raise OfficialRouteFailure("content_blocked") from None
-                block.clear()
-                block.update(image)
-            else:
-                raise OfficialRouteFailure("content_blocked")
-
-    async def _prepare_tool_additions(self, additions):
-        texts, slots, structures = [], [], []
-        speech = []
-        if getattr(self.checker, "single_safety_pass", False):
-            # New speech in a tool continuation has not been seen by the
-            # pre-turn pass. Check it once, independently of memory rewriting;
-            # cached lines are reused and the final gate never buys a recheck.
-            for message in additions:
-                content = message.get("content", "")
-                if isinstance(content, str):
-                    speech.append(content)
-                elif isinstance(content, list):
-                    speech.extend(
-                        block.get("text", "")
-                        for block in content
-                        if isinstance(block, dict) and block.get("type") == "text"
-                    )
-        for message in additions:
-            if message.get("role") not in ("user", "assistant"):
-                raise OfficialRouteFailure("gate_blocked")
-            self._collect_tool_content(message, "content", texts, slots, structures)
-            structures.append(
-                {k: v for k, v in message.items() if k not in ("role", "content")}
-            )
-        if getattr(self.checker, "single_safety_pass", False):
-            await self._check_structure(list(dict.fromkeys(speech)))
-        structure_texts = list(
-            dict.fromkeys(text for text in schema_texts(structures) if text.strip())
-        )
-        if getattr(self, "_external_result_ids", set()) and not texts:
-            # External evidence, filenames and tool arguments must remain exact.
-            # They are checked, never rewritten as autobiographical memories.
-            await self._check_structure(structures)
-            return
-        if not texts and not structure_texts:
-            return
-        # One Opus batch covers all new retrieved text AND immutable arguments/
-        # metadata. Only returned text slots may be substituted. The memory
-        # checker records exact safe lines for the final cache-only RequestGate.
-        with check_scope("tool_results"):
-            projected, status = await self.checker.memory_checks.prepare_tool_results(
-                texts, structure_texts=structure_texts
-            )
-        if status != "ready":
-            raise OfficialRouteFailure(
-                "gate_blocked" if status == "blocked" else "check_failed"
-            )
-        if (
-            not isinstance(projected, list)
-            or len(projected) != len(slots)
-            or any(not isinstance(text, str) for text in projected)
-        ):
-            raise OfficialRouteFailure("check_failed")
-        for (owner, field), text in zip(slots, projected):
-            owner[field] = text
-
     async def _clean_content(self, content, *, tool_result=False, structures=None):
         """Clean content blocks and check their metadata in one batch.
 
@@ -530,22 +405,17 @@ class GuardedOfficialClient(OfficialAsyncLLM):
             system if system is not None else (self.system or "")
         )
         clean_messages = deepcopy(messages)
-        if self._uses_tool_projection():
-            await self._prepare_tool_additions(clean_messages)
-        else:
-            for message in clean_messages:
-                if message.get("role") not in ("user", "assistant"):
-                    raise OfficialRouteFailure("content_blocked")
-                message["content"] = await self._clean_content(
-                    message.get("content", "")
-                )
-                await self._check_structure(
-                    {
-                        key: value
-                        for key, value in message.items()
-                        if key not in ("role", "content")
-                    }
-                )
+        for message in clean_messages:
+            if message.get("role") not in ("user", "assistant"):
+                raise OfficialRouteFailure("content_blocked")
+            message["content"] = await self._clean_content(message.get("content", ""))
+            await self._check_structure(
+                {
+                    key: value
+                    for key, value in message.items()
+                    if key not in ("role", "content")
+                }
+            )
         clean_tools = deepcopy(tools)
         if clean_tools:
             digest = fingerprint(
@@ -638,11 +508,6 @@ class GuardedOfficialClient(OfficialAsyncLLM):
                     )
                     result = await self._checking(
                         lambda: self.gate.check(
-                            self.build_wire_request(*prepared, **cache_kwargs),
-                            cached_only=True,
-                        )
-                        if getattr(self.checker, "single_safety_pass", False)
-                        else self.gate.check(
                             self.build_wire_request(*prepared, **cache_kwargs)
                         )
                     )

@@ -51,12 +51,7 @@ def request_keyword_hit(value, checker, *, field_name=False, path=()):
     """
     if isinstance(value, str):
         if field_name:
-            raw = getattr(checker, "first", checker)
-            if getattr(checker, "single_safety_pass", False):
-                # Field names remain protocol data, not conversational prose.
-                folded = value.casefold()
-                return any(word in folded for word in raw.keywords)
-            return raw.keyword_hit(value)
+            return checker.keyword_hit(value)
         return any(checker.keyword_hit(line) for line in normalized_lines(value))
     if isinstance(value, dict):
         if (len(path) == 4 and path[0] == "input" and path[2] in {"content", "output"}
