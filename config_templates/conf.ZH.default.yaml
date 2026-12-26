@@ -133,6 +133,7 @@ character_config:
       reflex_min_gap_seconds: 8 # 即时反应最小间隔
       reflex_min_react: 1 # 即时反应最低等级
       daily_cap_rmb: 30 # 每日费用上限（元）
+      daily_cap_usd: 4 # 谷歌官方 Gemini 每天最多花多少美元，到了就先不看
       brain_timeout_seconds: 80 # 思考超时秒数
     agent_settings:
       basic_memory_agent:

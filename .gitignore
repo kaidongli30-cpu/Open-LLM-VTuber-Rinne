@@ -132,3 +132,6 @@ mcp_servers.json
 # Settings saves create local backups and a write lock.
 /conf_backups/
 /.settings.lock
+
+# Songs recorded on this computer (listen together).
+/Rinne_musics/听过的歌/

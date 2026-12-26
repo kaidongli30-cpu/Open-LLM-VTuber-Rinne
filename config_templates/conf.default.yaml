@@ -130,6 +130,7 @@ character_config:
       reflex_min_gap_seconds: 8 # Minimum reflex gap
       reflex_min_react: 1 # Minimum reflex level
       daily_cap_rmb: 30 # Daily cost cap in CNY
+      daily_cap_usd: 4 # Daily limit for Google's own Gemini, in US dollars
       brain_timeout_seconds: 80 # Brain timeout seconds
     agent_settings:
       basic_memory_agent:
