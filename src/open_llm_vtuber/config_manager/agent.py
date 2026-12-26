@@ -437,11 +437,17 @@ class MediaAnalysisConfig(I18nMixin, BaseModel):
         45.0, ge=5.0, le=45.0, alias="video_segment_seconds"
     )
     max_concurrent_requests: int = Field(1, ge=1, le=8, alias="max_concurrent_requests")
+    # Listening to music together (MON-337) uses the same address, key and model.
+    listen_enabled: bool = Field(False, alias="listen_enabled")
 
     DESCRIPTIONS: ClassVar[Dict[str, Description]] = {
         "enabled": Description(
             en="Enable the video observer",
             zh="启用视频观察模块",
+        ),
+        "listen_enabled": Description(
+            en="Listen to music together; turned on in the settings window",
+            zh="一起听歌（在设置窗口里打开，会先问一次）",
         ),
         "provider": Description(
             en="Native media-observer protocol",
@@ -502,6 +508,7 @@ class WatchTogetherConfig(I18nMixin, BaseModel):
     )
     reflex_min_react: int = Field(1, ge=1, le=3, alias="reflex_min_react")
     daily_cap_rmb: float = Field(30.0, ge=0.0, le=100.0, alias="daily_cap_rmb")
+    daily_cap_usd: float = Field(4.0, ge=0.0, le=100.0, alias="daily_cap_usd")
     brain_timeout_seconds: float = Field(
         80.0, ge=10.0, le=300.0, alias="brain_timeout_seconds"
     )
@@ -565,6 +572,10 @@ class WatchTogetherConfig(I18nMixin, BaseModel):
         "daily_cap_rmb": Description(
             en="Guards only against a program bug; normal watching never reaches it, and it stops silently; a new day starts at 3 a.m.",
             zh="只防程序出错，正常看碰不到；到了悄悄停，不出声；凌晨 3 点算新的一天",
+        ),
+        "daily_cap_usd": Description(
+            en="Daily dollar limit for Google's own Gemini (looking and summaries); the model that talks is not counted; it stops silently",
+            zh="谷歌官方 Gemini（看画面、写概括）每天最多花多少美元；说话用的模型不算在内；到了悄悄停",
         ),
         "brain_timeout_seconds": Description(
             en="Longest wait for one decision", zh="“想一想”最多等多久"

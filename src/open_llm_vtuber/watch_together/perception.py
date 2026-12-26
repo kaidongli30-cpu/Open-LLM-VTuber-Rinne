@@ -40,7 +40,13 @@ from .settings import (
     PERCEPTION_RETRY_MARGIN_SECONDS,
 )
 from .series_cast import carried_cast, same_person
-from .usage import UsageLedger, gemini_rmb, gemini_usage_tokens, gemini_worst_rmb
+from .usage import (
+    GeminiMeter,
+    Price,
+    UsageLedger,
+    gemini_usage_tokens,
+    meter_of,
+)
 
 PROMPT = """你在帮一位陪人看剧的伙伴，按时间记下视频里发生了什么。片段来自《{title}》，约 {dur} 秒，片段开头是全片 {start}。
 已知人物：{cast}
@@ -286,6 +292,12 @@ class GeminiClient:
         self._timeout = min(float(settings.timeout_seconds), attempt_timeout)
         self._client = http_client
         self.last_usage: dict = {}
+
+    @property
+    def meter(self) -> GeminiMeter:
+        """How requests through this client are priced."""
+
+        return GeminiMeter.for_settings(self._settings)
 
     async def generate(
         self,
@@ -533,7 +545,9 @@ class Perceiver:
         self.records: dict[int, dict] = {}
         self.last_request: tuple[int, dict] | None = None
         self.cap_reached = False
+        self.meter = meter_of(gemini)
         self.spent_rmb = 0.0
+        self.spent_usd = 0.0
         self._lock = asyncio.Lock()
         # Characters of the other episodes, read beside everything else: many
         # small files must not hold up playback or her next line.
@@ -653,7 +667,7 @@ class Perceiver:
             return True
 
     def _cap_blocks(self, model: str) -> bool:
-        if self.ledger.would_exceed(gemini_worst_rmb(model), self.now()):
+        if self.meter.over_cap(self.ledger, model, self.now()):
             self.cap_reached = True
             return True
         return False
@@ -733,14 +747,15 @@ class Perceiver:
                     reasons.append(exc.code)
                     used_in, used_out = gemini_usage_tokens(exc.usage)
                     if exc.usage:
-                        rmb, estimated = gemini_rmb(model, used_in, used_out), False
+                        price = self.meter.cost(model, used_in, used_out, self.now())
+                        estimated = False
                     elif exc.maybe_charged:
-                        rmb, estimated = gemini_worst_rmb(model), True
+                        price, estimated = self.meter.worst(model, self.now()), True
                     else:
-                        rmb, estimated = 0.0, False
+                        price, estimated = Price(), False
                     self._charge(
                         model,
-                        rmb,
+                        price,
                         dict(prompt=used_in, output=used_out),
                         None,
                         exc.code,
@@ -749,18 +764,18 @@ class Perceiver:
                     continue
                 prompt_tokens, output_tokens = gemini_usage_tokens(reply.usage)
                 if reply.usage:
-                    rmb, estimated = (
-                        gemini_rmb(model, prompt_tokens, output_tokens),
-                        False,
+                    price = self.meter.cost(
+                        model, prompt_tokens, output_tokens, self.now()
                     )
+                    estimated = False
                 else:
-                    rmb, estimated = gemini_worst_rmb(model), True
+                    price, estimated = self.meter.worst(model, self.now()), True
                 parsed = parse_slice_reply(
                     reply.text, start, duration, language=self.cache.language
                 )
                 self._charge(
                     model,
-                    rmb,
+                    price,
                     dict(prompt=prompt_tokens, output=output_tokens),
                     reply.seconds,
                     "ok" if parsed else "unparsed",
@@ -806,13 +821,15 @@ class Perceiver:
             reason=reason,
         )
 
-    def _charge(self, model, rmb, tokens, seconds, result, *, estimated) -> None:
-        self.spent_rmb += rmb
+    def _charge(self, model, price, tokens, seconds, result, *, estimated) -> None:
+        self.spent_rmb += price.rmb
+        self.spent_usd += price.usd
         self.ledger.record(
             kind="perception",
             model=model,
-            route="relay_gemini",
-            rmb=rmb,
+            route=self.meter.route,
+            rmb=price.rmb,
+            usd=price.usd,
             tokens=tokens,
             seconds=seconds,
             result=result,

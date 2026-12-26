@@ -63,7 +63,7 @@ from .state import (
     read_watching,
     write_json_atomic,
 )
-from .usage import gemini_worst_rmb
+from .usage import GeminiMeter
 
 # Set on the task that says a watch line, so the interrupt path knows it.
 WATCH_TASK_FLAG = "_rinne_watch_delivery"
@@ -279,6 +279,7 @@ class WatchService:
         ledger,
         clock: Clock | None = None,
         language: object = "zh",
+        meter: GeminiMeter | None = None,
     ) -> None:
         self.client_uid = client_uid
         self.settings = settings
@@ -298,6 +299,7 @@ class WatchService:
         self.store_chat = store_chat
         self.summarize = summarize
         self.ledger = ledger
+        self.meter = meter or GeminiMeter()
         self.clock = clock or Clock()
         self.language = language
 
@@ -610,7 +612,7 @@ class WatchService:
         self._schedule_rest(now)
         self._title = snap.title_name
         logger.info("[陪看] 开始一起看")
-        if self._cap_hit(gemini_worst_rmb(self.gemini_model)):
+        if self._cap_hit():
             session.cap_reached = True
         if snap.playing:
             self._on_start(session, now)
@@ -671,9 +673,8 @@ class WatchService:
             if item.summary and session.was_watched(item.start, item.start + size)
         ]
         text = None
-        worst = gemini_worst_rmb(self.gemini_model)
-        over_cap = self.ledger is not None and self.ledger.would_exceed(
-            worst, self.clock.now()
+        over_cap = self.ledger is not None and self.meter.over_cap(
+            self.ledger, self.gemini_model, self.clock.now()
         )
         if (
             summarize
@@ -731,6 +732,9 @@ class WatchService:
             cost=dict(
                 perception_rmb=round(
                     float(getattr(session.perceiver, "spent_rmb", 0.0)), 6
+                ),
+                perception_usd=round(
+                    float(getattr(session.perceiver, "spent_usd", 0.0)), 6
                 ),
                 brain_rmb=round(session.brain_rmb, 6),
                 brain_usd=round(session.brain_usd, 6),
@@ -915,9 +919,9 @@ class WatchService:
 
     # ----- background work: perception and her decisions -----
 
-    def _cap_hit(self, worst_rmb: float) -> bool:
-        if self.ledger is None or not self.ledger.would_exceed(
-            worst_rmb, self.clock.now()
+    def _cap_hit(self) -> bool:
+        if self.ledger is None or not self.meter.over_cap(
+            self.ledger, self.gemini_model, self.clock.now()
         ):
             return False
         self._on_cap()

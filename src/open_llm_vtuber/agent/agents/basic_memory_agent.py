@@ -2173,7 +2173,10 @@ class BasicMemoryAgent(AgentInterface):
 
         # 陪看进行中（MON-98）：“一起看”的记录照“当前窗口”那段，作为用户消息里
         # 单独的几段文字，只进这次请求，不进 _memory。每行一段，方便复用检查记录。
-        watch_context = (input_data.metadata or {}).get("watch_together_context")
+        # 陪听（MON-337）的记录走同一条路。
+        watch_context = (input_data.metadata or {}).get(
+            "watch_together_context"
+        ) or (input_data.metadata or {}).get("listen_together_context")
         if isinstance(watch_context, (list, tuple)):
             for block in watch_context:
                 if isinstance(block, str) and block.strip():

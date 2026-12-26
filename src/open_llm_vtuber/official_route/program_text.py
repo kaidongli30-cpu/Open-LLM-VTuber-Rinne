@@ -21,6 +21,9 @@ PROGRAM_TEXT_VERSION = "official-program-templates-v6"
 
 _NAMES = {
     "REMINDER_TURN_TEXT",
+    "LISTEN_KNOWN_HEADER",
+    "LISTEN_NEW_HEADER",
+    "LISTEN_CHAT_HEADER",
     "QQ_STICKER_RULE",
     "QQ_STICKER_PICK_HEADER",
     "QQ_WAITED_REMINDER",
@@ -173,6 +176,7 @@ def fixed_literals():
         root / "memory/recent_memory_context.py",
         root / "watch_together/prompts.py",
         root / "timed_reminder/prompts.py",
+        root / "listen_together/prompts.py",
         Path(__file__).with_name("clean_view.py"),
     ]
     values = set(_HEADINGS) | _memory_tool_literals(root)
@@ -196,7 +200,7 @@ def fixed_literals():
             if not any(
                 name in _NAMES
                 or (
-                    path == root / "watch_together/prompts.py"
+                    path.name == "prompts.py"
                     and name.endswith(("_EN", "_JA"))
                     and name[:-3] in _NAMES
                 )

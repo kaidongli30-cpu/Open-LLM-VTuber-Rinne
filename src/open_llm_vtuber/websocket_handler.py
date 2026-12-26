@@ -44,6 +44,7 @@ from .usage_today import get_usage_meter, localize_usage_snapshot
 from .settings_api import SettingsAPI, log_settings_refusal
 from .watch_together import hooks as watch_hooks
 from .watch_together import runtime as watch_runtime
+from .listen_together import runtime as listen_runtime
 from .timed_reminder import runtime as reminder_runtime
 from .client_files_api import ClientFilesAPI, MESSAGE_TYPES as CLIENT_FILES_MESSAGES
 
@@ -65,7 +66,7 @@ class MessageType(Enum):
     RA3_TEACHING = ["ra3-teaching-state", "ra3-teaching-input"]
     USAGE = ["fetch-usage-today", "usage-reminder-seen"]
     SETTINGS = ["settings-read", "settings-test-key", "settings-save"]
-    WATCH_TOGETHER = ["manual-audio-start", "watch-together-read", "watch-together-set"]
+    WATCH_TOGETHER = ["manual-audio-start", "watch-together-read", "watch-together-set", "listen-together-set"]
 
 
 class WSMessage(TypedDict, total=False):
@@ -157,6 +158,7 @@ class WebSocketHandler:
             "manual-audio-start": self._handle_manual_audio_start,
             "watch-together-read": self._handle_watch_together_menu,
             "watch-together-set": self._handle_watch_together_menu,
+            "listen-together-set": self._handle_listen_together_menu,
         }
 
     async def handle_new_connection(
@@ -193,6 +195,9 @@ class WebSocketHandler:
 
             # MON-98: watching PotPlayer together; it only logs when it cannot start.
             await watch_runtime.start_for_connection(
+                self, websocket, client_uid, session_service_context
+            )
+            await listen_runtime.start_for_connection(
                 self, websocket, client_uid, session_service_context
             )
             await reminder_runtime.start_for_connection(
@@ -596,6 +601,13 @@ class WebSocketHandler:
         context = self.client_contexts.get(client_uid, self.default_context_cache)
         await watch_runtime.menu_message(websocket, client_uid, context, data)
 
+    async def _handle_listen_together_menu(
+        self, websocket: WebSocket, client_uid: str, data: WSMessage
+    ) -> None:
+        """MON-337: the pet's right-click “陪听” item sets its tick."""
+        context = self.client_contexts.get(client_uid, self.default_context_cache)
+        listen_runtime.menu_message(websocket, client_uid, context, data)
+
     async def _handle_settings(self, websocket, client_uid, data):
         try:
             context = self.client_contexts.get(client_uid, self.default_context_cache)
@@ -640,6 +652,7 @@ class WebSocketHandler:
         self.ra3_teaching.discard(client_uid)
         # Before the context closes: the watch record still needs the agent.
         await watch_runtime.stop_for_connection(client_uid)
+        await listen_runtime.stop_for_connection(client_uid)
         await reminder_runtime.stop_for_connection(client_uid)
         group = self.chat_group_manager.get_client_group(client_uid)
         if group:
@@ -682,6 +695,7 @@ class WebSocketHandler:
         """Clean up failed connection data"""
         self.ra3_teaching.discard(client_uid)
         await watch_runtime.stop_for_connection(client_uid)
+        await listen_runtime.stop_for_connection(client_uid)
         await reminder_runtime.stop_for_connection(client_uid)
         context = self.client_contexts.pop(client_uid, None)
         self.client_connections.pop(client_uid, None)

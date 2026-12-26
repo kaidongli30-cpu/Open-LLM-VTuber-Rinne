@@ -39,10 +39,12 @@ def summarizer(gemini, model: str, ledger, *, language: object = "zh"):
 
     from .perception import GeminiError
     from .prompts import summary_prompt
-    from .usage import gemini_rmb, gemini_usage_tokens, gemini_worst_rmb
+    from .usage import Price, gemini_usage_tokens, meter_of
+
+    meter = meter_of(gemini)
 
     async def summarize(summaries: list[str]) -> str | None:
-        if not summaries or ledger.would_exceed(gemini_worst_rmb(model)):
+        if not summaries or meter.over_cap(ledger, model):
             return None
         text = summary_prompt(language) + "\n" + "\n".join(summaries)
         started = time.perf_counter()
@@ -53,16 +55,17 @@ def summarizer(gemini, model: str, ledger, *, language: object = "zh"):
         except GeminiError as exc:
             used_in, used_out = gemini_usage_tokens(exc.usage)
             if exc.usage:
-                rmb, estimated = gemini_rmb(model, used_in, used_out), False
+                price, estimated = meter.cost(model, used_in, used_out), False
             elif exc.maybe_charged:
-                rmb, estimated = gemini_worst_rmb(model), True
+                price, estimated = meter.worst(model), True
             else:
-                rmb, estimated = 0.0, False
+                price, estimated = Price(), False
             ledger.record(
                 kind="summary",
                 model=model,
-                route="relay_gemini",
-                rmb=rmb,
+                route=meter.route,
+                rmb=price.rmb,
+                usd=price.usd,
                 tokens=dict(prompt=used_in, output=used_out),
                 seconds=time.perf_counter() - started,
                 result=exc.code,
@@ -71,14 +74,15 @@ def summarizer(gemini, model: str, ledger, *, language: object = "zh"):
             return None
         used_in, used_out = gemini_usage_tokens(reply.usage)
         if reply.usage:
-            rmb, estimated = gemini_rmb(model, used_in, used_out), False
+            price, estimated = meter.cost(model, used_in, used_out), False
         else:
-            rmb, estimated = gemini_worst_rmb(model), True
+            price, estimated = meter.worst(model), True
         ledger.record(
             kind="summary",
             model=model,
-            route="relay_gemini",
-            rmb=rmb,
+            route=meter.route,
+            rmb=price.rmb,
+            usd=price.usd,
             tokens=dict(prompt=used_in, output=used_out),
             seconds=reply.seconds,
             result="ok" if reply.text.strip() else "empty",
@@ -135,7 +139,7 @@ def build_service(handler, websocket, client_uid: str, context, settings, projec
     from .potplayer import PotPlayerClient
     from .service import WatchService
     from .speaker import LineSpeaker
-    from .usage import UsageLedger
+    from .usage import UsageLedger, meter_of
 
     character = context.character_config
     language = getattr(character, "reply_language", "zh")
@@ -145,7 +149,11 @@ def build_service(handler, websocket, client_uid: str, context, settings, projec
     if not absolute_root.is_absolute():
         absolute_root = project_root / absolute_root
     watch_dir = watch_root(absolute_root)
-    ledger = UsageLedger(watch_dir / "usage.jsonl", settings.daily_cap_rmb)
+    ledger = UsageLedger(
+        watch_dir / "usage.jsonl",
+        settings.daily_cap_rmb,
+        daily_cap_usd=settings.daily_cap_usd,
+    )
     media = watch_gemini_settings(character)
     gemini = GeminiClient(media)
     make_perceiver = perceiver_factory(
@@ -211,6 +219,7 @@ def build_service(handler, websocket, client_uid: str, context, settings, projec
         ),
         ledger=ledger,
         language=language,
+        meter=meter_of(gemini),
     )
 
 
@@ -362,6 +371,9 @@ async def menu_message(websocket, client_uid: str, context, message: dict) -> No
     except Exception as exc:  # noqa: BLE001
         logger.info("[陪看] 右键“陪看”这次没办成：{}", type(exc).__name__)
         reply = {"type": "watch-together-error"}
+    listener = hooks.listening_service(client_uid)
+    if listener is not None and reply["type"] == "watch-together-state":
+        reply["listening"] = listener.ticked()  # “陪听” sits beside “陪看” (MON-337).
     await _send_menu_reply(websocket, reply)
 
 

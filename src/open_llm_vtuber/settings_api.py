@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import contextmanager
 from datetime import datetime
+import functools
 import hashlib
 import json
 import math
@@ -25,7 +26,7 @@ import requests
 
 from .config_manager import utils as config_utils
 from .data_paths import config_path
-from .config_manager.agent import OpenAIOfficialRouteConfig
+from .config_manager.agent import MediaAnalysisConfig, OpenAIOfficialRouteConfig
 from .config_manager.layer2_memory import Layer2MemoryGenerationConfig
 from .memory.daily_child_event_providers import load_daily_child_event_settings
 from .memory.diary_three_step import three_step_available
@@ -54,6 +55,10 @@ from .official_route.model_profiles import (
 from .official_route.record_storage import process_lock
 from .reply_language import REPLY_LANGUAGES, normalize_reply_language
 from .settings_yaml import parse, replace_value
+from .listen_together import autostart, runtime as listening
+from .listen_together.switch import available as listening_available
+from .listen_together.switch import consent as listening_consent
+from .listen_together.switch import music_folder
 from .mcpp.server_names import search_enabled, set_search_enabled
 from .usage_today import _key
 from .video_analysis import resolve_gemini_connection, media_settings
@@ -84,6 +89,7 @@ PATHS = {
     "google_model": LLMS + ("gemini_llm", "model"),
     "google_effort": LLMS + ("gemini_llm", "reasoning_effort"),
     "media_enabled": MEDIA + ("enabled",),
+    "listen_enabled": MEDIA + ("listen_enabled",),
     "gemini_base_url": MEDIA + ("base_url",),
     "gemini_model": MEDIA + ("model",),
 }
@@ -153,6 +159,13 @@ def _official_filled(name):
         except (OSError, ImportError):
             pass
     return False
+
+
+def _gemini_ready(media) -> bool:
+    """An address and a key, Google's own or a relay's."""
+
+    media = media if isinstance(media, dict) else {}
+    return resolve_gemini_connection(media).status == "ok"
 
 
 def _gemini_key(data):
@@ -779,6 +792,13 @@ class SettingsAPI:
         values["search_enabled"] = search_enabled(
             _get(data, PATHS["search_enabled"], []) or []
         )
+        # Null hides the switch where listening together cannot work.
+        listen = None
+        if listening_available(Path.cwd()):
+            listen = self._listen_state(data)
+            values["listen_enabled"] = listen.pop("enabled")
+        else:
+            values["listen_enabled"] = None
         values["anthropic_thinking"] = bool(
             values["anthropic_thinking"]
             or getattr(
@@ -811,6 +831,7 @@ class SettingsAPI:
             "official_route_enabled": bool(_get(data, OFFICIAL + ("enabled",), False)),
             "use_mcpp": bool(_get(data, BMA + ("use_mcpp",), False)),
             "route": await self._route(data, runtime),
+            "listen": listen,
             "values": values,
             "keys": keys,
             "memory_models": self._memory_models(data),
@@ -837,6 +858,72 @@ class SettingsAPI:
                 ],
             },
         }
+
+    @staticmethod
+    def _listen_enabled(data) -> bool:
+        default = MediaAnalysisConfig.model_fields["listen_enabled"].default
+        return _get(data, PATHS["listen_enabled"], default) is True
+
+    def _listen_state(self, data) -> dict:
+        """The box shows ticked only when the recorder may really run."""
+
+        root = Path.cwd()
+        hand = autostart.hand_managed()
+        remembered = listening_consent(music_folder(root)).get("no_prompt") is True
+        media = _get(data, MEDIA, {})
+        return {
+            "enabled": listening.allowed(self._listen_enabled(data), root),
+            "consent_needed": not (hand or remembered),
+            "gemini_ready": _gemini_ready(media),
+        }
+
+    def _check_listen(self, data, replacement, message) -> dict | None:
+        """Turning listening on needs the user's Gemini and the pop-up's yes.
+
+        Returns that yes (``None`` when nothing is being turned on).
+        """
+
+        root = Path.cwd()
+        if message["changes"].get("listen_enabled") is not True:
+            return None
+        if autostart.hand_managed() or listening.allowed(
+            self._listen_enabled(data), root
+        ):
+            return None
+        candidate, _ = parse(replacement.decode("utf-8"))
+        if not _gemini_ready(_get(candidate, MEDIA, {})):
+            raise SettingsError("listen_needs_gemini", "listen_enabled")
+        given = message.get("listen_consent")
+        if isinstance(given, dict) and given.get("accepted") is True:
+            return {
+                "no_prompt": given.get("no_prompt") is True,
+                "language": str(given.get("language", "")),
+            }
+        kept = listening_consent(music_folder(root))
+        if kept.get("no_prompt") is True:
+            return {"no_prompt": True, "language": kept.get("language", "")}
+        raise SettingsError("listen_consent_required", "listen_enabled")
+
+    async def _switch_listening(self, message, consent) -> bool | None:
+        """Start or stop the recorder once conf.yaml is written.
+
+        False when it was turned on but the recorder could not be started.
+        """
+
+        wanted = message["changes"].get("listen_enabled")
+        root = Path.cwd()
+        try:
+            if consent is not None:
+                return await asyncio.to_thread(
+                    functools.partial(autostart.enable, root, **consent)
+                )
+            if wanted is False and not autostart.hand_managed():
+                await listening.stop_all()
+                await asyncio.to_thread(autostart.disable, root)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[设置] listening switch error type={}", type(exc).__name__)
+            return False if consent is not None else None
+        return None
 
     def _prepare(self, data, text, changes):
         if not isinstance(changes, dict) or any(
@@ -875,7 +962,9 @@ class SettingsAPI:
                     value = _clean_key(value)
                     if not value:
                         continue
-                elif field in {"search_enabled", "anthropic_thinking", "media_enabled"}:
+                elif field in {
+                    "search_enabled", "anthropic_thinking", "media_enabled", "listen_enabled",
+                }:
                     if type(value) is not bool:
                         raise ValueError("invalid_boolean")
                     if (
@@ -932,7 +1021,7 @@ class SettingsAPI:
                     # Their parents exist; this only keeps a new line above the
                     # next section's comments.
                     create_parents=memory
-                    or field == "google_effort",
+                    or field in ("listen_enabled", "google_effort"),
                 )
                 normalized[field] = value
             except SettingsError:
@@ -1067,6 +1156,7 @@ class SettingsAPI:
             replacement, normalized = self._prepare(
                 data, raw.decode("utf-8"), message.get("changes")
             )
+            consent = self._check_listen(data, replacement, message)
             route = message["changes"].get("route")
             if route is not None and runtime is None:
                 raise SettingsError("write_failed", "route")
@@ -1109,10 +1199,15 @@ class SettingsAPI:
                 # every change was rolled back.
                 logger.warning("[设置] route error type={}", type(exc).__name__)
                 raise SettingsError("write_failed", "route") from None
+        started = await self._switch_listening(message, consent)
         revision = _digest(replacement)
-        return {
+        reply = {
             "type": "settings-saved",
             "revision": revision,
-            "restart_needed": revision != self.startup_revision,
+            # The listening service only starts with a connection.
+            "restart_needed": revision != self.startup_revision or consent is not None,
             "route": selected,
         }
+        if started is not None:
+            reply["listen_started"] = started
+        return reply

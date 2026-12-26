@@ -75,6 +75,7 @@ class WatchSettings:
     reflex_min_gap_seconds: float = 8.0
     reflex_min_react: int = 1
     daily_cap_rmb: float = 30.0
+    daily_cap_usd: float = 4.0
     brain_timeout_seconds: float = 80.0
 
     @classmethod

@@ -120,6 +120,9 @@ async def handle_conversation_trigger(
         # MON-98: while watching, only the watch mode decides when she speaks.
         logger.info("[陪看] 陪看中，忽略桌宠空闲时的主动说话信号")
         return
+    if msg_type == "ai-speak-signal" and watch_hooks.listening(client_uid):
+        logger.info("[陪听] 正在一起听歌，忽略桌宠空闲时的主动说话信号")
+        return
 
     if msg_type == "ai-speak-signal":
         default_prompt = localized_text(
@@ -186,6 +189,10 @@ async def handle_conversation_trigger(
         watch_blocks = watch_hooks.chat_blocks(client_uid)
         if watch_blocks:
             metadata["watch_together_context"] = watch_blocks
+        else:
+            listen_blocks = watch_hooks.listening_blocks(client_uid)
+            if listen_blocks:
+                metadata["listen_together_context"] = listen_blocks
 
     images = data.get("images")
     for image in images or []:
