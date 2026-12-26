@@ -10,6 +10,7 @@ from typing import Awaitable, Callable
 from ..conversations.single_conversation import process_single_conversation
 from ..conversations.types import ConversationOutputMode
 from ..service_context import ServiceContext
+from ..usage_functions import QQ, usage_function
 from .message import InboundChannelMessage
 
 
@@ -211,16 +212,17 @@ class RinneTextTurnProcessor:
         }
         if message.metadata.get("waited") is True:
             metadata["qq_waited_reminder"] = QQ_WAITED_REMINDER
-        return await process_single_conversation(
-            context=self._context,
-            websocket_send=observe_event,
-            client_uid=self._client_uid,
-            user_input=message.text,
-            images=list(images) if isinstance(images, (list, tuple)) else None,
-            attachments=(
-                list(attachments) if isinstance(attachments, (list, tuple)) else None
-            ),
-            metadata=metadata,
-            output_mode=ConversationOutputMode.TEXT_ONLY,
-            response_text_filter=normalize_qq_response_text,
-        )
+        with usage_function(QQ):
+            return await process_single_conversation(
+                context=self._context,
+                websocket_send=observe_event,
+                client_uid=self._client_uid,
+                user_input=message.text,
+                images=list(images) if isinstance(images, (list, tuple)) else None,
+                attachments=(
+                    list(attachments) if isinstance(attachments, (list, tuple)) else None
+                ),
+                metadata=metadata,
+                output_mode=ConversationOutputMode.TEXT_ONLY,
+                response_text_filter=normalize_qq_response_text,
+            )

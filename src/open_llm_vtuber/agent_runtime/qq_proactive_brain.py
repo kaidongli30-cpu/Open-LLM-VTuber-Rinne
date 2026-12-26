@@ -31,6 +31,7 @@ from ..memory.layer2_context import load_current_layer2_context
 from ..memory.mandatory_response_rules import load_mandatory_response_rules
 from ..memory.message_time_context import add_message_time_context, memory_day_for_timestamp
 from ..reply_language import current_reply_language
+from ..usage_functions import usage_function
 from ..memory.scene_state import SceneStateStore
 from ..memory.session_context import load_cloud_session_memory
 from ..memory.turn_memory_refresh import refresh_recent_memory_for_turn, load_layer2_for_turn
@@ -401,11 +402,15 @@ async def generate_proactive_draft(context, *, kind, minutes=0, hours=0, now_tex
         meter.record_extra_usage({"provider": "relay", "purpose": "qq_proactive",
                                   "model": str(getattr(relay, "model", "relay")),
                                   "calls": usage["calls"], "input_tokens": usage["input_tokens"],
-                                  "output_tokens": usage["output_tokens"]})
+                                  "output_tokens": usage["output_tokens"],
+                                  "estimated_rmb": usage["estimated_cny"]})
         meter.request_refresh()
     try:
-        return await run_request(request, relay, getattr(agent, "_question_judge_llm", None),
-                                 record_usage=record)
+        # ``record`` writes the answer and its question check to today's usage,
+        # so the clients must not write them a second time.
+        with usage_function(None):
+            return await run_request(request, relay, getattr(agent, "_question_judge_llm", None),
+                                     record_usage=record)
     finally:
         close = getattr(getattr(relay, "client", None), "close", None)
         if callable(close):

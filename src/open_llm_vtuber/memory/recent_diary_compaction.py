@@ -18,6 +18,7 @@ from urllib.parse import urlsplit, urlunsplit
 import requests
 
 from . import layer2_claude_yaml
+from ..usage_functions import MEMORY, record_model_call, text_chars
 from ..prompt_locale import format_memory_date, localized_prompt_path, localized_text
 from ..reply_language import prose_character_limit, prose_validation_limit, reply_language_from_conf
 from .memory_llm_fallback import (
@@ -406,6 +407,11 @@ def _request_native_claude_yaml(
                 raise RecentDiaryCompactionError(
                     f"provider_http_{response.status_code}"
                 )
+            record_model_call(
+                url, payload.get("model"),
+                request_chars=len(json.dumps(payload, ensure_ascii=False)),
+                function=MEMORY,
+            )
             assembled = layer2_claude_yaml.assemble_stream(
                 response.iter_lines(chunk_size=1),
                 deadline_seconds=settings.timeout_seconds,
@@ -601,6 +607,11 @@ def request_compaction(
                     time.sleep(2)
                     continue
                 raise RecentDiaryCompactionError(f"provider_http_{response.status_code}")
+            record_model_call(
+                api_url, request_payload.get("model"),
+                request_chars=text_chars(request_payload.get("messages")),
+                function=MEMORY,
+            )
             response.encoding = "utf-8"
             arguments = _stream_response_tool_arguments(response)
             rejected_arguments = arguments

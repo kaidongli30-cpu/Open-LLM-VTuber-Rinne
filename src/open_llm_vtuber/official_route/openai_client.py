@@ -24,6 +24,7 @@ from ..agent.stateless_llm.request_limiter import build_backend_key
 from . import model_profiles
 from .content_check import normalized_lines
 from .record_storage import append_row
+from ..usage_functions import ledger_tag
 from .images import native_image, input_image, image_identity
 from .runtime_client import (
     GuardedOfficialClient,
@@ -555,7 +556,7 @@ class GuardedOpenAIClient(GuardedOfficialClient):
         )
         self.last_request = deepcopy(safe)
         self.usage_rows.append(deepcopy(safe))
-        append_row(self.ledger_path, safe, lock_name=".state.lock")
+        append_row(self.ledger_path, {**safe, **ledger_tag()}, lock_name=".state.lock")
 
 
 class _ResponsesTransport:

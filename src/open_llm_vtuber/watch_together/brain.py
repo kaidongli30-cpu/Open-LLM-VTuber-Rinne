@@ -26,6 +26,7 @@ from ..memory.message_time_context import (
     format_current_time_context,
 )
 from ..reply_language import current_reply_language
+from ..usage_functions import WATCH, usage_function
 from .usage import (
     OFFICIAL_CHECK_RMB,
     UsageLedger,
@@ -329,10 +330,11 @@ class WatchBrain:
                 return result
             started = monotonic()
             try:
-                await asyncio.wait_for(
-                    self._route(request, result, kind, force_relay),
-                    self.timeout_seconds,
-                )
+                with usage_function(getattr(self.ledger, "function", WATCH)):
+                    await asyncio.wait_for(
+                        self._route(request, result, kind, force_relay),
+                        self.timeout_seconds,
+                    )
             except asyncio.TimeoutError:
                 result.error = "timeout"
                 result.reply = ""

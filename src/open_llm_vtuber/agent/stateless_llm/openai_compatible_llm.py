@@ -26,6 +26,7 @@ from loguru import logger
 from .stateless_llm_interface import StatelessLLMInterface
 from .request_limiter import build_backend_key, limit_request_concurrency
 from ...mcpp.types import ToolCallObject
+from ...usage_functions import record_model_call, text_chars
 
 
 _NO_STREAM_CHUNK = object()
@@ -269,6 +270,17 @@ class AsyncLLM(StatelessLLMInterface):
                 "thinking": {"type": "enabled" if thinking else "disabled"}
             }
         }
+
+    def _note_retry_call(self, response, messages) -> None:
+        """A recovery request is paid for on its own."""
+
+        usage = getattr(response, "usage", None)
+        record_model_call(
+            getattr(self, "base_url", None),
+            self.model,
+            usage=usage.model_dump() if hasattr(usage, "model_dump") else usage,
+            request_chars=text_chars(messages),
+        )
 
     def set_trace_sink(
         self,
@@ -663,6 +675,8 @@ class AsyncLLM(StatelessLLMInterface):
         accumulated_tool_calls = {}
         in_tool_call = False
         received_meaningful_output = False
+        request_sent = False
+        stream_usage: dict[str, Any] | None = None
         self._trace_request_index = getattr(self, "_trace_request_index", 0) + 1
         trace_request_index = self._trace_request_index
         trace_request_id = str(uuid.uuid4())
@@ -751,24 +765,30 @@ class AsyncLLM(StatelessLLMInterface):
                     )
 
                     self._begin_response()
-                    (
-                        stream,
-                        stream_iterator,
-                        first_chunk,
-                        trace_upstream_attempts,
-                    ) = await self._open_stream_with_first_data_retry(
-                        request_kwargs={
-                            "messages": messages_with_system,
-                            "model": self.model,
-                            "stream": True,
-                            "temperature": self.temperature,
-                            "tools": available_tools,
-                            "tool_choice": tool_choice,
-                            **self._thinking_request_kwargs(),
-                            **self._stream_request_kwargs(),
-                        },
-                        trace_request_id=trace_request_id,
-                    )
+                    try:
+                        (
+                            stream,
+                            stream_iterator,
+                            first_chunk,
+                            trace_upstream_attempts,
+                        ) = await self._open_stream_with_first_data_retry(
+                            request_kwargs={
+                                "messages": messages_with_system,
+                                "model": self.model,
+                                "stream": True,
+                                "temperature": self.temperature,
+                                "tools": available_tools,
+                                "tool_choice": tool_choice,
+                                **self._thinking_request_kwargs(),
+                                **self._stream_request_kwargs(),
+                            },
+                            trace_request_id=trace_request_id,
+                        )
+                    except asyncio.CancelledError:
+                        # Interrupted while waiting: the request is already out.
+                        request_sent = True
+                        raise
+                    request_sent = True
                     logger.debug(
                         f"Tool Support: {self.support_tools}, Available tools: {available_tools}"
                     )
@@ -790,6 +810,7 @@ class AsyncLLM(StatelessLLMInterface):
                                 if hasattr(chunk_usage, "model_dump")
                                 else dict(chunk_usage)
                             )
+                            stream_usage = trace_usage
                         # Guard against chunks with missing choices field (e.g., from OpenWebUI)
                         if not chunk.choices:
                             continue
@@ -977,6 +998,7 @@ class AsyncLLM(StatelessLLMInterface):
                             **self._thinking_request_kwargs(),
                         )
                         self._observe_response(forced_response)
+                        self._note_retry_call(forced_response, retry_messages)
                         forced_usage = getattr(forced_response, "usage", None)
                         if forced_usage is not None:
                             trace_usage = (
@@ -1123,6 +1145,7 @@ class AsyncLLM(StatelessLLMInterface):
                             **self._thinking_request_kwargs(),
                         )
                         self._observe_response(fallback_response)
+                        self._note_retry_call(fallback_response, messages_with_system)
                         fallback_usage = getattr(fallback_response, "usage", None)
                         if fallback_usage is not None:
                             trace_usage = (
@@ -1190,6 +1213,14 @@ class AsyncLLM(StatelessLLMInterface):
                     # finalization must still persist that request's outcome.
                     if received_meaningful_output:
                         emit_request_completed()
+                    if request_sent:
+                        record_model_call(
+                            getattr(self, "base_url", None),
+                            self.model,
+                            usage=stream_usage,
+                            request_chars=text_chars(messages_with_system),
+                            response_chars=len("".join(trace_text_parts)),
+                        )
                     # make sure the stream is properly closed
                     # so when interrupted, no more tokens will being generated.
                     if stream:

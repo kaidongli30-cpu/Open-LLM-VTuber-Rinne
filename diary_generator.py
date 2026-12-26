@@ -25,6 +25,7 @@ from typing import Any, Iterable, Iterator
 import requests
 
 from src.open_llm_vtuber.data_paths import character_history_root
+from src.open_llm_vtuber.usage_functions import MEMORY, record_model_call, text_chars
 from src.open_llm_vtuber.memory.diary_review import diary_approval_status
 try:
     from src.open_llm_vtuber.memory.diary_editing import (
@@ -843,6 +844,8 @@ def call_llm_api(
         is_stream_response = False
         started_at = time.perf_counter()
         first_content_at: float | None = None
+        accepted = False
+        call_usage = None
         try:
             with requests.post(
                 settings.api_url,
@@ -859,9 +862,11 @@ def call_llm_api(
                     # Read the short error body before the stream is closed.
                     response_notes.note_http_body(response)
                 response.raise_for_status()
+                accepted = True
                 content_type = response.headers.get("Content-Type", "").lower()
                 if "text/event-stream" not in content_type:
                     result = response.json()
+                    call_usage = result.get("usage")
                     response_notes.note_event(result)
                     choice = result["choices"][0]
                     finish_reason = choice.get("finish_reason")
@@ -883,6 +888,7 @@ def call_llm_api(
                         status=stream_status,
                     ):
                         response_notes.note_event(event)
+                        call_usage = event.get("usage") or call_usage
                         choices = event.get("choices") or []
                         if not choices:
                             continue
@@ -986,6 +992,14 @@ def call_llm_api(
             else:
                 print(f"  [错误] 调用{purpose} LLM API失败: {exc}；{notes}")
             return ""
+        finally:
+            if accepted:
+                record_model_call(
+                    settings.api_url, payload.get("model"), usage=call_usage,
+                    request_chars=text_chars(payload.get("messages")),
+                    response_chars=sum(len(chunk) for chunk in chunks),
+                    function=MEMORY,
+                )
     return ""
 
 

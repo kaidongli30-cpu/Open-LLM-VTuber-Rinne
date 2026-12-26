@@ -9,6 +9,7 @@ import requests
 import yaml
 
 from .memory_llm_fallback import OFFICIAL_ANTHROPIC_HOST
+from ..usage_functions import MEMORY, record_model_call
 
 
 NATIVE_CLAUDE_HOSTS = frozenset({"apinebula.ai", OFFICIAL_ANTHROPIC_HOST})
@@ -263,9 +264,18 @@ def post(settings, payload, response_path):
             remaining = max(
                 0.001, settings.timeout_seconds - (time.monotonic() - started)
             )
-            value = assemble_stream(
-                response.iter_lines(chunk_size=1), deadline_seconds=remaining
-            )
+            value = None
+            try:
+                value = assemble_stream(
+                    response.iter_lines(chunk_size=1), deadline_seconds=remaining
+                )
+            finally:
+                record_model_call(
+                    url, payload.get("model"),
+                    usage=value.get("usage") if isinstance(value, dict) else None,
+                    request_chars=len(json.dumps(payload, ensure_ascii=False)),
+                    function=MEMORY,
+                )
     except requests.RequestException as exc:
         raise ClaudeOutputError(
             f"claude_stream_connection_error:{type(exc).__name__}"

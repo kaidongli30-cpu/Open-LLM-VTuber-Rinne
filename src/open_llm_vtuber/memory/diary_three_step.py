@@ -37,6 +37,7 @@ from .japanese_output import (
 )
 from .memory_llm_fallback import deepseek_memory_settings, load_memory_model_override
 from ..reply_language import reply_language_from_conf
+from ..usage_functions import MEMORY, record_model_call
 
 ENDPOINT = "https://api.deepseek.com/chat/completions"
 TIMEOUT_SECONDS = 300
@@ -176,6 +177,11 @@ class FlashDiaryClient:
         message = choice.get("message")
         message = message if isinstance(message, dict) else {}
         content = message.get("content")
+        if response.status_code == 200:
+            record_model_call(
+                ENDPOINT, result.get("model"), usage=result.get("usage"),
+                request_chars=len(body), response_chars=len(raw), function=MEMORY,
+            )
         # Also guard escaped representations of secrets in an API response.
         if any(
             key in value

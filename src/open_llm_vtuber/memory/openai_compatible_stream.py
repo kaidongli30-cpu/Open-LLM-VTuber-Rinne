@@ -9,6 +9,8 @@ from typing import Any
 
 import requests
 
+from ..usage_functions import MEMORY, record_model_call, text_chars
+
 
 class StreamProtocolError(ValueError):
     """A streamed response ended with incomplete or invalid SSE data."""
@@ -179,6 +181,8 @@ def request_chat_completion_text(
         is_stream_response = False
         started_at = time.perf_counter()
         first_content_at: float | None = None
+        accepted = False
+        call_usage = None
         try:
             with requests.post(
                 url,
@@ -189,9 +193,11 @@ def request_chat_completion_text(
                 **request_options,
             ) as response:
                 response.raise_for_status()
+                accepted = True
                 content_type = response.headers.get("Content-Type", "").lower()
                 if "text/event-stream" not in content_type:
                     result = response.json()
+                    call_usage = result.get("usage")
                     choice = result["choices"][0]
                     finish_reason = choice.get("finish_reason")
                     if isinstance(finish_reason, str) and finish_reason.strip():
@@ -207,6 +213,7 @@ def request_chat_completion_text(
                         response.iter_lines(decode_unicode=False, delimiter=b"\n"),
                         status=stream_status,
                     ):
+                        call_usage = event.get("usage") or call_usage
                         choices = event.get("choices") or []
                         if not choices:
                             continue
@@ -298,4 +305,12 @@ def request_chat_completion_text(
             else:
                 report(f"  [错误] {output_label}API调用失败：{exc}")
             return ""
+        finally:
+            if accepted:
+                record_model_call(
+                    url, request_payload.get("model"), usage=call_usage,
+                    request_chars=text_chars(request_payload.get("messages")),
+                    response_chars=sum(len(chunk) for chunk in chunks),
+                    function=MEMORY,
+                )
     return ""

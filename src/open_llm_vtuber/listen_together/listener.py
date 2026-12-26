@@ -31,6 +31,8 @@ class ListenLedger(UsageLedger):
     What Google's own Gemini costs stays in dollars, under its own limit.
     """
 
+    function = "listen"
+
     def record(self, *, route: str, rmb: float = 0.0, usd: float = 0.0, **rest):
         if route != GOOGLE_ROUTE:
             rmb += usd * RMB_PER_USD

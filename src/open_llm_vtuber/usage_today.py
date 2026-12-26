@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta
+from decimal import Decimal, ROUND_HALF_UP
 import hashlib
 import json
 import math
@@ -21,11 +22,14 @@ from loguru import logger
 import requests
 
 from .data_paths import character_history_root
+from .listen_together.switch import music_folder, together_folder
 from .memory.message_time_context import MEMORY_DAY_BOUNDARY_HOUR
 from .official_route.google_route import google_settings
 from .official_route.record_storage import append_row, process_lock, replace_text
 from .prompt_locale import localized_text
 from .reply_language import normalize_reply_language
+from .watch_together.state import watch_root
+from .watch_together.usage import GOOGLE_ROUTE
 
 # new-api billing usage is displayed in cents. APINebula's yuan mapping is
 # inferred from its dashboard on 2026-11-06; 推测，待核对。
@@ -87,8 +91,37 @@ _LABEL_TRANSLATIONS = {
     "OpenAI 官方": ("OpenAI (official)", "OpenAI公式"),
     "Google 官方": ("Google (official)", "Google公式"),
     "日记删改": ("Diary editing", "日記の編集"),
+    "陪看": ("Watching together", "一緒に視聴"),
+    "陪听": ("Listening together", "一緒に聴く"),
     "博查搜索": ("Bocha Search", "Bocha検索"),
+    "记忆整理": ("Memory upkeep", "記憶の整理"),
+    "搜索": ("Search", "調べもの"),
+    "凛祢以外": ("Outside Rinne", "凜祢以外の分"),
 }
+
+# Today's money by what it was for, in the order it is listed.
+FUNCTION_LABELS = {
+    "chat": "聊天",
+    "watch": "陪看",
+    "listen": "陪听",
+    "memory": "记忆整理",
+    "qq": "QQ",
+    "search": "搜索",
+    "outside": "凛祢以外",
+}
+# Purposes that rows written by their own callers already use.
+_PURPOSE_FUNCTIONS = {"qq_proactive": "qq", "diary_edit": "memory"}
+# Money that left a balance with no call of hers to explain it (tests with the
+# same key, say) is in the total, but does not set off the reminder.
+OUTSIDE_COUNTS_TOWARD_LINE = False
+# Less than this many yuan is not worth its own line.
+OUTSIDE_MIN_CNY = 0.1
+# A provider can take money a few minutes after the call that spent it:
+# DeepSeek has been seen to take three.
+BALANCE_LAG = timedelta(minutes=5)
+# Companion-ledger routes that are paid from the relay balance and are not sent
+# through a client that records the call itself.
+_RELAY_COMPANION_ROUTES = {"relay_gemini", "gemini"}
 _UNEXPECTED_STATUS = re.compile(r"服务返回了意外的状态（([0-9]+)），不影响聊天")
 
 
@@ -120,6 +153,16 @@ def _localize_usage_item(item: dict, language: object) -> dict:
     return result
 
 
+def _localize_usage_section(section: dict, language: object) -> dict:
+    result = dict(section)
+    for name in ("items", "by_function"):
+        if name in section:
+            result[name] = [
+                _localize_usage_item(item, language) for item in section[name]
+            ]
+    return result
+
+
 def localize_usage_snapshot(snapshot: dict, language: object) -> dict:
     """Render a raw snapshot for one recipient without changing shared readings."""
     language = normalize_reply_language(language)
@@ -129,12 +172,7 @@ def localize_usage_snapshot(snapshot: dict, language: object) -> dict:
     for currency in ("cny", "usd"):
         section = snapshot.get(currency)
         if section is not None:
-            result[currency] = {
-                **section,
-                "items": [
-                    _localize_usage_item(item, language) for item in section["items"]
-                ],
-            }
+            result[currency] = _localize_usage_section(section, language)
     if "counts" in snapshot:
         result["counts"] = [
             _localize_usage_item(item, language) for item in snapshot["counts"]
@@ -212,11 +250,50 @@ def _money(value):
     return round(float(value), 4)
 
 
+def _function_of(purpose):
+    purpose = str(purpose or "")
+    purpose = _PURPOSE_FUNCTIONS.get(purpose, purpose)
+    return purpose if purpose in FUNCTION_LABELS and purpose != "outside" else "chat"
+
+
+def _call_weight(row):
+    """How large a call was, to share one drop of a balance between several."""
+
+    try:
+        return _number(row["estimated_rmb"])
+    except (ValueError, TypeError, KeyError, OverflowError):
+        pass
+    try:
+        return (_number(row.get("input_tokens", 0)) + _number(row.get("output_tokens", 0))) / 1e6
+    except (ValueError, TypeError, OverflowError):
+        return 0
+
+
+def _cents(amounts, total):
+    """Whole cents for each function that add up to the total as it is shown."""
+
+    cent = Decimal("0.01")
+    target = int(Decimal(total).quantize(cent, ROUND_HALF_UP) * 100)
+    exact = {name: Decimal(value) * 100 for name, value in amounts.items() if value > 0}
+    if not exact:
+        return {}
+    result = {name: int(value) for name, value in exact.items()}
+    left = target - sum(result.values())
+    order = sorted(exact, key=lambda name: exact[name] - result[name], reverse=True)
+    for name in order[: max(0, left)]:
+        result[name] += 1
+    # Rounding can never be more than a few cents out; put any rest on the largest.
+    result[max(result, key=result.get)] += target - sum(result.values())
+    return result
+
+
 class UsageMeter:
     def __init__(self, directory=None, *, clock=None):
         self._explicit_directory = Path(directory) if directory is not None else None
         self.directory = self._explicit_directory or character_history_root() / "usage_today"
         self.official_directory = character_history_root() / "official_route"
+        self.watch_ledger = watch_root(character_history_root()) / "usage.jsonl"
+        self.listen_ledger = together_folder(music_folder(Path.cwd())) / "usage.jsonl"
         self.clock = clock or _now
         self.sources = {}
         self.lines = {"cny": None, "usd": None}
@@ -239,6 +316,7 @@ class UsageMeter:
         uid = _get(config, "conf_uid", "rinne_01")
         root = character_history_root(uid)
         self.directory = self._explicit_directory or root / "usage_today"
+        self.watch_ledger = watch_root(root) / "usage.jsonl"
         agent = _get(config, "agent_config", {})
         basic = _get(_get(agent, "agent_settings", {}), "basic_memory_agent", {})
         limits = _get(basic, "usage_today", {})
@@ -393,6 +471,9 @@ class UsageMeter:
                     current["sources"].setdefault(identity, {"spent": 0, "since": now.isoformat()})
                     if previous != value or not stamp or _day(_stamp(stamp)) != _day(now) or not same_currency:
                         reading = dict(time=now.isoformat(), source=identity, currency=currency, value=value)
+                        if stamp:
+                            # The last time the balance was still the old one.
+                            reading["since"] = stamp
                     saved.update(last_value=value, currency=currency, read_at=now.isoformat(), status="ok", error=None)
                 after = {k: v for k, v in saved.items() if k not in ("attempt_at", "attempt_day")}
                 changed |= before != after
@@ -447,9 +528,9 @@ class UsageMeter:
             await asyncio.sleep(min(POLL_SECONDS, max(1, (boundary - now).total_seconds())))
 
     @staticmethod
-    def _rows(path):
+    def _rows(path, *, errors="strict"):
         try:
-            with Path(path).open(encoding="utf-8-sig") as stream:
+            with Path(path).open(encoding="utf-8-sig", errors=errors) as stream:
                 for line in stream:
                     # A writer's unfinished final line must not be charged yet.
                     if not line.endswith("\n"):
@@ -470,7 +551,16 @@ class UsageMeter:
             "openai_chat": 0,
             "openai_diary_edit": 0,
             "google": 0,
+            "google_watch": 0,
+            "google_listen": 0,
             "bocha": 0,
+            # Already inside the official totals above; kept apart to name them.
+            "official_qq": 0,
+            # Pictures and videos sent in chat, read with Google's own key.
+            "google_media": 0,
+            "google_media_qq": 0,
+            "watch_brain": 0,
+            "listen_brain": 0,
         }
         for provider, filename in (
             ("anthropic", "usage.jsonl"),
@@ -481,6 +571,26 @@ class UsageMeter:
                 try:
                     if _day(_stamp(row.get("time", row.get("timestamp"))).astimezone(now.tzinfo)) == day:
                         totals[provider] += _number(row["estimated_usd"])
+                        if row.get("function") == "qq":
+                            totals["official_qq"] += _number(row["estimated_usd"])
+                except (ValueError, TypeError, KeyError, OverflowError):
+                    continue
+        # 陪看 and 陪听 keep their own ledgers. Only what they paid Google's own
+        # Gemini is added: the brain's turns are already in the official route's
+        # ledgers above, and what went through the relay is in its balance.
+        companions = (
+            ("google_watch", "watch_brain", self.watch_ledger),
+            ("google_listen", "listen_brain", self.listen_ledger),
+        )
+        for part, brain, path in companions:
+            # One half-written character must not hide every other row.
+            for row in self._rows(path, errors="replace"):
+                try:
+                    # Their "day" also starts at MEMORY_DAY_BOUNDARY_HOUR.
+                    if row.get("route") == GOOGLE_ROUTE and row.get("day") == day:
+                        totals[part] += _number(row["usd"])
+                    elif row.get("route") == "official" and row.get("day") == day:
+                        totals[brain] += _number(row["usd"])
                 except (ValueError, TypeError, KeyError, OverflowError):
                     continue
         for row in self._rows(self.directory / "extra_usage.jsonl"):
@@ -489,11 +599,149 @@ class UsageMeter:
                     continue
                 if row.get("provider") == "openai" and row.get("purpose") == "diary_edit":
                     totals["openai_diary_edit"] += _number(row["estimated_usd"])
+                elif row.get("provider") == "google":
+                    totals["google_media"] += _number(row["estimated_usd"])
+                    if row.get("purpose") == "qq":
+                        totals["google_media_qq"] += _number(row["estimated_usd"])
                 elif row.get("provider") == "bocha":
                     totals["bocha"] += int(_number(row.get("calls", 0)))
             except (ValueError, TypeError, KeyError, OverflowError):
                 continue
         return totals
+
+    def _balance_calls(self, tzinfo):
+        """Her own calls that a balance paid for: (time, function, size)."""
+
+        calls = {"deepseek": [], "relay": []}
+        for row in self._rows(self.directory / "extra_usage.jsonl", errors="replace"):
+            try:
+                calls[row["provider"]].append((
+                    _stamp(row["time"]).astimezone(tzinfo),
+                    _function_of(row.get("purpose")),
+                    _call_weight(row),
+                ))
+            except (ValueError, TypeError, KeyError, OverflowError):
+                continue
+        for function, path in (("watch", self.watch_ledger), ("listen", self.listen_ledger)):
+            for row in self._rows(path, errors="replace"):
+                try:
+                    if row.get("route") in _RELAY_COMPANION_ROUTES and _number(row["rmb"]):
+                        calls["relay"].append(
+                            (_stamp(row["at"]).astimezone(tzinfo), function, _number(row["rmb"]))
+                        )
+                except (ValueError, TypeError, KeyError, OverflowError):
+                    continue
+        return calls
+
+    def _balance_drops(self, identities, kinds, day, tzinfo):
+        """What each balance went down by today, and between which readings."""
+
+        previous = {}
+        drops = {identity: [] for identity in identities}
+        for row in self._rows(self.directory / "readings.jsonl", errors="replace"):
+            try:
+                identity = row["source"]
+                if identity not in drops:
+                    continue
+                time, value = _stamp(row["time"]).astimezone(tzinfo), _number(row["value"])
+                before = previous.get(identity)
+                previous[identity] = (time, value, row.get("currency"))
+                if before is None or before[2] != row.get("currency"):
+                    continue
+                since = _stamp(row["since"]).astimezone(tzinfo) if row.get("since") else before[0]
+                # The same day rule as the running total: the earlier reading's.
+                if _day(since) != day:
+                    continue
+                amount = value - before[1] if kinds[identity] == "relay" else before[1] - value
+                if amount > 0:
+                    drops[identity].append((since, time, amount))
+            except (ValueError, TypeError, KeyError, OverflowError):
+                continue
+        return drops
+
+    def _balance_functions(self, state, now, currency):
+        """Today's balance spend in one currency, split by what it was for."""
+
+        day = _day(now)
+        accounts = state["days"].get(day, {}).get("sources", {})
+        spent = {
+            identity: account.get("spent", 0)
+            for identity, account in accounts.items()
+            if state["sources"].get(identity, {}).get("currency", "cny") == currency
+            and account.get("spent", 0) > 0
+        }
+        if not spent:
+            return {}
+        kinds = {identity: state["sources"][identity]["kind"] for identity in spent}
+        calls = self._balance_calls(now.tzinfo)
+        drops = self._balance_drops(spent, kinds, day, now.tzinfo)
+        result = {}
+        # A call that had a drop to itself is paid for. Without this, her last
+        # call before someone else's spending would claim that money as well.
+        settled = {provider: set() for provider in calls}
+        for identity, total in spent.items():
+            split = {}
+            paid = settled.setdefault(kinds[identity], set())
+            for since, time, amount in drops[identity]:
+                made = calls.get(kinds[identity], ())
+                near = [
+                    number for number, call in enumerate(made)
+                    if since - BALANCE_LAG < call[0] <= time
+                    and (call[0] > since or number not in paid)
+                ]
+                if len(near) == 1:
+                    paid.add(near[0])
+                near = [made[number] for number in near]
+                if not near:
+                    split["outside"] = split.get("outside", 0) + amount
+                    continue
+                weight = sum(call[2] for call in near)
+                for _, function, size in near:
+                    share = size / weight if weight else 1 / len(near)
+                    split[function] = split.get(function, 0) + amount * share
+            seen = sum(split.values())
+            if seen > total:
+                # The relay gave some of a reservation back.
+                split = {name: value * total / seen for name, value in split.items()}
+            elif total - seen > 1e-9:
+                split["outside"] = split.get("outside", 0) + total - seen
+            for name, value in split.items():
+                result[name] = result.get(name, 0) + value
+        return result
+
+    def _official_functions(self, ledger):
+        brain = ledger["anthropic"] + ledger["openai_chat"] + ledger["google"]
+        watch = min(ledger["watch_brain"], brain)
+        listen = min(ledger["listen_brain"], brain - watch)
+        qq = min(ledger["official_qq"], brain - watch - listen)
+        media_qq = ledger["google_media_qq"]
+        return {
+            "chat": brain - watch - listen - qq + ledger["google_media"] - media_qq,
+            "watch": watch + ledger["google_watch"],
+            "listen": listen + ledger["google_listen"],
+            "qq": qq + media_qq,
+            "memory": ledger["openai_diary_edit"],
+        }
+
+    def _by_function(self, state, now, ledger, currency, total):
+        """The list beside a total, and how much of it was not hers."""
+
+        amounts = self._balance_functions(state, now, currency)
+        if currency == "usd":
+            for name, value in self._official_functions(ledger).items():
+                amounts[name] = amounts.get(name, 0) + value
+        outside = amounts.get("outside", 0)
+        others = [name for name, value in amounts.items() if name != "outside" and value > 0]
+        if currency == "cny" and 0 < outside < OUTSIDE_MIN_CNY and others:
+            largest = max(others, key=amounts.get)
+            amounts[largest] += amounts.pop("outside")
+        cents = _cents(amounts, total)
+        rows = [
+            dict(id=name, label=label, spent=cents[name] / 100)
+            for name, label in FUNCTION_LABELS.items()
+            if cents.get(name, 0) > 0
+        ]
+        return rows, amounts.get("outside", 0)
 
     def _snapshot(self, state, now):
         day = self._day_state(state, now)
@@ -541,11 +789,13 @@ class UsageMeter:
                 cny.append(item)
                 represented.add((source["kind"], "cny"))
         ledger = self._ledger_totals(now)
+        google_chat = ledger["google"] + ledger["google_media"]
+        google_spent = google_chat + ledger["google_watch"] + ledger["google_listen"]
         official_spent = (
             ledger["anthropic"]
             + ledger["openai_chat"]
             + ledger["openai_diary_edit"]
-            + ledger["google"]
+            + google_spent
         )
         if self.official_enabled or official_spent:
             usd.extend([dict(id="anthropic", label="Anthropic 官方", spent=_money(ledger["anthropic"]), status="ok"),
@@ -553,15 +803,25 @@ class UsageMeter:
             if ledger["openai_diary_edit"]:
                 usd[-1]["parts"] = [dict(id="openai_chat", label="聊天", spent=_money(ledger["openai_chat"])),
                                     dict(id="openai_diary_edit", label="日记删改", spent=_money(ledger["openai_diary_edit"]))]
-            if self.google_ready or ledger["google"]:
+            if self.google_ready or google_spent:
                 usd.append(
                     dict(
                         id="google",
                         label="Google 官方",
-                        spent=_money(ledger["google"]),
+                        spent=_money(google_spent),
                         status="ok",
                     )
                 )
+                if ledger["google_watch"] or ledger["google_listen"]:
+                    usd[-1]["parts"] = [
+                        dict(id=part, label=label, spent=_money(amount))
+                        for part, label, amount in (
+                            ("google_chat", "聊天", google_chat),
+                            ("google_watch", "陪看", ledger["google_watch"]),
+                            ("google_listen", "陪听", ledger["google_listen"]),
+                        )
+                        if amount
+                    ]
         if not self.official_enabled and not any(item["spent"] for item in usd):
             usd = []
         def section(currency, items):
@@ -569,7 +829,16 @@ class UsageMeter:
                 return None
             total = _money(sum(item["spent"] for item in items))
             limit = self.lines[currency]
-            return dict(total=total, line=limit, over_line=limit is not None and total >= limit, items=items)
+            counted, listed = total, {}
+            try:
+                rows, outside = self._by_function(state, now, ledger, currency, total)
+                listed = {"by_function": rows}
+                if not OUTSIDE_COUNTS_TOWARD_LINE:
+                    counted = _money(total - outside)
+            except Exception as error:  # noqa: BLE001 - the totals must still show
+                logger.warning("[今日用量] 按功能分没算出来：{}", type(error).__name__)
+            return dict(total=total, line=limit, over_line=limit is not None and counted >= limit,
+                        items=items, **listed)
         result = dict(type="usage-today", day=_day(now),
                       day_starts_at=now.replace(hour=MEMORY_DAY_BOUNDARY_HOUR, minute=0, second=0, microsecond=0).isoformat(),
                       updated_at=now.isoformat(), cny=section("cny", cny), usd=section("usd", usd),
@@ -770,7 +1039,7 @@ class UsageMeter:
 
     def record_extra_usage(self, row):
         """Only allow the documented small ledger schema to reach disk."""
-        allowed = {"time", "provider", "purpose", "model", "input_tokens", "cached_tokens", "output_tokens", "estimated_usd", "calls"}
+        allowed = {"time", "provider", "purpose", "model", "input_tokens", "cached_tokens", "output_tokens", "estimated_usd", "estimated_rmb", "calls"}
         try:
             clean = {key: value for key, value in row.items() if key in allowed}
             clean.setdefault("time", self.clock().isoformat())

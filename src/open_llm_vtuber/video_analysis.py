@@ -25,6 +25,7 @@ from .config_manager.utils import expand_config_environment
 from .file_library import get_library_root, resolve_video_path
 from .prompt_locale import localized_text
 from .reply_language import ReplyLanguage, normalize_reply_language
+from .usage_functions import record_media_call
 from .video_media import VideoMediaError, VideoSegment, split_video_for_inline
 
 
@@ -806,7 +807,9 @@ async def analyze_image_inputs(
                     json=payload,
                 )
                 response.raise_for_status()
-                text, usage = _extract_complete_text(response.json())
+                body = response.json()
+                record_media_call(endpoint, settings.model, body)
+                text, usage = _extract_complete_text(body)
                 observations.append(localized_text(
                     language,
                     f"图片《{display_name}》：\n",
@@ -1095,7 +1098,9 @@ async def analyze_video_attachments(
                             json=payload,
                         )
                         response.raise_for_status()
-                        text, usage = _extract_complete_text(response.json())
+                        body = response.json()
+                        record_media_call(endpoint, settings.model, body)
+                        text, usage = _extract_complete_text(body)
                         completed[str(index)] = {"text": text, "usage": usage}
                         # Persist each accepted part before starting the next request.
                         # A later failure/cancellation must not discard earlier work.

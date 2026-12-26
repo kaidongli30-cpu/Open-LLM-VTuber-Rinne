@@ -4,6 +4,7 @@ import requests
 from loguru import logger
 
 from ..memory.memory_llm_fallback import may_send_request
+from ..usage_functions import record_model_call, text_chars
 from .ollama_local_translate import OllamaLocalTranslate
 
 
@@ -59,6 +60,10 @@ class DeepSeekTranslate(OllamaLocalTranslate):
                     f"DeepSeek translate error {response.status_code}: {response.text}"
                 )
             data = response.json()
+            record_model_call(
+                self.api_url, self.model, usage=data.get("usage"),
+                request_chars=text_chars(messages),
+            )
             choices = data.get("choices") or []
             message = (choices[0].get("message") or {}) if choices else {}
             return str(message.get("content") or "").strip()

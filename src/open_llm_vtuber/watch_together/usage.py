@@ -266,6 +266,9 @@ class UsageLedger:
     Google's own Gemini cost, never the dollars of the model that talks.
     """
 
+    # Today's usage counts what the brain pays for this ledger under this name.
+    function = "watch"
+
     def __init__(
         self,
         path: Path,

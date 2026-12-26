@@ -36,6 +36,7 @@ from .memory_llm_fallback import (
     official_request_fields,
 )
 from .provider_message import MAX_BODY_BYTES, provider_error_message
+from ..usage_functions import MEMORY, record_model_call
 
 
 DEFAULT_CONFIG_PATH = Path("conf.yaml")
@@ -390,6 +391,10 @@ def _post_json(
         raise DailyChildEventProviderError("provider_response_not_json") from exc
     if not isinstance(value, dict):
         raise DailyChildEventProviderError("provider_response_root_not_object")
+    record_model_call(
+        url, payload.get("model"), usage=value.get("usage"),
+        request_chars=len(request.data), response_chars=len(raw), function=MEMORY,
+    )
     _write_json(response_path, value)
     return value
 

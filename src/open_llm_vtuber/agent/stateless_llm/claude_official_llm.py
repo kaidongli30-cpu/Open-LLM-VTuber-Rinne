@@ -19,6 +19,7 @@ from ...official_route.gate import OfficialContentBlocked, RequestGate
 from ...official_route.model_profiles import get_profile, request_options
 from ...official_route.reasoning_tag_filter import ReasoningTagFilter
 from ...official_route.record_storage import append_row
+from ...usage_functions import ledger_tag
 
 OFFICIAL_URL = "https://api.anthropic.com"
 # Events that end or start a content block: text still held by the leaked-marker
@@ -204,7 +205,7 @@ class AsyncLLM(ClaudeAsyncLLM):
 
     def _write_ledger(self, row):
         """Small override point for runtime-only, sanitized telemetry."""
-        append_row(self.ledger_path, row, lock_name=".state.lock")
+        append_row(self.ledger_path, {**row, **ledger_tag()}, lock_name=".state.lock")
 
     def build_request(
         self, messages, system=None, tools=None, *, cache_ttl=None

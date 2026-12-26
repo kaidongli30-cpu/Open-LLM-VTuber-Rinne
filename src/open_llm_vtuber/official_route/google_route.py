@@ -22,6 +22,7 @@ from openai import APIConnectionError, APIError, APITimeoutError, NOT_GIVEN
 
 from ..agent.stateless_llm.openai_compatible_llm import AsyncLLM
 from .record_storage import append_row
+from ..usage_functions import ledger_tag
 
 DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 LEDGER_NAME = "google_usage.jsonl"
@@ -323,6 +324,7 @@ class GoogleLLM(AsyncLLM):
                 stop_reason=record["finish"],
                 error_category=category if last else "",
                 emitted_text=emitted if last else False,
+                **ledger_tag(),
             )
             self.usage_rows.append(row)
             try:
