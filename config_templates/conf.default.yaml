@@ -145,6 +145,9 @@ character_config:
         # Remember times agreed on in chat and let her speak first when they arrive.
         # Works only while the reply language is Chinese.
         timed_reminder_enabled: False
+        # Let her keep her own calendar: she notes the days you mention and sees the days around today.
+        # Works only while the reply language is Chinese.
+        own_calendar_enabled: False
         official_route:
           enabled: false # true turns it on; false sends everything to llm_provider below
           route: anthropic # startup default: anthropic / openai / google / apinebula (apinebula means llm_provider below); the latest change between this file and chat commands wins

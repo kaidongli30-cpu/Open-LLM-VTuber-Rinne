@@ -348,6 +348,8 @@ character_config:
         scene_card_position: start
         # 记住聊天里约好的时间，到点由她先开口。目前只在回复语言是中文时起作用。
         timed_reminder_enabled: False
+        # 让她自己记一本日历：聊天里听到哪天有什么事就记下，之后每轮看得到今天前后几天。目前只在回复语言是中文时起作用。
+        own_calendar_enabled: False
         bocha_api_key: '' # 在引号中填写博查搜索 API Key
         # 与已有凛祢相同：近期上下文及按需长期记忆检索。
         # 默认开启：检索在本机运行；检索模型在第一次打开后于后台下载。

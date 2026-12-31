@@ -147,6 +147,8 @@ character_config:
         scene_card_position: start
         # 记住聊天里约好的时间，到点由她先开口。目前只在回复语言是中文时起作用。
         timed_reminder_enabled: False
+        # 让她自己记一本日历：聊天里听到哪天有什么事就记下，之后每轮看得到今天前后几天。目前只在回复语言是中文时起作用。
+        own_calendar_enabled: False
         official_route:
           enabled: false # true 才启用；false 时全部走下面的 llm_provider
           route: anthropic # 开机默认：anthropic / openai / google / apinebula（apinebula 就是下面的 llm_provider）；配置和聊天指令谁最后改听谁
