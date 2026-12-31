@@ -5,6 +5,16 @@ from ..translate.translate_interface import TranslateInterface
 from ..privacy_logging import text_log_fields
 
 
+_LEADING_ELLIPSIS_RE = re.compile(r"^(?:\s*(?:…+|\.{2,}|。{3,}))+\s*")
+
+
+def strip_leading_ellipsis(text: str) -> str:
+    """Remove orphan leading ellipsis dots while keeping mid/trailing ellipses intact."""
+    if not isinstance(text, str) or not text:
+        return text
+    return _LEADING_ELLIPSIS_RE.sub("", text).strip()
+
+
 def tts_filter(
     text: str,
     remove_special_char: bool,
@@ -73,6 +83,7 @@ def tts_filter(
             logger.warning(f"Error removing special characters: {e}")
             logger.warning("Text metadata: {}", text_log_fields(text))
             logger.warning("Skipping...")
+    text = strip_leading_ellipsis(text)
     if translator:
         try:
             logger.info("Translating...")
@@ -96,6 +107,8 @@ def tts_filter(
 def remove_special_characters(text: str) -> str:
     """
     Filter text to remove all non-letter, non-number, and non-punctuation characters.
+    Preserves horizontal ellipsis characters (``…``) so NFKC does not expand
+    ``……`` into six ASCII periods ``......``.
 
     Args:
         text (str): The text to filter.
@@ -103,7 +116,21 @@ def remove_special_characters(text: str) -> str:
     Returns:
         str: The filtered text.
     """
-    normalized_text = unicodedata.normalize("NFKC", text)
+    if not text:
+        return text
+
+    has_ellipsis = "…" in text
+    sentinel = "\ue001"
+    if has_ellipsis:
+        while sentinel in text:
+            sentinel += "\ue001"
+        prepared = text.replace("…", sentinel)
+    else:
+        prepared = text
+
+    normalized_text = unicodedata.normalize("NFKC", prepared)
+    if has_ellipsis:
+        normalized_text = normalized_text.replace(sentinel, "…")
 
     def is_valid_char(char: str) -> bool:
         category = unicodedata.category(char)

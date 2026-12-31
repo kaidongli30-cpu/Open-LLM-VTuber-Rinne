@@ -60,8 +60,10 @@ from ..memory.mandatory_response_rules import load_mandatory_response_rules
 from ..memory.scene_state import SceneStateStore, correct_scene_conflicts
 from ..memory.trial_log import write_memory_trial_record
 from ..memory.flash_recall import RecallDecision, recall_for_turn
+from ..watch_together.watched_recall import Watched, recall_watched
 from ..privacy_logging import mapping_log_fields, text_log_fields
 from ..timed_reminder import runtime as reminder_runtime
+from ..own_calendar import runtime as calendar_runtime
 from ..video_analysis import analyze_video_attachments, settings_from_character_config
 
 # Import necessary types from agent outputs
@@ -263,6 +265,8 @@ async def process_single_conversation(
     """
     metadata = dict(metadata or {})
     metadata.pop("flash_recall_card", None)
+    metadata.pop("watched_recall_card", None)
+    metadata.pop(calendar_runtime.CONTEXT_KEY, None)
     if attachments:
         metadata.setdefault("file_attachments", attachments)
     request_started_perf = float(
@@ -336,6 +340,7 @@ async def process_single_conversation(
     video_analysis_diagnostics: dict[str, Any] = {"status": "not_requested"}
     cloud_request_started_seconds: float | None = None
     trial_log_enabled = False
+    watched_recall = Watched(None, "skipped", "not_reached")
     llm_request_traces: list[dict[str, Any]] = []
     traced_llm = None
     previous_llm_trace_sink = None
@@ -509,6 +514,20 @@ async def process_single_conversation(
                     scene_card_instruction(scene_card_position),
                     datetime.fromisoformat(request_received_at).astimezone(),
                 )
+                metadata["scene_card_instruction"] = calendar_runtime.card_instruction(
+                    context,
+                    metadata,
+                    metadata["scene_card_instruction"],
+                    datetime.fromisoformat(request_received_at).astimezone(),
+                )
+        # Her own calendar (MON-354): the days around today, this turn only.
+        own_calendar = await asyncio.to_thread(
+            calendar_runtime.calendar_context,
+            context,
+            datetime.fromisoformat(request_received_at).astimezone(),
+        )
+        if own_calendar:
+            metadata[calendar_runtime.CONTEXT_KEY] = own_calendar
         retrieval_config = context.character_config.agent_config.agent_settings.basic_memory_agent.long_term_memory_retrieval
         trial_log_enabled = bool(retrieval_config.trial_logging)
         llm = getattr(context.agent_engine, "_llm", None)
@@ -808,6 +827,26 @@ async def process_single_conversation(
             if flash_recall.prompt is not None:
                 metadata["flash_recall_card"] = flash_recall.prompt
 
+        # MON-348: words about something watched together bring its plot along.
+        watched_recall = await asyncio.to_thread(
+            recall_watched,
+            history_root,
+            context.character_config,
+            metadata,
+            input_text,
+            request_received_at,
+            history_uid=context.history_uid,
+        )
+        if watched_recall.card is not None:
+            metadata["watched_recall_card"] = watched_recall.card
+            for film, slices in watched_recall.shown:
+                logger.info(
+                    "[看过的片子] 本轮递了《{}》{}第 {} 段",
+                    film,
+                    "全部梗概，带对话的是" if film in watched_recall.full else "的",
+                    list(slices),
+                )
+
         batch_input = create_batch_input(
             input_text=input_text,
             images=images,
@@ -1020,6 +1059,7 @@ async def process_single_conversation(
         reminder_runtime.turn_finished(
             context, client_uid, metadata, input_text, full_response, request_received_at
         )
+        calendar_runtime.turn_finished(context, metadata, request_received_at)
 
         if traced_llm is not None:
             try:
@@ -1064,6 +1104,7 @@ async def process_single_conversation(
                 "turn_id": str(uuid.uuid4()),
                 "request_received_at": request_received_at,
                 "flash_recall": flash_recall.trial_fields(),
+                "watched_recall": watched_recall.trial_fields(),
                 "completed_at": datetime.now().astimezone().isoformat(),
                 "user_input": input_text,
                 "timing": {

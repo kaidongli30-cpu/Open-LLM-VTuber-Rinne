@@ -31,6 +31,7 @@ SUMMARY_MAX_OUTPUT_TOKENS = 2048
 
 _running: dict[str, tuple[Any, asyncio.Task]] = {}
 _menu_checks: dict[str, asyncio.Task] = {}
+_leftover_tick_checked = False  # Once per backend process (MON-349).
 LEGACY_MENU_CHECK_SECONDS = 4.0
 
 
@@ -223,6 +224,27 @@ def build_service(handler, websocket, client_uid: str, context, settings, projec
     )
 
 
+def _clear_leftover_tick(state_file) -> None:
+    """Untick "陪看" when the first service of this backend process is built.
+
+    Closing the pet ends the backend, so that is the pet being opened again. A
+    reconnect inside the same process keeps the tick.
+    """
+
+    global _leftover_tick_checked
+    if _leftover_tick_checked or state_file is None:
+        return
+    _leftover_tick_checked = True
+    if not read_watching(state_file):
+        return
+    try:
+        write_watching(state_file, False, datetime.now().astimezone())
+    except OSError as exc:
+        logger.warning("[陪看] 上次留下的勾没能清掉：{}", type(exc).__name__)
+        return
+    logger.info("[陪看] 桌宠重开，上次留下的勾清掉了")
+
+
 async def start_for_connection(
     handler, websocket, client_uid: str, context, *, project_root: Path | None = None
 ):
@@ -249,6 +271,8 @@ async def start_for_connection(
             "[陪看] 没能启动陪看：{}", getattr(exc, "code", type(exc).__name__)
         )
         return None
+    # Before the menu or the service's first read of the file can see it.
+    _clear_leftover_tick(getattr(service, "state_file", None))
     hooks.register(client_uid, service)
     _running[client_uid] = (service, asyncio.create_task(service.run()))
     logger.info("[陪看] 陪看已就绪，等右键“陪看”打勾")

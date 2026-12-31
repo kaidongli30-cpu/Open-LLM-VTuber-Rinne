@@ -43,7 +43,7 @@ WATCH_EVENT_SEEK_BACKWARD = "刚刚发生：用户把进度往回拖了。"
 WATCH_EVENT_ENDED = "刚刚发生：片子放完了。"
 
 WATCH_CHAT_HEADER = """【一起看】
-（你正和用户一起看片子。下面是程序按画面整理的记录，只供参考；回答用户说的话就好。）"""
+（你正和用户一起看片子。下面是程序按画面整理的记录，只供参考；回答用户说的话就好。就算你觉得自己知道这部作品，也不要说出还没演到的情节。）"""
 
 WATCH_DECISION_HEADER_EN = """[Watching together]
 (Output only one JSON object this time. Do not send a chat reply.)
@@ -100,9 +100,9 @@ WATCH_EVENT_SEEK_BACKWARD_JA = "たった今：ユーザーが再生位置を巻
 WATCH_EVENT_ENDED_JA = "たった今：映像の再生が終わりました。"
 
 WATCH_CHAT_HEADER_EN = """[Watching together]
-(You are watching a film with the user. The program assembled the notes below from the video for reference. Respond to what the user said.)"""
+(You are watching a film with the user. The program assembled the notes below from the video for reference. Respond to what the user said. Even if you think you know this work, do not spoil anything that hasn't played yet.)"""
 WATCH_CHAT_HEADER_JA = """【一緒に見る】
-（今、ユーザーと一緒に映像を見ています。以下は映像をもとにプログラムがまとめた参考記録です。ユーザーの話に答えてください。）"""
+（今、ユーザーと一緒に映像を見ています。以下は映像をもとにプログラムがまとめた参考記録です。ユーザーの話に答えてください。作品を知っていると思っても、まだ映っていない展開は話さないでください。）"""
 
 # Sent to Gemini only (never to the official route), so it is not registered.
 SUMMARY_PROMPT = "下面是一段片子按时间整理的内容记录。用不超过 300 字概括看过的部分讲了什么，只写记录里有的，不要猜后面的情节。"

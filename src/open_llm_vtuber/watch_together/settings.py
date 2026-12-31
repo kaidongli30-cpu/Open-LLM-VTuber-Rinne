@@ -25,6 +25,8 @@ SEEK_SETTLE_SECONDS = 2.0
 PAUSE_EVENT_SECONDS = 3.0
 END_MARGIN_SECONDS = 5.0
 CLOSED_END_SECONDS = 10.0
+# The player names a file that is not there (moved, renamed): say so after this.
+MISSING_FILE_NOTICE_SECONDS = 5.0
 # Start and seek lines that cannot be said this soon are dropped.
 EVENT_LINE_MAX_DELAY_SECONDS = 30.0
 # No start chance when she spoke, or “陪看” was ticked, this recently.
@@ -48,6 +50,8 @@ REFLEX_LINE_CLEARANCE_SECONDS = 6.0
 
 # A session leaves a record in the chat history after this much playback.
 MIN_WATCHED_FOR_RECORD_SECONDS = 60.0
+# From then on the session record is rewritten this often while watching.
+AUTOSAVE_SECONDS = 60.0
 CHAT_RECENT_SECONDS = 180.0
 SUMMARY_FALLBACK_SLICES = 10
 

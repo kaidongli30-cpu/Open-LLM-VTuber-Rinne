@@ -21,6 +21,10 @@ PROGRAM_TEXT_VERSION = "official-program-templates-v6"
 
 _NAMES = {
     "REMINDER_TURN_TEXT",
+    "CALENDAR_HEADER",
+    "CALENDAR_NOTE",
+    "CALENDAR_GOOGLE_NOTE",
+    "CALENDAR_EMPTY",
     "LISTEN_KNOWN_HEADER",
     "LISTEN_NEW_HEADER",
     "LISTEN_CHAT_HEADER",
@@ -177,6 +181,7 @@ def fixed_literals():
         root / "watch_together/prompts.py",
         root / "timed_reminder/prompts.py",
         root / "listen_together/prompts.py",
+        root / "own_calendar/prompts.py",
         Path(__file__).with_name("clean_view.py"),
     ]
     values = set(_HEADINGS) | _memory_tool_literals(root)

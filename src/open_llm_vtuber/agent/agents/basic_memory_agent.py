@@ -367,6 +367,12 @@ _MESSAGE_TIME_CONTEXT_UNFINISHED = re.compile(
     r"[Tt ][0-9:.+Zz \t\r\n-]{1,64}"
     r"(?:[｜|]?[ \t\r\n]*记忆日[：:][0-9\- \t\r\n（():：分界）]{0,80})?$"
 )
+# The label the program puts before a remark made while watching or listening
+# together (watch_together ``saved_watch_line``, listen_together ``saved_line``).
+_SAVED_TOGETHER_LABEL = re.compile(
+    r"[（(][ \t]*(?:一起[看听]|(?:Watching|Listening) together|一緒に(?:見る|聴く))"
+    r"[ \t][^\r\n]{0,200}?[ \t]\d{1,3}(?:[:：]\d{2}){1,2}[ \t]*[）)][ \t]*"
+)
 _RESPONSE_CLAUSE_SPLIT = re.compile(r"[，,。！？!?；;：:\r\n]+")
 _EXPLICIT_REPEAT_REQUEST = re.compile(
     r"原样(?:再)?说|原话|再说一遍|再讲一遍|重复一遍|复述一遍|照着说"
@@ -452,6 +458,26 @@ def _strip_message_time_context_echo(text: str) -> str:
     return _MESSAGE_TIME_CONTEXT_UNFINISHED.sub(
         "", _MESSAGE_TIME_CONTEXT_ECHO.sub("", _LOCAL_MESSAGE_TIME_ECHO.sub("", text))
     )
+
+
+def _drop_invented_together_lines(text: str) -> str:
+    """End a reply where it starts writing its own "watched together" records.
+
+    Those records sit in the history as her own messages, so the model can carry
+    the pattern on and invent remarks about parts nobody has watched yet. A label
+    that opens the reply only loses the label, so the reply is never emptied.
+    """
+
+    while label := _SAVED_TOGETHER_LABEL.search(text):
+        head = text[: label.start()]
+        if _VISIBLE_ACTION_TAG.sub("", head).strip():
+            logger.warning(
+                "回复里自己续写了一起看／一起听的记录，已截掉后面{}字",
+                len(text) - label.start(),
+            )
+            return head.rstrip()
+        text = head + text[label.end() :]
+    return text
 
 
 def _response_repetition_clauses(text: str) -> list[tuple[str, str]]:
@@ -1368,6 +1394,8 @@ class BasicMemoryAgent(AgentInterface):
                 "qq_sticker_pick",
                 "qq_waited_reminder",
                 "flash_recall_card",
+                "watched_recall_card",
+                "own_calendar_context",
             )
             if isinstance(value := metadata.get(key), str) and value
         )
@@ -1518,6 +1546,7 @@ class BasicMemoryAgent(AgentInterface):
         cache_ttl: str | None = None,
     ) -> str:
         """Remove confirmed repeated questions; preserve ordinary reply passages."""
+        draft = _drop_invented_together_lines(draft)
         self._question_checks_this_reply = []
         self._relay_calls_this_reply = dict(
             question_skipped=0,
@@ -2123,11 +2152,20 @@ class BasicMemoryAgent(AgentInterface):
         if isinstance(flash_recall_card, str) and flash_recall_card:
             user_content.append({"type": "text", "text": flash_recall_card})
 
+        # MON-348: this turn only, like the card above.
+        watched_recall_card = (input_data.metadata or {}).get("watched_recall_card")
+        if isinstance(watched_recall_card, str) and watched_recall_card:
+            user_content.append({"type": "text", "text": watched_recall_card})
+
         # 获取准确系统时间和以凌晨03:00为分界的当前记忆日。
         now = datetime.now().astimezone()
         # 将时间作为高优先级的系统提示注入
         time_notification = format_current_time_context(now, language)
         user_content.append({"type": "text", "text": time_notification})
+        # 她自己的日历（MON-354）：今天前后几天她记着的事，只进这次请求。
+        own_calendar = (input_data.metadata or {}).get("own_calendar_context")
+        if isinstance(own_calendar, str) and own_calendar:
+            user_content.append({"type": "text", "text": own_calendar})
 
         text_prompt = self._to_text_prompt(input_data)
 
@@ -3841,6 +3879,7 @@ class BasicMemoryAgent(AgentInterface):
                 current_turn_text = _strip_answer_number_prefix(current_turn_text)
                 current_turn_text = _strip_provider_control_tokens(current_turn_text)
                 current_turn_text = _strip_message_time_context_echo(current_turn_text)
+                current_turn_text = _drop_invented_together_lines(current_turn_text)
                 current_turn_text = await self._rewrite_repetitive_final_response(
                     current_turn_text,
                     messages,

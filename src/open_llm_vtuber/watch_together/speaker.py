@@ -22,6 +22,7 @@ from loguru import logger
 from ..agent.output_types import Actions, DisplayText
 from ..config_manager import TTSPreprocessorConfig
 from ..conversations.conversation_utils import (
+    _extract_configured_reference_emotions,
     _select_tts_reference_emotion,
     _translate_text_if_needed,
 )
@@ -107,7 +108,12 @@ class LineSpeaker:
         if not display:
             return None
         actions = self.actions_for(expression)
-        reference = _select_tts_reference_emotion(actions, self.live2d_model)
+        configured_emotions = _extract_configured_reference_emotions(self.tts_engine)
+        reference = _select_tts_reference_emotion(
+            actions,
+            self.live2d_model,
+            configured_emotions=configured_emotions,
+        )
         if reference == DEFAULT_TTS_REFERENCE:
             reference = None
         translated = await _translate_text_if_needed(spoken, self.translate_engine)

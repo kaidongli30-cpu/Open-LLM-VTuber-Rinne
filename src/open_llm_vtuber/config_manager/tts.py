@@ -288,6 +288,16 @@ class GPTSoVITSConfig(I18nMixin):
     batch_size: str = Field(..., alias="batch_size")
     media_type: str = Field(..., alias="media_type")
     streaming_mode: str = Field(..., alias="streaming_mode")
+    top_k: int = Field(15, alias="top_k", ge=1)
+    top_p: float = Field(0.95, alias="top_p", gt=0.0, le=1.0, allow_inf_nan=False)
+    temperature: float = Field(0.9, alias="temperature", gt=0.0, allow_inf_nan=False)
+    speed_factor: float = Field(1.0, alias="speed_factor", gt=0.0, allow_inf_nan=False)
+    repetition_penalty: float = Field(
+        1.35, alias="repetition_penalty", gt=0.0, allow_inf_nan=False
+    )
+    truncation_retry_attempts: int = Field(
+        2, alias="truncation_retry_attempts", ge=0, le=5
+    )
     emotion_references: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
 
     DESCRIPTIONS: ClassVar[Dict[str, Description]] = {
@@ -306,6 +316,17 @@ class GPTSoVITSConfig(I18nMixin):
         "batch_size": Description(en="Batch size for processing", zh="处理批次大小"),
         "media_type": Description(en="Output media type", zh="输出媒体类型"),
         "streaming_mode": Description(en="Enable streaming mode", zh="启用流式模式"),
+        "top_k": Description(en="Top-k sampling parameter", zh="Top-k 采样参数"),
+        "top_p": Description(en="Top-p sampling parameter", zh="Top-p 采样参数"),
+        "temperature": Description(en="Sampling temperature", zh="采样温度"),
+        "speed_factor": Description(en="Speech speed multiplier", zh="语速倍率"),
+        "repetition_penalty": Description(
+            en="Repetition penalty for T2S decoding", zh="T2S 解码重复惩罚"
+        ),
+        "truncation_retry_attempts": Description(
+            en="Maximum retries when synthesized WAV duration is abnormal (0-5)",
+            zh="合成音频时长异常时的最大重试次数（0-5）",
+        ),
     }
 
 

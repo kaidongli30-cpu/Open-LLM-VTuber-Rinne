@@ -1,5 +1,6 @@
 import asyncio
 import re
+from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from typing import Optional, Union, Any, List, Dict
 import numpy as np
@@ -22,27 +23,100 @@ from ..live2d_model import (
 from ..memory.child_event_activity import note_child_event_activity
 from ..tts.tts_interface import TTSInterface
 from ..utils.stream_audio import prepare_audio_payload
+from ..utils.tts_preprocessor import strip_leading_ellipsis
 from ..privacy_logging import text_log_fields
 
 
 SPECIAL_TTS_REFERENCE_EMOTIONS = ("surprise", "flustered", "shy", "angry")
 
+_TTS_EMOTION_EXPRESSION_ALIASES = {
+    "surprise": ("surprise", "surprised"),
+    "surprised": ("surprised", "surprise"),
+}
+
+
+def _extract_configured_reference_emotions(
+    tts_engine: Optional[Any],
+) -> Optional[tuple[str, ...]]:
+    """Return normalized configured emotion keys from a TTS engine.
+
+    Returns ``None`` when ``tts_engine`` has no mapping ``emotion_references``
+    attribute (preserving the legacy four-emotion fallback for non-GPT-SoVITS
+    engines and test stubs), or ``()`` when ``emotion_references`` is explicitly
+    an empty mapping (e.g. spirit form with ``use_for_all_emotions: true``).
+    """
+    raw_references = getattr(tts_engine, "emotion_references", None)
+    if not isinstance(raw_references, Mapping):
+        return None
+    if not raw_references:
+        return ()
+    keys: list[str] = []
+    seen: set[str] = set()
+    for key, value in raw_references.items():
+        if value is None:
+            continue
+        normalized = str(key).strip().lower()
+        if normalized and normalized not in seen:
+            seen.add(normalized)
+            keys.append(normalized)
+    return tuple(keys)
+
+
+def _normalize_candidate_emotions(
+    configured_emotions: Optional[Iterable[str]],
+) -> tuple[str, ...]:
+    if configured_emotions is None:
+        return SPECIAL_TTS_REFERENCE_EMOTIONS
+
+    source = (
+        configured_emotions.keys()
+        if isinstance(configured_emotions, Mapping)
+        else configured_emotions
+    )
+    candidates: list[str] = []
+    seen: set[str] = set()
+    for emotion in source:
+        normalized = str(emotion).strip().lower()
+        if normalized and normalized not in seen:
+            seen.add(normalized)
+            candidates.append(normalized)
+
+    # Both "surprise" and "surprised" map to expression 7; prefer "surprise"
+    # whenever both are configured so routing does not depend on key order.
+    if "surprise" in seen and "surprised" in seen:
+        surprise_idx = candidates.index("surprise")
+        surprised_idx = candidates.index("surprised")
+        if surprised_idx < surprise_idx:
+            candidates.pop(surprise_idx)
+            candidates.insert(surprised_idx, "surprise")
+
+    return tuple(candidates)
+
 
 def _select_tts_reference_emotion(
     actions: Optional[Any],
     live2d_model: Live2dModel,
+    configured_emotions: Optional[Iterable[str]] = None,
 ) -> Optional[str]:
     """Return the first configured special emotion represented by Live2D actions."""
     if not actions or not actions.expressions:
         return None
 
+    candidates = _normalize_candidate_emotions(configured_emotions)
+    raw_emo_map = getattr(live2d_model, "emo_map", None) or {}
+    emo_map = {str(key).strip().lower(): value for key, value in raw_emo_map.items()}
+
     for expression in actions.expressions:
-        for emotion in SPECIAL_TTS_REFERENCE_EMOTIONS:
-            mapped_expression = live2d_model.emo_map.get(emotion)
-            if mapped_expression is not None and str(mapped_expression) == str(
-                expression
-            ):
-                return emotion
+        expression_str = str(expression)
+        for emotion in candidates:
+            lookup_keys = _TTS_EMOTION_EXPRESSION_ALIASES.get(emotion, (emotion,))
+            for lookup_key in lookup_keys:
+                mapped_expression = emo_map.get(lookup_key)
+                if (
+                    mapped_expression is not None
+                    and str(mapped_expression) == expression_str
+                ):
+                    return emotion
 
     # A recognized non-special expression explicitly restores the default reference.
     return DEFAULT_TTS_REFERENCE
@@ -83,7 +157,8 @@ async def _translate_text_if_needed(
     if not translate_engine:
         return text
 
-    if not len(re.sub(r"[\s.,!?，。！？、\"“”'\(\)\[\]]+", "", text)):
+    text = strip_leading_ellipsis(text)
+    if not len(re.sub(r"[\s.,!?，。！？、…\"“”'\(\)\[\]]+", "", text)):
         return text
 
     try:
@@ -219,7 +294,12 @@ async def handle_sentence_output(
             )
             continue
 
-        reference_emotion = _select_tts_reference_emotion(actions, live2d_model)
+        configured_emotions = _extract_configured_reference_emotions(tts_engine)
+        reference_emotion = _select_tts_reference_emotion(
+            actions,
+            live2d_model,
+            configured_emotions=configured_emotions,
+        )
         resolved_reference_emotion = tts_manager.resolve_reference_emotion(
             reference_emotion
         )

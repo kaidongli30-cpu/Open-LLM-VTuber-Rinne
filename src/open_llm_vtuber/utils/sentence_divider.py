@@ -1,4 +1,5 @@
 import re
+import unicodedata
 from typing import List, Tuple, AsyncIterator, Optional, Union, Dict, Any
 import pysbd
 from loguru import logger
@@ -183,6 +184,118 @@ def contains_end_punctuation(text: str) -> bool:
     return any(punct in text for punct in END_PUNCTUATIONS)
 
 
+_SINGLE_END_PUNCTUATIONS = [
+    p for p in END_PUNCTUATIONS if p not in ("...", "。。。", "……")
+]
+_REGEX_SENTENCE_PATTERN = re.compile(
+    r"(.*?(?:…+|\.{3,}|。{3,}|"
+    + "|".join(re.escape(p) for p in _SINGLE_END_PUNCTUATIONS)
+    + r"))",
+    re.DOTALL,
+)
+_ELLIPSIS_OR_DOT_RUN_RE = re.compile(r"…+|\.{2,}|。{3,}")
+_PROTECT_TOKENS_RE = re.compile(r"…+|\.{2,}|。{3,}|(?<=\d)\.(?=\d|$)|\.$")
+_BOUNDARY_EMOTION_TAG_RE = re.compile(r"^(?:\[[A-Za-z]|【[A-Za-z]|［[A-Za-z])")
+_STRIP_TAG_OR_ACTION_RE = re.compile(
+    r"\[[^\]]*\]|【[^】]*】|［[^］]*］|（[^）]*）|\([^)]*\)"
+)
+_REGULAR_SENTENCE_END_RE = re.compile(
+    r"[！？!?;；\n]|(?<!。)。(?!。)|(?<!\.)\.(?!\d|\.)"
+)
+
+
+def _make_pua_token(sentinel: str, index: int) -> str:
+    encoded = "".join(chr(0xE010 + int(ch, 16)) for ch in f"{index:x}")
+    return f"{sentinel}{encoded}{sentinel}"
+
+
+def _paren_depth_at(text: str, pos: int) -> int:
+    depth = 0
+    for ch in text[:pos]:
+        if ch in ("（", "("):
+            depth += 1
+        elif ch in ("）", ")") and depth > 0:
+            depth -= 1
+    return depth
+
+
+def _count_spoken_chars(fragment: str) -> int:
+    cleaned = _STRIP_TAG_OR_ACTION_RE.sub("", fragment)
+    return sum(1 for ch in cleaned if unicodedata.category(ch)[0] in ("L", "N"))
+
+
+def _find_ellipsis_boundary_splits(text: str) -> list[int]:
+    """Return end offsets of ellipsis runs that terminate a complete sentence.
+
+    Mid-sentence ellipses (such as hesitation pauses before continuing speech),
+    ellipses inside unclosed parenthesized actions, partial ``..`` runs, and
+    trailing ellipses still waiting for subsequent stream chunks stay intact.
+    """
+    splits: list[int] = []
+    last_split = 0
+    for match in _ELLIPSIS_OR_DOT_RUN_RE.finditer(text):
+        token = match.group(0)
+        start, end = match.start(), match.end()
+        if token == "..":
+            continue
+        after = text[end:].lstrip(" \t")
+        if not after:
+            continue
+        if _paren_depth_at(text, start) > 0:
+            continue
+
+        boundary_kind: Optional[str] = None
+        if after[0] in ("\n", "\r") or _BOUNDARY_EMOTION_TAG_RE.match(after):
+            boundary_kind = "strong"
+        elif after[0] in ("（", "("):
+            boundary_kind = "action"
+
+        if boundary_kind is None:
+            continue
+
+        prefix = text[last_split:start]
+        sentence_start = 0
+        for end_match in _REGULAR_SENTENCE_END_RE.finditer(prefix):
+            sentence_start = end_match.end()
+        current_clause = prefix[sentence_start:]
+        min_chars = 2 if boundary_kind == "strong" else 4
+        if _count_spoken_chars(current_clause) >= min_chars:
+            splits.append(end)
+            last_split = end
+    return splits
+
+
+def _protect_non_boundary_tokens(
+    text: str,
+) -> tuple[str, list[tuple[str, str]]]:
+    """Replace decimals, non-boundary ellipses, and trailing periods with PUA tokens."""
+    sentinel = "\ue000"
+    while sentinel in text:
+        sentinel += "\ue000"
+
+    replacements: list[tuple[str, str]] = []
+
+    def _replace(match: re.Match[str]) -> str:
+        token = _make_pua_token(sentinel, len(replacements))
+        replacements.append((token, match.group(0)))
+        return token
+
+    protected = _PROTECT_TOKENS_RE.sub(_replace, text)
+    return protected, replacements
+
+
+def _restore_protected_tokens(
+    text: str,
+    replacements: list[tuple[str, str]],
+) -> str:
+    if not replacements:
+        return text
+    restored = text
+    for token, original in replacements:
+        restored = restored.replace(token, original)
+    return restored
+
+
 def segment_text_by_regex(text: str) -> Tuple[List[str], str]:
     """
     Segment text into complete sentences using regex pattern matching.
@@ -200,12 +313,8 @@ def segment_text_by_regex(text: str) -> Tuple[List[str], str]:
     complete_sentences = []
     remaining_text = text.strip()
 
-    # Create pattern for matching sentences ending with any end punctuation
-    escaped_punctuations = [re.escape(p) for p in END_PUNCTUATIONS]
-    pattern = r"(.*?(?:[" + "|".join(escaped_punctuations) + r"]))"
-
     while remaining_text:
-        match = re.search(pattern, remaining_text)
+        match = _REGEX_SENTENCE_PATTERN.search(remaining_text)
         if not match:
             break
 
@@ -463,8 +572,10 @@ class SentenceDivider:
                 processed_segment = ""
 
                 # Process complete sentences in text before tag
-                if contains_end_punctuation(text_before_tag) or (
-                    self.segment_method == "lines" and "\n" in text_before_tag
+                if (
+                    contains_end_punctuation(text_before_tag)
+                    or "…" in text_before_tag
+                    or (self.segment_method == "lines" and "\n" in text_before_tag)
                 ):
                     sentences, remaining_before = self._segment_text(text_before_tag)
                     if remaining_before.strip():
@@ -527,8 +638,10 @@ class SentenceDivider:
                         continue  # Restart processing loop
 
                 # Process normal sentences based on end punctuation
-                if contains_end_punctuation(self._buffer) or (
-                    self.segment_method == "lines" and "\n" in self._buffer
+                if (
+                    contains_end_punctuation(self._buffer)
+                    or "…" in self._buffer
+                    or (self.segment_method == "lines" and "\n" in self._buffer)
                 ):
                     sentences, remaining = self._segment_text(self._buffer)
                     if sentences:  # Only process if segmentation yielded sentences
@@ -626,29 +739,53 @@ class SentenceDivider:
         """Get the complete response accumulated so far"""
         return "".join(self._full_response)
 
+    def _segment_protected_chunk(self, chunk: str) -> Tuple[List[str], str]:
+        """Segment a chunk while keeping decimals, mid-sentence ellipses, and trailing dots intact."""
+        protected, replacements = _protect_non_boundary_tokens(chunk)
+        if (
+            replacements
+            and "\n" not in protected
+            and not contains_end_punctuation(protected)
+        ):
+            return [], chunk
+        if self.segment_method == "regex":
+            sentences, remaining = segment_text_by_regex(protected)
+        else:
+            sentences, remaining = segment_text_by_pysbd(protected)
+        return (
+            [_restore_protected_tokens(sentence, replacements) for sentence in sentences],
+            _restore_protected_tokens(remaining, replacements),
+        )
+
     def _segment_text(self, text: str) -> Tuple[List[str], str]:
         """Segment text using the configured method"""
         if self.segment_method == "lines":
             parts = text.split("\n")
             return parts[:-1], parts[-1]
 
-        # Protect digit-internal periods from both segmentation backends. A
-        # trailing digit + period is ambiguous until the next stream chunk;
-        # keep it buffered so "3." + "3" cannot become two speech requests.
-        marker = "\ue000"
-        while marker in text:
-            marker += "\ue000"
-        protected = re.sub(r"(?<=\d)\.(?=\d|$)", marker, text)
-        if protected != text and "\n" not in text and not contains_end_punctuation(protected):
-            return [], text
-        if self.segment_method == "regex":
-            sentences, remaining = segment_text_by_regex(protected)
-        else:
-            sentences, remaining = segment_text_by_pysbd(protected)
-        return (
-            [sentence.replace(marker, ".") for sentence in sentences],
-            remaining.replace(marker, "."),
-        )
+        boundary_splits = _find_ellipsis_boundary_splits(text)
+        if not boundary_splits:
+            return self._segment_protected_chunk(text)
+
+        complete_sentences: List[str] = []
+        cursor = 0
+        for split_end in boundary_splits:
+            segment = text[cursor:split_end].lstrip(" \t\r\n")
+            cursor = split_end
+            if not segment:
+                continue
+            chunk_sentences, chunk_remaining = self._segment_protected_chunk(segment)
+            complete_sentences.extend(chunk_sentences)
+            if chunk_remaining.strip():
+                complete_sentences.append(chunk_remaining.strip())
+
+        tail = text[cursor:].lstrip(" \t\r\n")
+        if not tail:
+            return complete_sentences, ""
+
+        tail_sentences, tail_remaining = self._segment_protected_chunk(tail)
+        complete_sentences.extend(tail_sentences)
+        return complete_sentences, tail_remaining
 
     def reset(self):
         """Reset the divider state for a new conversation"""

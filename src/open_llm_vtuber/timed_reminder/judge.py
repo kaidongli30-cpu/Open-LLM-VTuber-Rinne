@@ -240,6 +240,10 @@ class AgreementJudge:
         prompt = DONE_PROMPT.format(agreement=" ".join(agreement.split("\n")), user=plain(user))
         return self._ask(prompt, "不用")
 
+    def answer(self, prompt: str, length: int) -> str | None:
+        """A few words from the local model; None when it cannot be asked right now."""
+        return self._answer(prompt, length)
+
     def _ask(self, prompt: str, yes: str = "是") -> bool | None:
         answer = self._answer(prompt, 8)
         return None if answer is None else answer.startswith(yes)

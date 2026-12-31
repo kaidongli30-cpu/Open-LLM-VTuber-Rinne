@@ -90,6 +90,12 @@ class TTSFactory:
                 media_type=kwargs.get("media_type"),
                 streaming_mode=kwargs.get("streaming_mode"),
                 emotion_references=kwargs.get("emotion_references"),
+                top_k=kwargs.get("top_k", 15),
+                top_p=kwargs.get("top_p", 0.95),
+                temperature=kwargs.get("temperature", 0.9),
+                speed_factor=kwargs.get("speed_factor", 1.0),
+                repetition_penalty=kwargs.get("repetition_penalty", 1.35),
+                truncation_retry_attempts=kwargs.get("truncation_retry_attempts", 2),
             )
         elif engine_type == "siliconflow_tts":
             from .siliconflow_tts import SiliconFlowTTS

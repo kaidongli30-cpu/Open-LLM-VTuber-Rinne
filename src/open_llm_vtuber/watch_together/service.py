@@ -12,9 +12,11 @@ itself is ``brain.WatchBrain`` and a ready line is ``speaker.LineSpeaker``.
 from __future__ import annotations
 
 import asyncio
+import copy
 import itertools
 import json
 import math
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -40,7 +42,9 @@ from .settings import (
     EVENT_LINE_MAX_DELAY_SECONDS,
     F8_MAX_WAIT_SECONDS,
     MANUAL_END_NO_TURN_SECONDS,
+    AUTOSAVE_SECONDS,
     MIN_WATCHED_FOR_RECORD_SECONDS,
+    MISSING_FILE_NOTICE_SECONDS,
     PAUSE_EVENT_SECONDS,
     PLAYBACK_TIMEOUT_EXTRA_SECONDS,
     PLAYER_POLL_SECONDS,
@@ -210,8 +214,13 @@ class Session:
     f8_waits: int = 0
     brain_rmb: float = 0.0
     brain_usd: float = 0.0
+    # The record written while the film is still on (see ``_autosave``).
+    saved_at: float | None = None
+    record_closed: bool = False
+    record_lock: Any = field(default_factory=threading.Lock)
     failed_slices: set[int] = field(default_factory=set)
     reported_perception_issues: set[str] = field(default_factory=set)
+    summary: str = ""  # the model's summary of what was watched (MON-348)
 
     @property
     def title(self) -> str:
@@ -309,6 +318,8 @@ class WatchService:
         self.session: Session | None = None
         self._seen_paths: set[str] = set()
         self._closed_since: float | None = None
+        self._missing_file: tuple[str, float] | None = None
+        self._missing_told: set[str] = set()
         self._title = ""
         self._busy = False
         self._chat_ended_at: float | None = None
@@ -446,7 +457,8 @@ class WatchService:
     def state_tick(self) -> None:
         watching = read_watching(self.state_file)
         if not self._state_loaded:
-            # Already ticked when the backend started: that is no new tick.
+            # Already ticked when this service started (a reconnect; the runtime
+            # unticks a leftover one after a restart): that is no new tick.
             self._state_loaded = True
             self.watching_flag = watching
             return
@@ -457,6 +469,8 @@ class WatchService:
         if watching:
             self._ticked_at = self.clock.monotonic()
             self._seen_paths.clear()
+            self._missing_file = None
+            self._missing_told.clear()
         elif self.session is not None:
             self._end_session("untick")
 
@@ -498,6 +512,7 @@ class WatchService:
         if self.session is None and snap.found:
             self._start_session(snap, now)
         session = self.session
+        await self._check_missing_file(snap, now)
         self._end_expression(now)
         if session is None:
             return
@@ -506,6 +521,7 @@ class WatchService:
             if not session.ended:
                 self._update(session, snap, now)
         self._keep_awake(session, now)
+        self._autosave(session, now)
         self._service_lines(session, now)
         self._schedule_work(session, now)
         if session.ended:
@@ -581,6 +597,38 @@ class WatchService:
             await self.send(json.dumps({"type": "watch-together-awake"}))
         except Exception as exc:  # noqa: BLE001
             logger.debug("[陪看] 没告诉桌宠正在看：{}", type(exc).__name__)
+
+    async def _check_missing_file(self, snap, now: float) -> None:
+        """Ticked, but the playing file was moved: say so once, not sit silent."""
+
+        if (
+            self.session is not None
+            or not snap.found
+            or not snap.path
+            or "://" in snap.path
+            or snap.total_ms <= 0
+            or snap.status == STATUS_STOPPED
+            or Path(snap.path).is_file()
+        ):
+            self._missing_file = None
+            return
+        if self._missing_file is None or self._missing_file[0] != snap.path:
+            self._missing_file = (snap.path, now)
+            return
+        if (
+            snap.path in self._missing_told
+            or now - self._missing_file[1] < MISSING_FILE_NOTICE_SECONDS
+        ):
+            return
+        self._missing_told.add(snap.path)
+        logger.warning("[陪看] 播放器打开的文件不在原来的位置，陪看没有开始")
+        try:
+            await self.send(json.dumps(watch_notice(
+                "start", "proxy_failed",
+                modern=self.supports_watch_notice, language=self.language,
+            ), ensure_ascii=False))
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[陪看] 没告诉桌宠文件不见了：{}", type(exc).__name__)
 
     # ----- sessions -----
 
@@ -689,6 +737,8 @@ class WatchService:
                 raise
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[陪看] 看完的概括没做出来：{}", type(exc).__name__)
+        # The stand-in below is only the last few slices, not a summary.
+        session.summary = text or ""
         if not text:
             separator = localized_text(self.language, "；", "; ", "、")
             text = separator.join(
@@ -702,18 +752,57 @@ class WatchService:
         except Exception as exc:  # noqa: BLE001
             logger.warning("[陪看] 陪看记录没写进聊天记录：{}", type(exc).__name__)
 
+    def _autosave(self, session: Session, now: float) -> None:
+        """Keep the record on disk while watching: the backend may be killed.
+
+        It says ``interrupted`` until ``_finalize`` writes the real ending over
+        it. The record is copied here and only the writing leaves the loop.
+        """
+
+        if (
+            session.finalized
+            or session.watched_seconds < MIN_WATCHED_FOR_RECORD_SECONDS
+            or (
+                session.saved_at is not None
+                and now - session.saved_at < AUTOSAVE_SECONDS
+            )
+        ):
+            return
+        session.saved_at = now
+        record = copy.deepcopy(self._session_record(session, "interrupted"))
+        self._spawn(asyncio.to_thread(self._save_record, session, record))
+
     def _write_session(self, session: Session) -> None:
+        record = self._session_record(session, session.end_reason)
+        self._save_record(session, record, final=True)
+
+    def _save_record(self, session: Session, record: dict, *, final=False) -> None:
         stamp = session.started_at.replace(":", "").replace("-", "")[:15]
         path = self.sessions_dir / f"{stamp}_{session.video.fingerprint[:8]}.json"
-        record = dict(
+        with session.record_lock:
+            # A save still on its way must not cover the finished record.
+            if session.record_closed:
+                return
+            session.record_closed = final
+            try:
+                write_json_atomic(path, record)
+            except OSError as exc:
+                logger.warning("[陪看] 会话记录没写成：{}", type(exc).__name__)
+                return
+        if final:
+            self.sessions_written.append(path)
+
+    def _session_record(self, session: Session, end_reason: str) -> dict:
+        return dict(
             version=1,
             name=session.title,
             started_at=session.started_at,
             ended_at=self.clock.now().isoformat(timespec="seconds"),
-            end_reason=session.end_reason,
+            end_reason=end_reason,
             total=round(session.total, 1),
             watched=[[round(a, 1), round(b, 1)] for a, b in session.watched],
             watched_seconds=round(session.watched_seconds, 1),
+            summary=session.summary,
             lines=[line.summary() for line in session.lines],
             decisions=session.decisions,
             events=session.events,
@@ -741,11 +830,6 @@ class WatchService:
             ),
             cap_reached=session.cap_reached,
         )
-        try:
-            write_json_atomic(path, record)
-            self.sessions_written.append(path)
-        except OSError as exc:
-            logger.warning("[陪看] 会话记录没写成：{}", type(exc).__name__)
 
     # ----- reading the player -----
 

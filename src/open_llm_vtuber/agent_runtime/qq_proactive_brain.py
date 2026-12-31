@@ -128,6 +128,11 @@ async def read_background(context, now):
             CARD_INSTRUCTION_START if getattr(settings, "scene_card_position", "end") == "start"
             else CARD_INSTRUCTION_END
         )
+    # Her own calendar: she reads it before speaking first; she does not write here.
+    from ..own_calendar import runtime as calendar_runtime
+    own_calendar = await asyncio.to_thread(calendar_runtime.calendar_context, context, now)
+    if own_calendar:
+        metadata[calendar_runtime.CONTEXT_KEY] = own_calendar
     return agent, metadata
 
 
@@ -199,6 +204,8 @@ def build_request(agent, metadata, *, kind, minutes=0, hours=0, now_text="", now
         title = ""
     if title:
         content.append({"type": "text", "text": f"[系统提示：用户当前正在使用的软件窗口是“{title}”。]"})
+    if metadata.get("own_calendar_context"):
+        content.append({"type": "text", "text": metadata["own_calendar_context"]})
     for block in metadata.get("watch_together_context", ()) or ():
         if isinstance(block, str) and block.strip():
             content.append({"type": "text", "text": block})

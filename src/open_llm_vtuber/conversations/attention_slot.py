@@ -49,6 +49,11 @@ _CANONICAL_CARD_LABEL = {
 # and never kept in the card file, whose five lines go back to her next turn.
 CALL_LABEL = "到点叫他"
 _CANONICAL_CARD_LABEL[CALL_LABEL] = CALL_LABEL
+# Only written while her own calendar is on (MON-354): what she adds to it or
+# crosses out this turn. Read by the program and never kept in the card file.
+CALENDAR_LABEL = "记进日历"
+_CANONICAL_CARD_LABEL[CALENDAR_LABEL] = CALENDAR_LABEL
+_EXTRA_LABELS = (CALL_LABEL, CALENDAR_LABEL)
 _LABEL = re.compile(r"^\s*(" + "|".join(_CANONICAL_CARD_LABEL) + r")\s*[：:]\s*(.*?)\s*$")
 
 
@@ -140,7 +145,7 @@ def _normalize_card(block: str) -> str | None:
             values[_CANONICAL_CARD_LABEL[match[1]]] = match[2].strip()
     if sum(label in values for label in CARD_LABELS) < 3:
         return None
-    labels = (*CARD_LABELS, CALL_LABEL)
+    labels = (*CARD_LABELS, *_EXTRA_LABELS)
     return "\n".join(f"{label}：{values[label]}" for label in labels if label in values)
 
 
@@ -152,9 +157,19 @@ def split_call_line(card: str) -> tuple[str, str | None]:
         match = _LABEL.match(line)
         if match and match[1] == CALL_LABEL:
             call = match[2]
-        else:
+        elif not (match and match[1] in _EXTRA_LABELS):
             kept.append(line)
     return "\n".join(kept), call
+
+
+def split_calendar_line(card: str) -> str | None:
+    """What she wrote after 记进日历 (None if the line is absent)."""
+
+    for line in card.splitlines():
+        match = _LABEL.match(line)
+        if match and match[1] == CALENDAR_LABEL:
+            return match[2]
+    return None
 
 
 def extract_scene_card(text: str) -> tuple[str, str | None, str]:

@@ -195,6 +195,7 @@ class BasicMemoryAgentConfig(I18nMixin, BaseModel):
     response_reminder_enabled: bool = Field(False, alias="response_reminder_enabled")
     scene_card_enabled: bool = Field(False, alias="scene_card_enabled")
     timed_reminder_enabled: bool = Field(False, alias="timed_reminder_enabled")
+    own_calendar_enabled: bool = Field(False, alias="own_calendar_enabled")
     scene_card_position: Literal["end", "start"] = Field(
         "end", alias="scene_card_position"
     )
@@ -253,6 +254,10 @@ class BasicMemoryAgentConfig(I18nMixin, BaseModel):
         "timed_reminder_enabled": Description(
             en="Remember times agreed on in chat and let her speak first when they arrive",
             zh="记住聊天里约好的时间，到点由她先开口（默认关闭）",
+        ),
+        "own_calendar_enabled": Description(
+            en="Let her keep her own calendar of what she hears about your days (Chinese only)",
+            zh="让她自己记一本日历：听到哪天有什么事就记下，每轮看得到今天前后几天（默认关闭）",
         ),
         "scene_card_position": Description(
             en="Write the private scene card at the end or start of the reply",
