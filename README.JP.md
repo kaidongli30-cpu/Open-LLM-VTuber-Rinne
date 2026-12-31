@@ -16,14 +16,14 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-3.2.0-8c344e" alt="バージョン 3.2.0">
+  <img src="https://img.shields.io/badge/version-3.3.0-8c344e" alt="バージョン 3.3.0">
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-c2607a" alt="Windows 10/11">
   <img src="https://img.shields.io/badge/license-MIT-d98ba0" alt="MIT">
   <a href="https://youtu.be/Ip7ITUjpnl4"><img src="https://img.shields.io/badge/YouTube-%E7%B4%B9%E4%BB%8B%E5%8B%95%E7%94%BB-ff0000?logo=youtube&logoColor=white" alt="YouTube の紹介動画"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.2.0"><b>ダウンロード（GitHub）</b></a> ·
+  <a href="https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.3.0"><b>ダウンロード（GitHub）</b></a> ·
   <a href="https://www.modelscope.cn/models/MoneShizuka/rinne-desktop">ダウンロード（ModelScope）</a> ·
   <a href="https://youtu.be/Ip7ITUjpnl4">紹介動画</a> ·
   <a href="#quick-start">3ステップで導入</a> ·
@@ -174,7 +174,7 @@
 <a id="quick-start"></a>
 ## 3ステップで導入
 
-1. [GitHub](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.2.0) か [ModelScope](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop) からインストーラー（約0.4 GB）をダウンロードし、ダブルクリックでインストールします。海外からは GitHub のほうが速いです。コード署名をしていないため、「Windows によって PC が保護されました」と表示されることがあります。その場合は「詳細情報」を押してから「実行」を押してください。
+1. [GitHub](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.3.0) か [ModelScope](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop) からインストーラー（約0.4 GB）をダウンロードし、ダブルクリックでインストールします。海外からは GitHub のほうが速いです。コード署名をしていないため、「Windows によって PC が保護されました」と表示されることがあります。その場合は「詳細情報」を押してから「実行」を押してください。
 2. 初回起動時に、凜祢のファイルを置く場所を選びます。`D:\Rinne` のような短いパス（63文字まで）にして、必要なファイルのダウンロードが終わるまで待ちます（約5 GB）。
 3. 「設定 › モデル・APIキー」に DeepSeek の API キーを入力して保存し、案内に従って再起動すれば、凜祢と話せます。キーは <https://platform.deepseek.com/api_keys> で作れます（先に少額のチャージが必要です）。
 
@@ -193,6 +193,7 @@ Windows 版デスクトップクライアントのインストールと使い方
 
 | バージョン | 公開日 | おもな変更 |
 | --- | --- | --- |
+| [3.3.0](CHANGELOG.md#330---2026-12-31) | 2026-12-31 | 一緒に見た作品の内容を凜祢が覚えていて、あとからその話ができます。声が安定し、言葉が抜けたり途中で切れたりすることが減りました。「今日の利用額」で、どの機能にいくら使ったかを確認できます。 |
 | [3.2.0](CHANGELOG.md#320---2026-12-26) | 2026-12-26 | 「一緒に聴く」を追加しました。曲を流すと、凜祢も一緒に聴いて、ひとことふたことおしゃべりします。酷狗音楽（KuGou）、NetEase Cloud Music、QQ音楽、Bilibili のデスクトップアプリに対応しています。 |
 | [3.1.2](CHANGELOG.md#312---2026-12-25) | 2026-12-25 | 設定に「場所を変更」を追加しました。チャット、日記、記憶、ダウンロード済みのファイルごと、凜祢を別のドライブへ移せます。 |
 | [3.1.1](CHANGELOG.md#311---2026-12-24) | 2026-12-24 | セキュリティの問題を修正しました。3.x をお使いの方は早めに更新してください。 |
@@ -209,7 +210,7 @@ Windows 版デスクトップクライアントのインストールと使い方
 | [2.1.2](CHANGELOG.md#212---2026-10-20) | 2026-10-20 | 昔の出来事の日付の判断、資料ライブラリの検索と読み込みの反応、同じ返事のくり返し、会話の割り込みの処理を改善。クライアントのバージョン表示を修正。 |
 | [2.1.1](CHANGELOG.md#211---2026-09-30) | 2026-09-30 | 旧バージョンからの更新の失敗と、誤って大量に出ていた選択ボックスを修正。設定の引き継ぎ、更新のダウンロード、週まとめ・月まとめ、長期記憶を改善。 |
 
-[更新履歴の全文（中国語）](CHANGELOG.md) · [3.2.0 をダウンロード（GitHub）](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.2.0) · [3.2.0 をダウンロード（ModelScope）](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop) · [2.x をお使いだった方へ](#upgrade)
+[更新履歴の全文（中国語）](CHANGELOG.md) · [3.3.0 をダウンロード（GitHub）](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.3.0) · [3.3.0 をダウンロード（ModelScope）](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop) · [2.x をお使いだった方へ](#upgrade)
 
 <a id="requirements"></a>
 ### 推奨環境
@@ -227,12 +228,12 @@ CPU に厳しい条件はありません。速いほど、凜祢が話しはじ�
 <a id="prepare"></a>
 ### 1. ダウンロードとインストール
 
-3.2.0 のインストーラーは Windows 10/11 64ビット用だけで、サイズは約0.4 GB です。ダウンロード先は2つあり、中身は同じです。中国国内からは、たいてい ModelScope のほうが速いです。海外からのダウンロードは GitHub のほうが速いです。
+3.3.0 のインストーラーは Windows 10/11 64ビット用だけで、サイズは約0.4 GB です。ダウンロード先は2つあり、中身は同じです。中国国内からは、たいてい ModelScope のほうが速いです。海外からのダウンロードは GitHub のほうが速いです。
 
-- GitHub：<https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.2.0>
+- GitHub：<https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.3.0>
 - ModelScope：<https://www.modelscope.cn/models/MoneShizuka/rinne-desktop>
 
-どちらからも `open-llm-vtuber-3.2.0-setup.exe` をダウンロードできます。
+どちらからも `open-llm-vtuber-3.3.0-setup.exe` をダウンロードできます。
 
 ダブルクリックでインストールするだけで、ほかのソフトを先に入れる必要はありません。インストーラーにはコード署名がないため、「Windows によって PC が保護されました」と表示されることがあります。その場合は「詳細情報」を押し、続けて「実行」を押してください。
 
@@ -258,7 +259,7 @@ CPU に厳しい条件はありません。速いほど、凜祢が話しはじ�
 
 ### 4. できること
 
-以下の初期値と場所は、3.2.0 の設定ウィンドウと `conf.yaml` にもとづいています。
+以下の初期値と場所は、3.3.0 の設定ウィンドウと `conf.yaml` にもとづいています。
 
 - **チャット**：初期設定は DeepSeek です。チャットでは思考モードをオフにしているので、返事が速く、料金も抑えられます。
 - **声で話す**：入力欄のマイクを押して話すか、F8 で話しはじめ、もう一度 F8 で送信します。音声認識も凜祢の声も、あなたのパソコンの中で動きます。どちらも初回起動時に自動でダウンロードされます。
@@ -268,7 +269,7 @@ CPU に厳しい条件はありません。速いほど、凜祢が話しはじ�
 - **日記と記憶**：起動するたびに、まず前日の日記の下書きを書きます。起動ウィンドウであなたが承認するか直すかして、はじめて記憶になります。そのあと毎日「個人プロフィール」を更新し、「出来事」を整理します。日記を承認したあとは、バックグラウンドで週まとめ・月まとめを書き足します。会話のときは、必要に応じて昔のことを探します。どれも「設定 › 記憶」で見たり直したりでき、使うのは同じ DeepSeek のキーです。
 - **アルバムとファイル**：「設定 › ライブラリ」で、凜祢が受け取ったり保存したりした写真、動画、ファイルを管理します。凜祢も必要なときにここから探します。
 - **カスタム指示**：「設定 › 記憶 › カスタム指示」に、凜祢にいつも守ってほしいルールを書けます。必ず守るとは限りません。
-- **今日の利用額**：クライアントにその日の利用額が表示され、1日の通知ラインを決められます。
+- **今日の利用額**：クライアントにその日の利用額が表示され、マウスを重ねると機能ごとの内訳を確認できます。1日の通知ラインも決められます。
 - **画像・画面・動画を見る、一緒に見る**：入力欄にカメラと画面共有のボタンがあります。動画を見る機能と一緒に見る機能には、あなた自身の Gemini の API キーが必要です。一緒に見る機能には PotPlayer も必要です。
 - **QQ でのチャット**：任意です。QQ 公式ボットか NapCat で個人のサブアカウントにつなぎます。手順は [QQ の説明（中国語）](public_docs/QQ_SETUP.md)をご覧ください。インストーラーには含まれていません。
 

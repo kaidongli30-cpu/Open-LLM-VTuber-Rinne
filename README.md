@@ -26,7 +26,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-3.2.0-8c344e" alt="版本 3.2.0">
+  <img src="https://img.shields.io/badge/version-3.3.0-8c344e" alt="版本 3.3.0">
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-c2607a" alt="Windows 10/11">
   <img src="https://img.shields.io/badge/license-MIT-d98ba0" alt="MIT">
   <a href="https://www.bilibili.com/video/BV141CyzaECP"><img src="https://img.shields.io/badge/bilibili-%E5%AE%A3%E4%BC%A0%E8%A7%86%E9%A2%91-fb7299" alt="哔哩哔哩宣传视频"></a>
@@ -34,7 +34,7 @@
 
 <p align="center">
   <a href="https://www.modelscope.cn/models/MoneShizuka/rinne-desktop"><b>下载（魔搭）</b></a> ·
-  <a href="https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.2.0">下载（GitHub）</a> ·
+  <a href="https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.3.0">下载（GitHub）</a> ·
   <a href="https://www.bilibili.com/video/BV141CyzaECP">看宣传视频</a> ·
   <a href="#quick-start">三步装好</a> ·
   <a href="#memory">记忆系统</a> ·
@@ -182,7 +182,7 @@
 <a id="quick-start"></a>
 ## 三步装好
 
-1. 从[魔搭](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop)或 [GitHub](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.2.0) 下载安装包（约 0.4 GB），双击安装。
+1. 从[魔搭](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop)或 [GitHub](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.3.0) 下载安装包（约 0.4 GB），双击安装。
 2. 第一次打开时选一个放凛祢文件的位置，比如 `D:\Rinne`，等她自己下载准备好（约 5 GB）。
 3. 在「设置 › 模型密钥」填入你的 DeepSeek 密钥，保存后重启，就可以和她说话了。
 
@@ -214,6 +214,7 @@ Voice synthesis (GPT-SoVITS), speech recognition (SenseVoice) and memory retriev
 
 | 版本 | 发布日期 | 主要变化 |
 | --- | --- | --- |
+| [3.3.0](CHANGELOG.md#330---2026-12-31) | 2026-12-31 | 陪看过的片子，凛祢会记得剧情，聊到时能接着聊；说话更稳，吞字和念一半就停的情况少了；「今日花费」能看到钱花在哪些功能上。 |
 | [3.2.0](CHANGELOG.md#320---2026-12-26) | 2026-12-26 | 新增「陪听」：你放歌的时候，凛祢会跟着一起听，随口聊两句。支持酷狗、网易云、QQ 音乐和哔哩哔哩的电脑客户端。 |
 | [3.1.2](CHANGELOG.md#312---2026-12-25) | 2026-12-25 | 设置新增「换位置」：可以把凛祢整个搬到别的盘，聊天、日记、记忆和下好的文件都跟着走。 |
 | [3.1.1](CHANGELOG.md#311---2026-12-24) | 2026-12-24 | 修复一个安全问题，建议所有 3.x 用户尽快更新。 |
@@ -230,7 +231,7 @@ Voice synthesis (GPT-SoVITS), speech recognition (SenseVoice) and memory retriev
 | [2.1.2](CHANGELOG.md#212---2026-10-20) | 2026-10-20 | 改进旧事日期判断、资料库查找与读取反馈、重复回复和对话打断处理；修正客户端版本显示。 |
 | [2.1.1](CHANGELOG.md#211---2026-09-30) | 2026-09-30 | 修复旧版升级失败和大量误报选择框，改善设置保留、更新下载、周记月记与长期记忆。 |
 
-[查看完整更新日志](CHANGELOG.md) · [下载 3.2.0（魔搭）](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop) · [下载 3.2.0（GitHub）](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.2.0) · [2.x 用户请看这里](#upgrade)
+[查看完整更新日志](CHANGELOG.md) · [下载 3.3.0（魔搭）](https://www.modelscope.cn/models/MoneShizuka/rinne-desktop) · [下载 3.3.0（GitHub）](https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.3.0) · [2.x 用户请看这里](#upgrade)
 
 <a id="requirements"></a>
 ### 建议配置
@@ -248,10 +249,10 @@ Voice synthesis (GPT-SoVITS), speech recognition (SenseVoice) and memory retriev
 <a id="prepare"></a>
 ### 1. 下载和安装
 
-3.2.0 只有 Windows 10/11 64 位的安装包，大小约 0.4 GB。两个下载地址内容一样，国内一般魔搭更快：
+3.3.0 只有 Windows 10/11 64 位的安装包，大小约 0.4 GB。两个下载地址内容一样，国内一般魔搭更快：
 
-- 魔搭：<https://www.modelscope.cn/models/MoneShizuka/rinne-desktop>，下载 `open-llm-vtuber-3.2.0-setup.exe`。
-- GitHub：<https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.2.0>。
+- 魔搭：<https://www.modelscope.cn/models/MoneShizuka/rinne-desktop>，下载 `open-llm-vtuber-3.3.0-setup.exe`。
+- GitHub：<https://github.com/kaidongli30-cpu/Open-LLM-VTuber-Rinne-Frontend/releases/tag/rinne-desktop-v3.3.0>。
 
 双击安装即可，不需要先装别的软件。安装包没有做代码签名，Windows 可能弹出“已保护你的电脑”：点“更多信息”，再点“仍要运行”。
 
@@ -277,7 +278,7 @@ Voice synthesis (GPT-SoVITS), speech recognition (SenseVoice) and memory retriev
 
 ### 4. 能做什么
 
-下面的默认值和位置都来自 3.2.0 的设置窗口和 `conf.yaml`。
+下面的默认值和位置都来自 3.3.0 的设置窗口和 `conf.yaml`。
 
 - **聊天**：默认用 DeepSeek，聊天时关思考，回得快也省钱。
 - **说话和声音**：点输入栏的麦克风说话，或按 F8 开始、再按 F8 提交；识别和凛祢的声音都在你自己的电脑上运行，第一次打开时自动下载。
@@ -287,7 +288,7 @@ Voice synthesis (GPT-SoVITS), speech recognition (SenseVoice) and memory retriev
 - **日记和记忆**：每次启动先为前一天写日记初稿，你在启动窗口确认或修改后才进入记忆；之后每天更新「个人背景」、整理「事件」，日记确认后在后台补写周记和月记；聊天时按需找旧事。这些都能在「设置 › 记忆」里看和改，用的都是同一把 DeepSeek 密钥。
 - **相册和文件**：「设置 › 相册文件」管理她收到和保存的照片、视频和文件，她需要时能翻找。
 - **自定义指令**：「设置 › 记忆 › 自定义指令」写你希望她始终遵循的规则，不保证一定遵守。
-- **今日花费**：客户端显示今天花了多少，可以设每天的提醒线。
+- **今日花费**：客户端显示今天花了多少，鼠标放上去能看到花在哪些功能上，可以设每天的提醒线。
 - **看图、看屏幕、看视频、陪看**：输入栏有摄像头和屏幕共享按钮；看视频和陪看需要你自己的 Gemini 密钥，陪看还要装 PotPlayer。
 - **QQ 聊天**：可选，用官方 QQ Bot 或 NapCat 接个人小号，见 [QQ 说明](public_docs/QQ_SETUP.md)，不在安装包里。
 
