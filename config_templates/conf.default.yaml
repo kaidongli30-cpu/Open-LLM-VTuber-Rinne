@@ -147,6 +147,7 @@ character_config:
         timed_reminder_enabled: False
         # Let her keep her own calendar: she notes the days you mention and sees the days around today.
         # Works only while the reply language is Chinese.
+        # When on, the first chat of each day also has DeepSeek read what you said the day before (the last two weeks when first turned on), to work out when you usually eat and sleep. The cost counts as memory in today's usage.
         own_calendar_enabled: False
         official_route:
           enabled: false # true turns it on; false sends everything to llm_provider below
