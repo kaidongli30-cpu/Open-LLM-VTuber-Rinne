@@ -14,7 +14,9 @@ from ..reply_language import current_reply_language
 
 REMINDER_HEADER = '【回复前再看一眼｜给你的内部提醒，不要回应或提起】'
 CURRENT_TURN_FOCUS_INSTRUCTION = """【本轮回复对象｜内部提醒，不要引用或提起】
-下面的用户原话和本轮附件才是这次需要回应的内容。先回应其中的新信息、问题或请求，再自然接续场景。上面的历史和上一轮场景卡片仅作背景；上一轮已经答过的话不要再答，不能只续写旧场景而漏掉本轮输入。"""
+下面的用户原话和本轮附件才是这次需要回应的内容。先回应其中的新信息、问题或请求，再自然接续场景。上面的历史和上一轮场景卡片仅作背景；上一轮已经答过的话不要再答，不能只续写旧场景而漏掉本轮输入。
+最后这一句是用户刚刚新说的，你还没有回过。哪怕只有几个字、听着像半句话，它也是新的一句，多半在接上一句；先想清他是什么意思再回。
+【用户刚刚对你说】"""
 CARD_INSTRUCTION_END = '【场景卡片｜只写给你自己看】\n回复用户的话说完以后，另起一行，在整条回复的最末尾写一张场景卡片，记下这一刻的情况（用户这一轮说的和你刚回复的都算进去）。卡片第一行写<rinne_scene>，最后一行写</rinne_scene>，中间五行，每行一句完整的话：\n在哪：你和用户此刻在什么地方；不在一起时分别写。\n我们：你们两个是不是在一起，是什么状态。\n在做：此刻你们在做什么；各做各的就分别写。\n刚才：刚刚发生了什么。\n打算：接下来说好或打算做什么；没有就写“没有”。\n写卡片时，核对每件事是谁说的、谁做的、对谁做的；容易混淆时直接写“凛祢”和“用户”，不要把双方的动作、话语或经历写反。只写今天的聊天和用户这一轮的话里有依据的；拿不准就写“不确定”，不要猜。卡片只给你自己看，用户看不到也听不到；正文照常说话，不要提起卡片。'
 CARD_INSTRUCTION_START = '【场景卡片｜只写给你自己看】\n开口回复用户之前，先在整条回复的最开头写一张场景卡片，记下这一刻的情况（用户这一轮说的话也算进去）。卡片第一行写<rinne_scene>，最后一行写</rinne_scene>，中间五行，每行一句完整的话：\n在哪：你和用户此刻在什么地方；不在一起时分别写。\n我们：你们两个是不是在一起，是什么状态。\n在做：此刻你们在做什么；各做各的就分别写。\n刚才：刚刚发生了什么。\n打算：接下来说好或打算做什么；没有就写“没有”。\n写完卡片另起一行，再照常回复用户。写卡片时，核对每件事是谁说的、谁做的、对谁做的；容易混淆时直接写“凛祢”和“用户”，不要把双方的动作、话语或经历写反。只写今天的聊天和用户这一轮的话里有依据的；拿不准就写“不确定”，不要猜。卡片只给你自己看，用户看不到也听不到；正文照常说话，不要提起卡片。'
 CARD_INJECTION_TEMPLATE = '【你上一轮记下的场景卡片｜可能有错】\n这是你在{written_hhmm}自己记的，只给你自己看。和用户这一轮说的话或今天的聊天对不上时，以用户和聊天为准，这一轮的新卡片照实改过来。\n{card_lines}'
@@ -64,11 +66,18 @@ def current_turn_focus_instruction() -> str:
         "The user’s words and attachments below are what you need to answer this time. Respond to any new information, "
         "questions, or requests in them first, then continue the scene naturally. The history and previous scene card "
         "above are background only. Do not answer something already addressed last turn. Do not simply continue the "
-        "old scene and overlook this turn’s input.",
+        "old scene and overlook this turn’s input.\n"
+        "The words at the very end are new. The user has only just said them and you have not answered them yet. Even if "
+        "they are only a word or two, or sound like half a sentence, they are a new message, most likely following on "
+        "from the last one. Work out what the user means before you reply.\n"
+        "【The user just said to you】",
         "【今回返事をする内容｜内部用。引用したり、話題に出したりしない】\n"
         "今回応えるのは、下にある相手自身の言葉と今回の添付です。まず新しい情報、質問、頼みごとに応え、"
         "それから自然に場面を続けてください。上の履歴と前回の場面カードは背景です。前回すでに答えたことを"
-        "繰り返したり、前の場面の続きだけを書いて今回の入力を見落としたりしないでください。",
+        "繰り返したり、前の場面の続きだけを書いて今回の入力を見落としたりしないでください。\n"
+        "いちばん最後の言葉は、相手がたった今言ったばかりで、まだ返事をしていないものです。ほんの数文字でも、"
+        "言いかけのように聞こえても、新しいひと言で、たいていは直前の話の続きです。どういう意味かを考えてから返事をしてください。\n"
+        "【相手がたった今あなたに言ったこと】",
     )
 
 

@@ -90,6 +90,7 @@ PATHS = {
     "google_effort": LLMS + ("gemini_llm", "reasoning_effort"),
     "media_enabled": MEDIA + ("enabled",),
     "listen_enabled": MEDIA + ("listen_enabled",),
+    "own_calendar_enabled": BMA + ("own_calendar_enabled",),
     "gemini_base_url": MEDIA + ("base_url",),
     "gemini_model": MEDIA + ("model",),
 }
@@ -799,6 +800,8 @@ class SettingsAPI:
             values["listen_enabled"] = listen.pop("enabled")
         else:
             values["listen_enabled"] = None
+        # An older file without the line is the same as off.
+        values["own_calendar_enabled"] = values["own_calendar_enabled"] is True
         values["anthropic_thinking"] = bool(
             values["anthropic_thinking"]
             or getattr(
@@ -964,6 +967,7 @@ class SettingsAPI:
                         continue
                 elif field in {
                     "search_enabled", "anthropic_thinking", "media_enabled", "listen_enabled",
+                    "own_calendar_enabled",
                 }:
                     if type(value) is not bool:
                         raise ValueError("invalid_boolean")
@@ -1021,7 +1025,7 @@ class SettingsAPI:
                     # Their parents exist; this only keeps a new line above the
                     # next section's comments.
                     create_parents=memory
-                    or field in ("listen_enabled", "google_effort"),
+                    or field in ("listen_enabled", "google_effort", "own_calendar_enabled"),
                 )
                 normalized[field] = value
             except SettingsError:

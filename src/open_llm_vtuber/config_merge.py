@@ -118,6 +118,7 @@ MEMORY_SWITCH_ROOTS = (
     (*BASIC_AGENT, "long_term_memory_retrieval"),
     (*BASIC_AGENT, "scene_memory_enabled"),
     (*BASIC_AGENT, "scene_card_enabled"),
+    (*BASIC_AGENT, "own_calendar_enabled"),
     (*BASIC_AGENT, "relay_companion_tone_enabled"),
     (*BASIC_AGENT, "response_reminder_enabled"),
 )

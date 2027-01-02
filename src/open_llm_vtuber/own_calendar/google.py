@@ -367,8 +367,11 @@ def local_model(conf_path: Path):
     return lambda prompt: judge.answer(prompt, 24)
 
 
-def copy_in_background(book: CalendarBook, now: datetime, conf_path: Path | None = None) -> bool:
-    """Start a copy if it is time; the turn in progress never waits for it."""
+def copy_in_background(
+    book: CalendarBook, now: datetime, conf_path: Path | None = None, *, wait: float = 0
+) -> bool:
+    """Start a copy if it is time. The turn in progress waits for it at most
+    `wait` seconds: after a night apart she should not read yesterday's copy."""
 
     if not due(book, now) or not _running.acquire(blocking=False):
         return False
@@ -381,5 +384,8 @@ def copy_in_background(book: CalendarBook, now: datetime, conf_path: Path | None
         finally:
             _running.release()
 
-    threading.Thread(target=work, name="own-calendar-google", daemon=True).start()
+    thread = threading.Thread(target=work, name="own-calendar-google", daemon=True)
+    thread.start()
+    if wait > 0:
+        thread.join(wait)
     return True

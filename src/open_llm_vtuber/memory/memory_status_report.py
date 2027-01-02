@@ -17,8 +17,7 @@ from ..reply_language import normalize_reply_language
 from .provider_message import refusal_kind, scrub_provider_text
 
 
-RECORD_HINT = "详情在 logs 文件夹的「记忆整理记录.txt」最上面一段。"
-UNKNOWN = "整理时程序出了意外，没能完成，下次开机会自己再试（出错的细节记在 logs 文件夹的日志里）"
+UNKNOWN = "整理时程序出了意外，没能完成，下次打开凛祢会自己再试"
 # Where the client keeps the model of each memory job (settings > models and keys).
 MODEL_SETTINGS = "「设置 › 模型与密钥 › 高级 › 记忆系统模型」"
 KEY_SETTINGS = "「设置 › 模型与密钥」"
@@ -237,7 +236,7 @@ def transition_texts(category, transition="retry", model="", message="", source=
     words = _their_words(message, "错误提示")
     return (
         f"整理时程序出了意外{words}",
-        "这次算一次机会，明天会再试；出错的细节记在 logs 文件夹的日志里",
+        "这次算一次机会，明天会再试",
     )
 
 
@@ -327,8 +326,8 @@ def _localized_transition_texts(category, transition, model, message, source, la
             "Rinne will try again tomorrow", "明日再試行します")
     words = _their_words(message, text("error detail", "エラーの詳細"), language=language)
     return text(f"An unexpected error interrupted processing{words}", f"整理中に予期しないエラーが発生しました{words}"), text(
-        "This uses one attempt. Rinne will retry tomorrow. See the logs folder for details",
-        "今回で1回分を消費しました。明日再試行します。詳細は logs フォルダーにあります")
+        "This uses one attempt. Rinne will retry tomorrow",
+        "今回で1回分を消費しました。明日再試行します")
 
 
 IMPACTS = {
@@ -389,16 +388,14 @@ class MemoryFailure:
         language = normalize_reply_language(language)
         if language != "zh":
             if language == "en":
-                hint = f"See the latest entry in 「{RECORD_NAME}」 in the logs folder."
                 return " ".join(filter(None, (
                     f"{self.task} could not finish. {self.reason}.",
-                    self.impact, f"{self.action}." if self.action else "", hint,
+                    self.impact, f"{self.action}." if self.action else "",
                 )))
-            hint = f"詳細は logs フォルダーの「{RECORD_NAME}」の先頭にあります。"
             action = f"{self.action}。" if self.action else ""
-            return f"{self.task}が完了しませんでした。{self.reason}。{self.impact}{action}{hint}"
+            return f"{self.task}が完了しませんでした。{self.reason}。{self.impact}{action}"
         action = f"{self.action}。" if self.action else ""
-        return f"{self.task}没成：{self.reason}。{self.impact}。{action}{RECORD_HINT}"
+        return f"{self.task}没成：{self.reason}。{self.impact}。{action}"
 
 
 @contextmanager
@@ -528,8 +525,8 @@ def _failure_reason(kind, code, error_type, status, provider, message="", *, lan
 def _unknown_reason(language):
     return localized_text(
         language, UNKNOWN,
-        "An unexpected error interrupted processing. Rinne will retry on the next start (details are in the logs folder)",
-        "整理中に予期しないエラーが発生しました。次回起動時に再試行します（詳細は logs フォルダーにあります）",
+        "An unexpected error interrupted processing. Rinne will retry on the next start",
+        "整理中に予期しないエラーが発生しました。次回起動時に再試行します",
     )
 
 

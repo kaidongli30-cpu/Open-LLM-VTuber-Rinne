@@ -29,3 +29,27 @@ SHORT_NAME_PROMPT = """把下面这个课程或会议的名字译成简短的中
 只回答译好的叫法，不加标点，不解释。
 
 名字：{name}"""
+
+# His usual day, under her calendar on every turn (``routine.routine_text``).
+ROUTINE_HEADER = "【用户平常的作息｜只给你自己看】"
+ROUTINE_NOTE = "这是你从他最近两周说的话里看出来的，只是大概。他这一轮说的和这里对不上时，以他说的为准。"
+ROUTINE_USUAL = "{what}多在{when}"
+ROUTINE_LOOSE = "{what}的时间不固定"
+ROUTINE_AROUND = "{time}前后"
+ROUTINE_SPAN = "{first}到{last}"
+ROUTINE_PARTS = ("上午", "下午", "晚上", "后半夜")
+ROUTINE_NOW = "按平常，这会儿{what}。"
+ROUTINE_NOW_IS = "正是他{what}的时候"
+ROUTINE_NOW_PAST = "已经过了他睡觉的时候"
+
+# Asked of the cheap online model once a day, about the day before.
+ROUTINE_MARK_PROMPT = """下面是一个人一天里发给恋人的消息，每行是“序号｜时:分｜内容”，圆括号里是他写的动作。
+找出他在说自己当时正要去做、正在做或刚做完下面这些事的那几行：
+睡觉（夜里要睡了、道晚安）、早饭、午饭、晚饭、夜宵、洗澡、回来（从外面回到住处）。
+- 只看他自己、当时的事。说以后的打算、回忆之前的事、泛泛地聊、说对方或别人的，都不算。
+- 起床、午睡、洗漱、只是离开一会儿又回到屋里的，都不算。
+- 吃东西分不清是哪一顿的不算。
+- 一行只标最主要的一件。
+每找到一行就输出一行“序号 事情”，事情只能是上面七个词之一，例如“12 晚饭”。一行都没有就只输出“没有”。不要解释。
+
+{lines}"""

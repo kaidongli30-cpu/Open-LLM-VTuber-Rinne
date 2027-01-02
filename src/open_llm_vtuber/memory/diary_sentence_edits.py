@@ -8,6 +8,9 @@ from .memory_wire import diary_fields
 FENCE = re.compile(r"\A```(?:json)?[ \t]*\r?\n(.*?)\r?\n```[ \t]*\Z", re.I | re.S)
 KEYS = ("原句", "改成", "错在哪", "依据")
 MESSAGE_ID = re.compile(r"M[0-9]{3,}\Z")
+# The checker often copies a sentence with the other kind of quotation marks.
+# One character maps to one character, so positions in the diary stay valid.
+QUOTES = str.maketrans("“”「」‘’", "\"\"\"\"''")
 
 
 def parse_edits(body, language='zh'):
@@ -54,7 +57,9 @@ def apply_edits(original, edits):
         ):
             row["状态"] = "清单项无效"
             continue
-        hits = occurrences(original, row["原句"])
+        hits = occurrences(original, row["原句"]) or occurrences(
+            original.translate(QUOTES), row["原句"].translate(QUOTES)
+        )
         row["匹配位置"] = hits
         if not hits:
             row["状态"] = "找不到"
