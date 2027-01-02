@@ -151,6 +151,9 @@ EXPRESSIONS = (
 )
 
 FULL_SUMMARY_SLICES = 20
+# A moment is noted by its first second and takes a little while to play out.
+MOMENT_PLAY_SECONDS = 3.0
+PLAYED_TOLERANCE_SECONDS = 0.5
 SHORT_SUMMARY_CHARS = 24
 SAID_LINES = 3
 LONG_LINE_CHARS = 40
@@ -458,6 +461,31 @@ def _heard_music(recent: Sequence[Slice], position: float, language: object) -> 
     )
 
 
+def _played_lines(
+    recent: Sequence[Slice], position: float, total: float, slice_seconds: float
+) -> list[str]:
+    """What is already on screen: a slice still playing gives no whole summary.
+
+    Its summary was written looking ahead and tells how the slice ends, so only
+    the moments that have had time to play out are listed.
+    """
+
+    lines = []
+    for item in recent:
+        end = item.start + slice_seconds
+        if total > item.start:
+            end = min(end, total)
+        if end <= position + PLAYED_TOLERANCE_SECONDS:
+            if item.summary:
+                lines.append(f"[{mmss(item.start)}] {item.summary}")
+            continue
+        for moment in item.moments:
+            at, what = float(moment.get("t", end)), moment.get("what", "")
+            if what and at + MOMENT_PLAY_SECONDS <= position:
+                lines.append(f"[{mmss(at)}] {what}")
+    return lines
+
+
 def chat_blocks(
     *,
     name: str,
@@ -467,6 +495,7 @@ def chat_blocks(
     recent: Sequence[Slice],
     said: Sequence[tuple[float, str]],
     cast: Sequence[tuple[str, str]] = (),
+    slice_seconds: float = 45.0,
     language: object = "zh",
 ) -> list[str]:
     """Hidden block for the user's own chat turns while watching."""
@@ -494,7 +523,7 @@ def chat_blocks(
             "What played in the last three minutes:",
             "直近三分間に流れた内容：",
         ),
-        *[f"[{mmss(item.start)}] {item.summary}" for item in recent if item.summary],
+        *_played_lines(recent, position, total, slice_seconds),
         *([music] if music else []),
         localized_text(
             language,

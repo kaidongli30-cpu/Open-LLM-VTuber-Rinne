@@ -371,6 +371,7 @@ class WatchService:
                     int(position // self.settings.segment_seconds)
                 ).items()
             ),
+            slice_seconds=self.settings.segment_seconds,
             language=self.language,
         )
 

@@ -56,6 +56,7 @@ PROMPT = """你在帮一位陪人看剧的伙伴，按时间记下视频里发�
 「福利」指刻意讨好观众的暧昧、走光或身体特写镜头。
 「讨厌」指让普通观众看不下去、觉得憋屈或恶心的情节，比如反派得逞或有人被欺负。
 最多 6 个时刻。认不出名字就用外貌描述；看不清或听不清就写“不确定”，不要编。
+剧里有人要唱歌、演奏时，先听声音里到底有没有放出来：张嘴、拿起麦克风，或者旁人夸唱得好，都不算听到。没听到人声在唱，就照实写“没放出歌声”，别写歌声什么样，也别写唱功多好；夸奖写成“谁夸了谁”。clip_summary、moments、music 都按这条写，伴奏和人声分开写。
 「music」记配乐和歌声里听得出来的变化（响起、换了情绪、推到高潮、突然安静），和这场戏的情绪明显靠它带起来的音乐。写听到的样子和它带来的感觉，比如乐器、快慢、轻重，让人紧张还是心软。最多 3 条；听不清有没有音乐，就给空数组。歌名只在画面或字幕写出来时才写。「pull」打分时想一想：把这段音乐关掉，这场戏打动人的力量会少多少。0 几乎不变；1 少一点气氛；2 少很多，这场戏的温柔、难过、开心或者紧张明显是音乐撑起来的；3 整场戏最动人的就是它。只看情绪，不看音量和快慢：安静的钢琴、欢快的歌，和激烈的配乐用同一把尺子；打斗时一直响着的激烈配乐，画面和音效本身就够紧张，多半是 1。有两种容易听漏，要留心：两个人说心里话时，钢琴、弦乐安静地陪着，把温柔或者难过一点点带出来，是 2；剧情里响起有人唱的歌，把这场戏带得欢快或者动人，歌响起的那一条是 2。日常闲聊底下的轻音乐、滑稽的配乐还是 0 或 1。"""
 _PROMPT_EN = """You are helping a companion watch a show with someone. Record what happens in the video in chronological order. This clip is from “{title}”, lasts about {dur} seconds, and begins at {start} in the full video.
 Known characters: {cast}
@@ -65,6 +66,7 @@ Use only what you can see in the video and subtitles or hear in the audio. Outpu
 “fanservice” means suggestive shots, wardrobe slips, or body close-ups deliberately aimed at pleasing viewers.
 “infuriating” means plot developments a typical viewer finds hard to watch, frustrating, or disgusting, such as a villain getting their way or someone being bullied.
 Include at most 6 moments. Use a description of the person's appearance if you cannot identify their name. If you cannot see or hear something clearly, write “uncertain” without inventing details.
+When someone in the story is about to sing or play, first listen for whether it is actually heard: an open mouth, a microphone in hand, or others praising the singing does not count. If you do not hear a voice singing, say plainly “the singing is not played”, and do not describe the voice or how good the singing is; write praise as “who praised whom”. Follow this in clip_summary, moments and music alike, and keep accompaniment and voice apart.
 “music” records changes you can hear in the score and singing (it comes in, shifts mood, builds to a climax, or suddenly goes quiet), and music that the emotion of the scene clearly rests on. Describe what you hear and the feeling it brings, such as the instruments, how fast or slow and how loud or soft, and whether it makes you tense or tender. Include at most 3 entries; if you cannot tell whether there is any music, give an empty array. Give a song title only when it is written on screen or in the subtitles. When scoring “pull”, ask yourself: if this music were switched off, how much of the scene's power to move would be lost. 0: hardly anything changes; 1: a little atmosphere is lost; 2: a lot is lost, and the scene's tenderness, sadness, joy, or tension is clearly held up by the music; 3: the music is the most moving thing in the whole scene. Judge only the emotion, not the volume or speed: a quiet piano, a cheerful song, and an intense score are measured on the same scale; intense music that keeps playing through a fight is usually 1, because the picture and sound effects are already tense enough. Two cases are easy to miss, so watch for them: when two people are speaking from the heart and a piano or strings quietly keep them company, drawing out the tenderness or sadness little by little, that is 2; when a song someone sings comes up in the story and makes the scene joyful or moving, the entry where the song starts is 2. Light music under everyday chatter and comical music are still 0 or 1."""
 
 _PROMPT_JA = """一緒に作品を見る相手を手伝うため、動画で起きたことを時系列で記録してください。この区間は『{title}』の映像で、長さは約{dur}秒、全編の{start}から始まります。
@@ -75,6 +77,7 @@ _PROMPT_JA = """一緒に作品を見る相手を手伝うため、動画で起�
 「サービスシーン」は、視聴者を喜ばせるために意図的に入れた思わせぶりなカット、衣服のずれで肌が見えるカット、体のアップを指します。
 「腹立たしい」は、悪役の思いどおりになったり、誰かがいじめられたりするなど、普通の視聴者が見ていられない、やりきれない、または嫌悪感を覚える展開を指します。
 場面は最大6件です。名前が分からなければ外見で説明してください。見えにくい、または聞き取れない内容は「不確か」と書き、作り足さないでください。
+物語の中で誰かが歌ったり演奏したりしようとするときは、まず、それが本当に音として流れているかを聞いてください。口を開けた、マイクを持った、まわりが歌をほめた、というだけでは聞こえたことになりません。歌う声が聞こえなければ「歌声は流れない」とそのまま書き、どんな歌声か、どれほど上手かは書かないでください。ほめ言葉は「誰が誰をほめた」と書きます。clip_summary、moments、musicのどれもこの決まりで書き、伴奏と歌声は分けてください。
 「music」には、劇伴と歌声の耳で分かる変化（鳴り始める、雰囲気が変わる、盛り上がる、急に静かになる）と、この場面の感情が明らかに支えられている音楽を記録します。聞こえた様子と、それがもたらす感じを書いてください。たとえば楽器、速さ、強弱、緊張させるのか、ほろりとさせるのか。最大3件です。音楽があるかどうか聞き取れない場合は、空の配列にしてください。曲名は画面や字幕に書かれている場合だけ書いてください。「pull」を付けるときは、こう考えてください。この音楽を消したら、この場面の心を動かす力がどれだけ減るか。0はほとんど変わらない。1は雰囲気が少し薄れる。2はかなり減る。この場面の優しさ、悲しさ、楽しさ、緊張が明らかに音楽に支えられている。3はこの場面全体でいちばん心を打つのがその音楽。見るのは感情だけで、音量や速さは見ません。静かなピアノも、陽気な歌も、激しい劇伴も同じ物差しで測ります。戦いのあいだ鳴り続ける激しい劇伴は、映像と効果音だけで十分に緊迫しているので、たいてい1です。聞き落としやすいものが二つあるので注意してください。二人が本音を語り合うときに、ピアノや弦が静かに寄り添い、優しさや悲しさを少しずつ引き出すものは2です。物語の中で誰かの歌う歌が流れ、その場面を楽しく、または感動的にする場合は、歌が始まる項目を2にします。日常のおしゃべりの下で流れる軽い音楽や、コミカルな劇伴は0か1のままです。"""
 
 # Keep the record's mood values compatible with existing cache and reflex consumers.
@@ -95,7 +98,7 @@ _MOOD_CODES = {
 }
 
 
-PROMPT_VERSION = "watch-perception-v5"
+PROMPT_VERSION = "watch-perception-v6"
 RECORD_VERSION = 1
 
 OPENING_STORY = "这是开头"
